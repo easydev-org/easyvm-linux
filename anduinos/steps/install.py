@@ -122,9 +122,20 @@ async def wait_install(step, vm) -> None:
         for word in FAILURE_WORDS:
             if word in wide:
                 raise SystemExit("the installer gave up: %r" % wide.strip()[-400:])
+        # A HEARTBEAT, BECAUSE A PROGRESS PAGE HAS NO TEXT TO CHANGE.
+        #
+        # MEASURED on run 46194986217: the screen said '' for the whole install, so a printer that
+        # only reports CHANGES printed once and then went silent for forty minutes - which is exactly
+        # the "is it stuck" problem the log exists to answer. Every tenth poll says how long it has
+        # been, even when nothing changed.
         if text.strip() != getattr(step, "_last_screen", None):
             step._last_screen = text.strip()
             step.note("installing; screen said %r" % text.strip()[:120])
+        else:
+            self_polls = getattr(step, "_polls", 0) + 1
+            step._polls = self_polls
+            if self_polls % 10 == 0:
+                step.note("still installing (%d polls, screen unchanged)" % self_polls)
         await step.sleep(10)
 
 

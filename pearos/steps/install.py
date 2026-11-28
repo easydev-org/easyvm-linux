@@ -125,6 +125,11 @@ async def wait_install(step, vm) -> None:
         if seen != getattr(step, "_last_screen", None):
             step._last_screen = seen
             step.note("installing; screen said %r" % seen)
+        else:
+            n = getattr(step, "_polls", 0) + 1
+            step._polls = n
+            if n % 10 == 0:
+                step.note("still installing (%d polls, screen unchanged)" % n)
         await step.sleep(5)
 
 
