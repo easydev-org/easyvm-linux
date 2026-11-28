@@ -67,7 +67,7 @@ jobs:
           {
             "name": "linux-nixos-install",
             "script": "nixos/steps/install.py",
-            "assets": {"nixos.iso": "iso-nixos"},
+            "assets": {"nixos.iso": "iso-nixos-graphical"},
             "pull": "",
             "out": "linux-nixos.qcow2",
             "publish": "linux-nixos",

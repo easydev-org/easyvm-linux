@@ -259,6 +259,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # reason.
         log_step("the install", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the installer finishes") as step:
+            # FAILURE_WORDS IS THE LIST AN INSTALLER USES WHEN IT STOPS. A budget only says the wait
+            # ran out, which is a fact about the clock rather than about the disk.
+            failure_words = ("could not", "failed", "error", "unable to", "no space")
             while True:
                 await vm.click(420, 300)
                 await step.sleep(20)
@@ -266,6 +269,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 text = (await asyncio.to_thread(frame.read_text, (690, 630, 1270, 730))).lower()
                 if ("installed" in text and "ready" in text) or "restart now" in text:
                     break
+                for word in failure_words:
+                    if word in text:
+                        raise SystemExit("the installer gave up: %r" % text.strip()[-400:])
                 # THE INSTALLER'S OWN WORDS ARE THE PROGRESS BAR. Subiquity prints "Installing
                 # system", "Copying files", "Running post-install", and each is a different phase -
                 # far more useful than a percentage nothing here can measure.
@@ -281,6 +287,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # THE MACHINE GOES BEFORE THE DISK IS READ. A qcow2 with a qemu still writing to it is a
         # corrupt image, and `stop` waits for the process.
         await vm.stop()
+
+    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK. `qemu-img create` writes a 197,632-byte header -
+    # "0 MiB" - and MEASURED on anduinos (run 46194986217) a leg that clicked the wrong button waited
+    # its whole budget and published exactly that. The stage's floor catches it LATER, after the
+    # upload; this says it while the reason is still one line above.
+    size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
+    if size_mib < 512:
+        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
+                         "a click did not reach its disk (look for the step whose log line came last)"
+                         % size_mib)
 
     # THE DISK IS COMPRESSED HERE, NOT IN THE DAEMON.
     log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
