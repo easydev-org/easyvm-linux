@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""anduinos — the AnduinOS Installer, page by page, as coroutines.
+
+WHAT THIS IS
+
+    A translation of `anduinos/steps/install.walk` (29 steps). Every coordinate and every OCR word is
+    copied, not re-derived: they were measured on this medium and a re-derivation would be a guess
+    about a page nobody can look at.
+
+THE THREE THINGS THIS INSTALLER NEEDS THAT ARE EASY TO MISS, AND EACH IS A MEASURED FAILURE
+
+    THE UPDATER BOX IS CLEARED. A CI runner has no internet. `Download and install system updates` is
+    ticked by default, and a leg that leaves it on spends its budget waiting for a mirror it cannot
+    reach.
+
+    EXT4, NEVER THE DEFAULT. `Btrfs - recommended` is PRESELECTED and this repository installs ext4
+    everywhere else, so the file system page needs a click before Next.
+
+    THE USERNAME BOX ARRIVES PRE-FILLED. MEASURED on a published disk: the account was `vmvmuser`, not
+    `vmuser` - the prompt read `vmvmuser@vmvmuser-desktop-c6da` - because the box held a `vm` and
+    typing appends. The field is CLEARED first, and that is the bug that made every later `ssh:` fail
+    with `unable to authenticate` on a guest whose sshd was active.
+
+THE INK IS THE PAGE'S HEADING, NOT THE WINDOW'S TITLE
+
+    MEASURED on run 45575652440: the window-title strip returned `ystem`, `0 word(s)`, and once
+    `ayyall Arabic E46 1.9)` - the LANGUAGE LIST bleeding in from below - for 180 attempts while the
+    installer sat on page 1 looking right. The heading at y 632..704 answers `Welcome to AnduinOS` on
+    every frame.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import pathlib
+
+from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.progress import step as log_step
+
+BOOT_TIMEOUT = 1800
+MACHINE = 'q35,accel=kvm,vmport=off'
+
+# THE WALK'S OWN VECTOR, WITH `-machine` AND `-display none`: a verbatim `launch` adds no machine, and
+# without `-display none` qemu opens a window in a container that has none. `-serial` is the engine's.
+ARGS = ["-machine", MACHINE] + [
+    "-display", "none",
+    "-cpu", "Skylake-Client-v4",
+    "-smp", "4",
+    "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+    "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+    "-m", "4096",
+    "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+    "-device", "virtio-serial",
+    "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+    "-device", "virtio-vga,xres=1920,yres=1080",
+    "-device", "qemu-xhci,id=xhci",
+    "-device", "usb-tablet,bus=xhci.0",
+    "-device", "usb-kbd,bus=xhci.0",
+    "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0",
+    "-device", "ide-cd,drive=media0,bootindex=0",
+    "-drive", "file=%s,if=none,format=qcow2,id=target",
+    "-device", "virtio-blk-pci,drive=target,bootindex=1",
+    "-audiodev", "none,id=snd0",
+    "-device", "ich9-intel-hda",
+    "-device", "hda-duplex,audiodev=snd0",
+    "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+    "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+]
+
+DISK_GB = 40
+INSTALL_BUDGET = 40 * 60
+FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
+
+
+def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
+    out = list(args)
+    for i, a in enumerate(out):
+        if a.startswith("file="):
+            name, sep, rest = a[len("file="):].partition(",")
+            if not name.startswith("/"):
+                out[i] = "file=" + daemon_work.rstrip("/") + "/" + name + sep + rest
+    return out
+
+
+async def wait_text(step, vm, words, rect=None, poll=4.0):
+    await vm.wait_screen_text(step, words, rect, poll=poll)
+
+
+async def click_settle(vm, x: int, y: int, seconds: float) -> None:
+    """Click, then let the page repaint - the walk's `input` + `settle`, with its own numbers."""
+    await vm.click(x, y)
+    await asyncio.sleep(seconds)
+
+
+async def type_field(vm, x: int, y: int, text: str, *, clear: bool, settle: float) -> None:
+    """Click a field, optionally REPLACE what is in it, and type.
+
+    THE CLEAR IS NOT DECORATION: the username box arrives holding a `vm`, and typing without clearing
+    produced `vmvmuser` - an account every later `ssh:` then failed to log in as.
+    """
+    await vm.click(x, y)
+    if clear:
+        await vm.key("ctrl+a")
+        await asyncio.sleep(1)
+        await vm.key("backspace")
+        await asyncio.sleep(1)
+    await vm.type(text)
+    await asyncio.sleep(settle)
+
+
+async def wait_install(step, vm) -> None:
+    """Wait for `Installation complete`, and FAIL EARLY when the installer gives up."""
+    rect = (500, 760, 1430, 860)
+    while True:
+        frame = await vm.screenshot()
+        text = (await asyncio.to_thread(frame.read_text, rect)).lower()
+        if "installation complete" in text:
+            step.note("found 'installation complete'")
+            return
+        wide = (await asyncio.to_thread(frame.read_text, (400, 200, 1500, 900))).lower()
+        for word in FAILURE_WORDS:
+            if word in wide:
+                raise SystemExit("the installer gave up: %r" % wide.strip()[-400:])
+        if text.strip() != getattr(step, "_last_screen", None):
+            step._last_screen = text.strip()
+            step.note("installing; screen said %r" % text.strip()[:120])
+        await step.sleep(10)
+
+
+async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
+    daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
+    iso = work / "anduinos.iso"
+    disk = work / "disk.qcow2"
+    user = os.environ.get("user", "vmuser")
+    password = os.environ.get("password", "admin1")
+    if not iso.exists():
+        raise SystemExit("no installer at %s - the assets pull step must run first" % iso)
+
+    if not disk.exists():
+        log_step("create the disk", "%d GiB" % DISK_GB)
+        await asyncio.to_thread(_create_disk, disk, DISK_GB)
+
+    out = work / os.environ.get("out", "distro.qcow2")
+    video = work / "install.mp4"
+
+    log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
+    args = [a % str(iso) if a.count("%s") == 1 and "media=cdrom" in a
+            else a % str(disk) if a.count("%s") == 1 else a for a in ARGS]
+    async with budget(BOOT_TIMEOUT, "boot the installer") as step:
+        await vm.launch(disk=str(disk), args=_daemon_paths(args, daemon_work),
+                        overlay=False, timeout_sec=BOOT_TIMEOUT)
+        step.note("qemu answered")
+    await vm.start_recording(str(video))
+
+    try:
+        # THE HEADING, NOT THE TITLE BAR.
+        log_step("the installer window is up")
+        async with budget(180 * 5, "the installer window is up") as step:
+            await wait_text(step, vm, ["welcome", "to", "anduinos"], rect=(500, 600, 1440, 730))
+
+        # PAGE 1 AND 2: the language and the keyboard are already the right answers.
+        log_step("page 1 - language")
+        await click_settle(vm, 1338, 815, 12)
+        log_step("page 2 - keyboard")
+        await click_settle(vm, 1338, 815, 12)
+
+        # THE UPDATER BOX, CLEARED BECAUSE A CI RUNNER HAS NO INTERNET.
+        log_step("page 3 - clear the download-updates box")
+        await click_settle(vm, 562, 442, 6)
+        log_step("page 3 - next")
+        await click_settle(vm, 1338, 815, 12)
+
+        # THE DISK ROW MUST BE CHOSEN BEFORE Next DOES ANYTHING: the pill is disabled until then.
+        log_step("page 4 - select the storage device")
+        await click_settle(vm, 800, 423, 8)
+        log_step("page 4 - next")
+        await click_settle(vm, 1338, 815, 12)
+
+        # EXT4, NEVER BTRFS.
+        log_step("page 5 - choose ext4, not btrfs")
+        await click_settle(vm, 960, 545, 8)
+        log_step("page 5 - next")
+        await click_settle(vm, 1338, 815, 12)
+
+        log_step("page 6 - the swap slider, already 5 GiB")
+        await click_settle(vm, 1338, 815, 15)
+
+        # THE FIVE FIELDS, AT THE BANDS THE INSTALLER DRAWS: 454, 520, 586, 652, 718.
+        log_step("page 7 - full name")
+        await type_field(vm, 960, 454, "VM User", clear=False, settle=3)
+        log_step("page 7 - username (cleared: it arrives holding 'vm')")
+        await type_field(vm, 960, 520, user, clear=True, settle=3)
+        log_step("page 7 - password")
+        await type_field(vm, 960, 586, password, clear=False, settle=3)
+        log_step("page 7 - confirm the password")
+        await type_field(vm, 960, 652, password, clear=False, settle=4)
+        log_step("page 7 - next")
+        await click_settle(vm, 1338, 815, 15)
+
+        # THREE SWITCHES, ALL OFF BY DEFAULT, AND ALL THREE NEEDED. The SSH one matters most: every
+        # later stage of this repository reaches the guest over ssh, and with it off sshd answers a
+        # password with nothing.
+        for switch, y in (("sudo without a password", 486),
+                          ("log in without a password", 542),
+                          ("allow ssh with the account password", 676)):
+            log_step("page 8 - " + switch)
+            await click_settle(vm, 1250, y, 4)
+        log_step("page 8 - next")
+        await click_settle(vm, 1338, 815, 12)
+
+        log_step("page 9 - the timezone, already America/New_York")
+        await click_settle(vm, 1338, 815, 12)
+
+        # PAGE 10 IS TWO CLICKS: `Install`, then the confirmation.
+        log_step("page 10 - install")
+        await click_settle(vm, 1338, 815, 15)
+        log_step("page 10 - erase the disk and install")
+        await click_settle(vm, 1338, 815, 20)
+
+        log_step("the install", "up to %d minutes" % (INSTALL_BUDGET // 60))
+        async with budget(INSTALL_BUDGET, "the install runs to completion") as step:
+            await wait_install(step, vm)
+
+        # `Installation complete` IS NOT "INSTALLED": the medium still boots, so Reboot would come
+        # back to the installer. The disk is what this stage publishes.
+        log_step("give the installer its last few seconds")
+        await asyncio.sleep(25)
+    finally:
+        try:
+            rec = await vm.stop_recording()
+            log_step("recording", "%s, %d frames, %.0fs" % (rec.path, rec.frames, rec.seconds))
+        except Exception as e:
+            log_step("recording not stopped: %s" % e)
+        await vm.stop()
+
+    log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
+    await vm.compress(str(disk), str(out))
+    log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))
+
+
+def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
+    import subprocess
+    r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("qemu-img create: %s" % (r.stderr or r.stdout))
