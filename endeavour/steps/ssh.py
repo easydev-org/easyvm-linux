@@ -1,112 +1,136 @@
 #!/usr/bin/env python3
-"""endeavour — the ssh stage, as a Python walkthrough.
+"""linux-endeavour — the ssh stage, as coroutines with a real deadline per step.
 
-WHAT THIS REPLACES, AND WHY IT IS SHORTER
+PURE ASYNC. `run` is `async def`, every call is awaited, and every phase is wrapped in
+`budget(seconds, name)`. A budget is not a counted sleep loop: `asyncio.wait_for` cancels the body
+wherever it stands, so a stalled request costs the budget and not the budget plus its own timeout.
+See `easyvm.asyncvm` for the measurement that made that distinction matter.
 
-    `sd-linux/ubuntu/steps/ssh.walk` was twenty steps of YAML. Seven of them were login, terminal
-    and `apt-get install openssh-server` typed into a desktop, and every one of those was removed
-    when the disk began arriving with sshd already in it (`scripts/seed-ssh.sh`). What is left is
-    the same seven things this file does, and the only real difference is that the checks are
-    `assert` statements a reader can follow.
+WHAT THIS REPLACES
 
-THE ARGUMENTS ARE COPIED, NOT DERIVED
+    `endeavour/steps/ssh.walk` was seven steps: boot the seeded disk, wait for sshd, prove the kernel,
+    prove the account, power off, wait for the machine to stop, publish.
 
-    `UBUNTU_ARGS` is the `args:` array from the walk, flattened from `[["-f","v"], ...]` to
-    `["-f","v", ...]`. It is copied on purpose: Phase 1 has no argument derivation, so a list that
-    was measured on this guest stays exactly the list that was measured. When `launch` grows a
-    spec-to-args helper, this constant is what it has to reproduce.
+THE ARGUMENTS ARE COPIED FROM THE WALK, NOT DERIVED
+
+    Every value in `BOOT_ARGS` was measured on this guest; Phase 1 has no argument derivation.
 """
 
 from __future__ import annotations
 
 import os
 import pathlib
-import sys
 
 from easyvm import SSH
+from easyvm.asyncvm import AsyncEasyVM, budget  # noqa: F401 - budget is the script's vocabulary
 
-# `file=disk.qcow2` IS REWRITTEN TO AN ABSOLUTE PATH, and the reason is measured: with
-# `overlay=False` the daemon passes `args` through untouched, and qemu resolves a relative `file=`
-# against the daemon's own working directory. A walk could rely on that; a Python script that also
-# runs against a daemon in another container cannot.
-def boot_args(disk: str) -> list[str]:
-    return [
-        "-machine", "q35,accel=kvm,vmport=off",
-        "-display", "none",
-        "-serial", "file:console.log",
-        "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
-        "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
-        "-m", "4096",
-        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
-        "-device", "virtio-serial",
-        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
-        "-device", "VGA,xres=1920,yres=1080,vgamem_mb=32",
-        "-device", "qemu-xhci,id=xhci",
-        "-device", "usb-tablet,bus=xhci.0",
-        "-device", "usb-kbd,bus=xhci.0",
-        # THE DISK IS THE ONE LINE THAT NAMES ITSELF, so `launch(disk=...)` and the vector cannot
-        # disagree about which file is being started.
-        "-drive", "file=%s,if=none,format=qcow2,discard=unmap,id=target" % disk,
-        "-device", "virtio-blk-pci,drive=target,bootindex=0",
-        "-audiodev", "none,id=snd0",
-        "-device", "ich9-intel-hda",
-        "-device", "hda-duplex,audiodev=snd0",
-        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
-        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
-    ]
+# ENDEAVOUR'S OWN qemu ARGV, copied from `endeavour/steps/ssh.walk`.
+#
+# `-serial file:console.log` IS ADDED AND IS NOT DECORATION: `launch` takes a verbatim argv, so the
+# engine contributes only its own `-qmp`/`-vnc`; without this there is no console for a guest that
+# never reaches a prompt.
+#
+# `file=<disk>` IS THE ONE PATH THAT NAMES ITSELF, and `launch` translates it to the daemon's name.
+BOOT_ARGS = [
+    "-machine", "q35,accel=kvm,vmport=off",
+    "-display", "none",
+    "-serial", "file:console.log",
+    "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+    "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+    "-m", "4096",
+    "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+    "-device", "virtio-serial",
+    "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+    "-device", "VGA,xres=1920,yres=1080,vgamem_mb=32",
+    "-device", "qemu-xhci,id=xhci",
+    "-device", "usb-tablet,bus=xhci.0",
+    "-device", "usb-kbd,bus=xhci.0",
+    "-drive", "file={disk},if=none,format=qcow2,discard=unmap,id=target",
+    "-device", "virtio-blk-pci,drive=target,bootindex=0",
+    "-audiodev", "none,id=snd0",
+    "-device", "ich9-intel-hda",
+    "-device", "hda-duplex,audiodev=snd0",
+    "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+    "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+]
+
+# EACH PHASE'S OWN BUDGET, IN SECONDS. These are ubuntu's measurements, not round numbers:
+#
+#	BOOT      the machine reaching the point qemu is up; 15 minutes, the walk's `timeout 900`.
+#	SSH       `max 60 pause 10` - ten minutes. A freshly seeded ubuntu with GNOME, snapd and
+#	          packagekit was measured answering only at the end of that window.
+#	PROVE     one command over ssh, 120 s, the walk's own number.
+#	POWEROFF  the guest's systemd shutting down, 300 s.
+#	STOP      qemu exiting after the guest goes, 300 s.
+BOOT_BUDGET = 15 * 60
+SSH_BUDGET = 10 * 60
+PROVE_BUDGET = 120
+POWEROFF_BUDGET = 300
+STOP_BUDGET = 300
 
 
-def run(vm, work: pathlib.Path) -> None:
-    """The seven things the walk did, in the order it did them."""
+async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     disk = work / "disk.qcow2"
     if not disk.exists():
         raise SystemExit("no disk at %s - the pull step must run first" % disk)
 
-    # `out` IS A NAME, NOT A PATH, and it is joined to THIS side's work directory: `vm.compress`
-    # runs qemu-img in the job's container, where the shared directory has the job's own name.
-    # Everything SENT to the daemon goes through `vm.remote_path`, so the same file is named `/work`
-    # on that side - see the two names in `stage-python.yml`.
+    # `out` IS A NAME, NOT A PATH: `qemu-img convert` runs HERE, in the job's container, where the
+    # shared directory has the job's own name and not the daemon's `/work`.
     out = work / os.environ.get("out", "linux-endeavour-ssh.qcow2")
     video = work / "ssh.mp4"
 
-    # THE RECORDING IS THE DAEMON'S, AND IT STARTS BEFORE THE MACHINE DOES so the boot is in it.
-    # A seed that failed somewhere before launch is exactly the case a video is wanted for.
-    # THE CREDENTIALS ARE THE STAGE'S, SENT ON EVERY CALL. The daemon has no account of its own;
-    # the `ssh=` on `launch` is only so the readiness probe can answer `state()["ssh_ready"]`.
+    # THE CREDENTIALS ARE SENT ON EVERY CALL. The daemon keeps no account.
+    #
+    # ENDEAVOUR IS ARCH, so its sshd came from `openssh` in the pacman database and its `sudo` reads a
+    # password the same way; nothing in this file depends on which package manager seeded it.
     creds = SSH(user=os.environ.get("user", "vmuser"),
                 password=os.environ.get("password", "admin1"))
-    # THE DAEMON'S SPELLING IS NOT THIS SIDE'S. `ubuntu_args` builds `file=<the disk this process
-    # sees>`; `launch` translates the whole vector, so the guest is pointed at the daemon's `/work`.
-    vm.launch(disk=str(disk), args=boot_args(str(disk)), overlay=False, timeout_sec=900, ssh=creds)
-    vm.start_recording(str(video))
 
-    try:
-        # TWENTY-FIVE MINUTES, AND THE NUMBER IS MEASURED. A freshly seeded Ubuntu with GNOME,
-        # snapd and packagekit was seen answering on 22 only after the ten minutes the old walk
-        # allowed, while the host diagnosis at the moment it gave up showed the port OPEN.
-        vm.wait_ssh(timeout=1500)
+    async with budget(BOOT_BUDGET, "boot the disk") as step:
+        await vm.launch(disk=str(disk),
+                        args=[a.format(disk=str(disk)) for a in BOOT_ARGS],
+                        overlay=False, timeout_sec=900, ssh=creds)
+        step.note("qemu answered")
 
-        kernel = vm.ssh("uname -a", ssh=creds)
+    # THE RECORDING STARTS AFTER THE MACHINE IS UP, so the daemon's sampler has something to read
+    # and the video is the guest rather than a black framebuffer.
+    await vm.start_recording(str(video))
+
+    async with budget(SSH_BUDGET, "wait for sshd") as step:
+        await vm.wait_ssh(step)
+
+    async with budget(PROVE_BUDGET, "prove the kernel and the account") as step:
+        kernel = await vm.ssh("uname -a", ssh=creds)
+        step.note("uname -> %d" % kernel.status)
         assert kernel.ok, "uname failed: %s" % kernel.output
         assert "Linux" in kernel.output, "not a Linux guest: %r" % kernel.output
 
-        who = vm.ssh("id -un", ssh=creds)
+        who = await vm.ssh("id -un", ssh=creds)
         assert who.ok and who.output.strip() == "vmuser", \
             "the session is not vmuser: %r" % who.output
 
-        boot = vm.ssh("hostname", ssh=creds)
+        boot = await vm.ssh("hostname", ssh=creds)
         print("guest: %s / %s" % (boot.output.strip(), kernel.output.split()[2]))
 
-        # POWER OFF OVER SSH, AND WAIT FOR THE MACHINE TO BE GONE. A stage that stops at
-        # `poweroff` and returns leaves qemu holding /dev/kvm for the next leg.
-        # THE `%s` INSIDE `printf '%s\n'` IS LITERAL. `%`-formatting this line needs the first one
-        # escaped, which reads as a typo; concatenation is unambiguous.
-        vm.ssh("printf '%s\\n' '" + creds.password + "' | sudo -S -p '' poweroff",
-               ssh=creds, timeout=300)
-        vm.wait_stopped(timeout=300)
-    finally:
-        rec = vm.stop_recording()
-        print("recording: %s (%d frames, %.0fs)" % (rec.path, rec.frames, rec.seconds))
+    # POWER OFF OVER SSH AND WAIT FOR QEMU TO EXIT. A stage that stopped at `poweroff` and returned
+    # would leave qemu holding /dev/kvm for the next leg.
+    #
+    # THE `%s` INSIDE `printf '%s\n'` IS LITERAL, so the password is concatenated rather than
+    # `%`-formatted - the latter needs the first placeholder escaped and reads as a typo.
+    async with budget(POWEROFF_BUDGET, "power off the guest") as step:
+        await vm.ssh("printf '%s\\n' '" + creds.password + "' | sudo -S -p '' poweroff",
+                     ssh=creds, timeout=POWEROFF_BUDGET - 30)
+        step.note("poweroff asked")
+
+    async with budget(STOP_BUDGET, "wait for the machine to stop") as step:
+        await vm.wait_stopped(step)
+
+    # THE RECORDING IS STOPPED BY THE RUNNER ON ANY EXIT, including one of the budgets above
+    # expiring - so a failed leg still has its mp4. Stopping it here as well is not redundant: it
+    # lets this step verify the encode BEFORE compressing the disk, and the runner's own stop is
+    # idempotent.
+    rec = await vm.stop_recording()
+    print("recording: %s (%d frames, %.0fs)" % (rec.path, rec.frames, rec.seconds))
 
     # THE DISK IS COMPRESSED HERE, NOT IN THE DAEMON. It is the pipeline's artefact now.
     print("compressing %s -> %s" % (disk, out))
