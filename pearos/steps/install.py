@@ -94,6 +94,40 @@ async def wait_screen(step, vm, words, rect=None, poll=3.0):
     await vm.wait_screen_text(step, words, rect, poll=poll)
 
 
+# AN INSTALLER THAT FAILED MUST NOT BE WAITED OUT.
+#
+# MEASURED on run 46189143818: Calamares put `Could not unmount target system,` on screen and the
+# script went on waiting the full thirty minutes for `All done.` - printing 360 identical lines while
+# the answer had been on the screen since minute four. The wait's own log is what showed it; the wait
+# itself did nothing about it.
+#
+# SO THE PAGE IS CHECKED FOR THE WORDS AN INSTALLER USES WHEN IT GIVES UP, and the leg fails with the
+# sentence rather than with a budget.
+FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
+
+
+async def wait_install(step, vm) -> None:
+    """Wait for `All done.`, and FAIL EARLY when Calamares says it could not finish.
+
+    THE SCREEN IS READ ONCE PER POLL AND ASKED TWO QUESTIONS: is it done, and has it given up. The
+    second is what a thirty-minute budget cannot answer - it only says the wait ran out.
+    """
+    while True:
+        frame = await vm.screenshot()
+        text = (await asyncio.to_thread(frame.read_text, (700, 250, 1240, 900))).lower()
+        if "all done" in text:
+            step.note("found 'all done'")
+            return
+        for word in FAILURE_WORDS:
+            if word in text:
+                raise SystemExit("the installer gave up: %r" % text.strip()[-400:])
+        seen = text.strip()[:160]
+        if seen != getattr(step, "_last_screen", None):
+            step._last_screen = seen
+            step.note("installing; screen said %r" % seen)
+        await step.sleep(5)
+
+
 async def click_and_settle(vm, x: int, y: int, seconds: float) -> None:
     """Click, then let the page repaint - the walk's `input` + `settle`, in one call.
 
@@ -192,7 +226,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # watched a blank strip instead.
         log_step("the install", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install runs to all done") as step:
-            await wait_screen(step, vm, ["all", "done"], rect=(700, 390, 1240, 440), poll=5)
+            await wait_install(step, vm)
 
         log_step("dismiss the finished installer")
         await click_and_settle(vm, 1862, 933, 15)
