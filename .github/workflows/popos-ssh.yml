@@ -1,37 +1,32 @@
 name: popos
 
-# # POPOS, ONE STAGE: its `ssh.yaml`.
+# popos, AS A CHAIN OF JOBS THAT DEPEND ON EACH OTHER.
 #
-# THAT IS THE STAGE THAT PROVES THE MACHINE - the disk boots, the guest reaches a desktop, sshd
-# answers, and the bootstrap chain can be checked - without paying for an install that is 20 to 40
-# minutes of clicking through a wizard.
+# See ubuntu-ssh.yml for the reasoning; this file is the same shape with one name changed.
 #
-# ITS TAG IS `linux-popos-ssh`, NOT THE `popos-ssh` SHAPE WINDOWS AND MACOS USE. Discovered rather
-# than assumed: a wrong tag is a 404 at pull time that reads like a registry problem.
+# TWO PATHS, AND THE INPUT CHOOSES. `python_stage: true` runs `popos/steps/ssh.py` through
+# `stage-python.yml` (two containers: the daemon in `services:`, the steps in easyvm-client).
+# `false` runs the old `ssh.walk` through `stage.yml@v0.0.4`.
 #
-# THE NAME IS THE DISTRIBUTION, AND THAT IS THE POINT OF THE SPLIT.
-#
-# `concurrency:` IS PER WORKFLOW, so dispatching `ubuntu` cannot cancel `ghostbsd` or `windows`. A single
-# file holding every stage meant DISPATCHING A LINUX FIX CANCELLED A RUNNING WINDOWS INSTALL - measured,
-# forty minutes of one thrown away. The group exists to stop two runs fighting over one machine, and a
-# matrix leg is not one machine: every leg gets its own runner.
-#
-# AND THE MECHANISM IS NOT COPIED. The container options, the device probes, the pull, the daemon and
-# the follow loop live once in `stage.yml`, called with `workflow_call`. easydiskbake's 26 workflows
-# repeat the same container stanza 23 times; that is the duplication this avoids.
+# MEASURED, and the reason this input exists: the old engine's ssh probe dials the DNAT address
+# `172.30.0.1:2222`, and on some runners that path answers `connect: no route to host` while the
+# guest's own `172.30.0.2:22` is answering - tcpdump on the bridge shows the SYN, the SYN-ACK and
+# `SSH-2.0-OpenSSH` in the clear. popos, cachyos and mx failed that way on 2026-11-28. Keeping both
+# paths means a difference between them is told apart from a difference in the disk.
 
 on:
-  # ONE STAGE, DISPATCHED BY HAND. This was a job inside `popos.yml`, where `needs:` decided the
-  # order; each stage is its own workflow now.
   workflow_dispatch:
     inputs:
       disks_repository:
         description: "the ghcr repository that holds the disks"
         default: "easydev-org/easyvm-linux"
       from_tag:
-        description: >-
-          the PUBLISHED disk this stage continues from (default linux-popos)
+        description: "the PUBLISHED disk this stage continues from"
         default: "linux-popos"
+      python_stage:
+        description: "true runs the python walkthrough; false runs the old .walk"
+        type: boolean
+        default: true
 
 concurrency:
   group: popos-ssh
@@ -43,26 +38,36 @@ permissions:
   checks: write
 
 jobs:
-  ssh:
+  ssh-python:
+    if: inputs.python_stage
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: popos-ssh
+      disks_repository: ${{ inputs.disks_repository }}
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "linux-popos-ssh",
+            "script": "popos/steps/ssh.py",
+            "pull": "${{ inputs.from_tag }}",
+            "out": "linux-popos-ssh.qcow2",
+            "publish": "linux-popos-ssh",
+            "seed": "true",
+            "seed-family": "apt",
+            "timeout": 60
+          }
+        ]
+
+  ssh-walk:
+    if: ${{ !inputs.python_stage }}
     uses: easydev-org/easyvm/.github/workflows/stage.yml@v0.0.4
     secrets: inherit
     with:
-      # THE DAEMON'S SSH CLIENT NEEDS THE PASSWORD AS A FLAG.
-      #
-      # MEASURED (lab pod, this image, this disk): `walk.File` has NO password field -
-      # `password admin1` only feeds `{{ password }}` substitution - and stage.yml passes
-      # `--password` to `easyvm run` only when this input is non-empty. Without it `easyvm
-      # run`'s own default ("admin") reaches the daemon and overrides nothing but IS what
-      # the ssh client dials with, while the disk's account is `admin1`. The result is a
-      # machine whose sshd is active and listening, whose guest-side commands all worked,
-      # and whose every probe and `ssh:` step answers
-      #
-      #	ssh: handshake failed: unable to authenticate, attempted methods [none password],
-      #	no supported methods remain
-      #
-      # - reproduced in the pod with the engine's own client: `admin1` succeeded and the
-      # default failed on the very same guest. anduinos and pearos pass because their
-      # workflows already spell it out.
       password: "admin1"
       image_repository: easydev-org/easyvm
       image_tag: v0.0.4
@@ -76,10 +81,9 @@ jobs:
             "file": "popos/steps/ssh.walk",
             "pull": "${{ inputs.from_tag }}",
             "out": "linux-popos-ssh.qcow2",
-            "timeout": 60,
             "publish": "linux-popos-ssh",
             "seed": "true",
-            "seed-family": "apt"
-
+            "seed-family": "apt",
+            "timeout": 60
           }
         ]

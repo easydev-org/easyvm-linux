@@ -29,7 +29,7 @@ from easyvm import SSH
 # `overlay=False` the daemon passes `args` through untouched, and qemu resolves a relative `file=`
 # against the daemon's own working directory. A walk could rely on that; a Python script that also
 # runs against a daemon in another container cannot.
-def ubuntu_args(disk: str) -> list[str]:
+def boot_args(disk: str) -> list[str]:
     return [
         "-machine", "q35,accel=kvm,vmport=off",
         "-display", "none",
@@ -77,7 +77,7 @@ def run(vm, work: pathlib.Path) -> None:
                 password=os.environ.get("password", "admin1"))
     # THE DAEMON'S SPELLING IS NOT THIS SIDE'S. `ubuntu_args` builds `file=<the disk this process
     # sees>`; `launch` translates the whole vector, so the guest is pointed at the daemon's `/work`.
-    vm.launch(disk=str(disk), args=ubuntu_args(str(disk)), overlay=False, timeout_sec=900, ssh=creds)
+    vm.launch(disk=str(disk), args=boot_args(str(disk)), overlay=False, timeout_sec=900, ssh=creds)
     vm.start_recording(str(video))
 
     try:
