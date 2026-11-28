@@ -22,7 +22,8 @@ import os
 import pathlib
 
 from easyvm import SSH
-from easyvm.asyncvm import AsyncEasyVM, budget  # noqa: F401 - budget is the script's vocabulary
+from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.progress import say, step as log_step  # noqa: F401 - budget is the script's vocabulary
 
 # ZORIN'S OWN qemu ARGV, copied from `zorin/steps/ssh.walk`.
 #
@@ -108,7 +109,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             "the session is not vmuser: %r" % who.output
 
         boot = await vm.ssh("hostname", ssh=creds)
-        print("guest: %s / %s" % (boot.output.strip(), kernel.output.split()[2]))
+        say("guest: %s / %s" % (boot.output.strip(), kernel.output.split()[2]))
 
     # POWER OFF OVER SSH AND WAIT FOR QEMU TO EXIT. A stage that stopped at `poweroff` and returned
     # would leave qemu holding /dev/kvm for the next leg.
@@ -128,9 +129,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # lets this step verify the encode BEFORE compressing the disk, and the runner's own stop is
     # idempotent.
     rec = await vm.stop_recording()
-    print("recording: %s (%d frames, %.0fs)" % (rec.path, rec.frames, rec.seconds))
+    say("recording: %s (%d frames, %.0fs)" % (rec.path, rec.frames, rec.seconds))
 
     # THE DISK IS COMPRESSED HERE, NOT IN THE DAEMON. It is the pipeline's artefact now.
-    print("compressing %s -> %s" % (disk, out))
+    say("compressing %s -> %s" % (disk, out))
     vm.compress(str(disk), str(out))
-    print("published disk: %s (%.1f MiB)" % (out, out.stat().st_size / 2**20))
+    say("published disk: %s (%.1f MiB)" % (out, out.stat().st_size / 2**20))

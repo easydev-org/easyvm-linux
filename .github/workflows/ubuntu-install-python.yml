@@ -1,0 +1,57 @@
+name: ubuntu-install-python
+
+# THE INSTALL STAGE AS A PYTHON WALKTHROUGH: 59 subiquity steps, no YAML.
+#
+# `ubuntu/steps/install.py` is a translation of `install.walk`, and this workflow is what runs it.
+# It is a SEPARATE workflow from `ubuntu-install.yml` on purpose: the walk version still exists and
+# both must be runnable against the same ISO in the same week, so a difference between them is told
+# apart from a difference in the media.
+#
+# WHAT THIS LEG COSTS, AND WHY IT IS THE ONE THAT NEEDS THE BUDGETS
+#
+#   a 6 GiB ISO pulled, a 128 GiB qcow2, seventeen pages to click through, and an install that takes
+#   tens of minutes. Every wait is a `budget(...)`, so a page that never draws costs two minutes and
+#   not the job's whole timeout - and the runner stops the machine and encodes the mp4 on the way out.
+
+on:
+  workflow_dispatch:
+    inputs:
+      disks_repository:
+        description: "the ghcr repository that holds the ISOs"
+        default: "easydev-org/easyvm-linux"
+
+concurrency:
+  group: ubuntu-install-python
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  install:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: ubuntu-install-python
+      disks_repository: ${{ inputs.disks_repository }}
+      user: vmuser
+      password: admin1
+      # A 6 GiB ISO, a 128 GiB sparse disk, the compressed result and the video.
+      disk_gb: "40"
+      stages: |
+        [
+          {
+            "name": "linux-ubuntu-install",
+            "script": "ubuntu/steps/install.py",
+            "pull": "",
+            "assets": ["iso-ubuntu-desktop:ubuntu.iso.tar"],
+            "out": "linux-ubuntu.qcow2",
+            "publish": "linux-ubuntu",
+            "seed": "",
+            "timeout": 90
+          }
+        ]
