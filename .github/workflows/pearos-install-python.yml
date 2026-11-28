@@ -1,0 +1,56 @@
+name: pearos-python
+
+# THE FULL INSTALL, AS A PYTHON WALKTHROUGH: the first sd-linux leg on the v0.0.5 path.
+#
+# It boots the pearOS medium, answers the NiceC0re wrapper's two extra pages (Language, then the
+# Recovery chooser), walks Calamares from Welcome to `All done.`, and publishes `linux-pearos`.
+#
+# THIS DISTRIBUTION HAS NO `Users` PAGE. Its account is created on first boot, which is why there is no
+# ssh leg here and why `install.py` declares neither `user` nor `password`: naming a credential nothing
+# on the disk holds is a lie a later stage would discover.
+#
+# ONE ASSET, AND IT IS THE ISO. `stage-python.yml` pulls it from ghcr by tag into the shared work
+# directory as `pearos.iso` - the name the script's vector passes to qemu.
+
+on:
+  workflow_dispatch:
+    inputs:
+      disks_repository:
+        description: "the ghcr package that holds the ISOs"
+        default: "easydev-org/easyvm-linux"
+
+concurrency:
+  group: pearos-python
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  install:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: pearos-python
+      disks_repository: ${{ inputs.disks_repository }}
+      # A 40 GiB sparse disk, a 3.4 GiB ISO, the compressed result and the video.
+      disk_gb: "40"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "linux-pearos-install",
+            "script": "pearos/steps/install.py",
+            "assets": {"pearos.iso": "iso-pearos"},
+            "pull": "",
+            "out": "linux-pearos.qcow2",
+            "publish": "linux-pearos",
+            "seed": "",
+            "timeout": 90
+          }
+        ]
