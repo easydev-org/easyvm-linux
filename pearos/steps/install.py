@@ -115,7 +115,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     video = work / "install.mp4"
 
     log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
-    args = [a % (str(iso), str(disk)) if "%s" in a else a for a in ARGS]
+    # TWO ARGUMENTS HAVE ONE PLACEHOLDER EACH, NOT TWO.
+    #
+    # MEASURED on the first run (46186478904): `a % (iso, disk)` over EVERY element raised
+    # `TypeError: not all arguments converted` on the first `%s`, because a one-placeholder string
+    # cannot take two. The medium and the target are named separately and substituted separately.
+    args = [a % str(iso) if a.count("%s") == 1 and "media=cdrom" in a
+            else a % str(disk) if a.count("%s") == 1
+            else a
+            for a in ARGS]
     async with budget(BOOT_TIMEOUT, "boot the installer") as step:
         await vm.launch(disk=str(disk), args=_daemon_paths(args, daemon_work),
                         overlay=False, timeout_sec=BOOT_TIMEOUT)
