@@ -62,7 +62,7 @@ def install_args(disk: str, iso: str) -> list[str]:
         "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
         "-device", "virtio-serial",
         "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
-        "-device", "VGA,xres=1920,yres=1080,vgamem_mb=32",
+        "-device", "virtio-vga,xres=1920,yres=1080",
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
