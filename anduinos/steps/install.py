@@ -87,10 +87,21 @@ async def wait_text(step, vm, words, rect=None, poll=4.0):
     await vm.wait_screen_text(step, words, rect, poll=poll)
 
 
-async def click_settle(vm, x: int, y: int, seconds: float) -> None:
-    """Click, then let the page repaint - the walk's `input` + `settle`, with its own numbers."""
+async def click_settle(vm, x: int, y: int, seconds: float, *, note: str = "") -> None:
+    """Click, then let the page repaint - the walk's `input` + `settle`, with its own numbers.
+
+    THE HEADING OF THE PAGE IT LANDED ON IS PRINTED, because a click that silently did nothing is a
+    click that leaves the leg on the previous page - and the failure then appears forty minutes later
+    as `disk.qcow2: 0 MiB`, which names nothing. MEASURED twice on anduinos (runs 46194986217 and
+    46199470555).
+    """
     await vm.click(x, y)
     await asyncio.sleep(seconds)
+    if note:
+        frame = await vm.screenshot()
+        text = (await asyncio.to_thread(frame.read_text, (200, 120, 1720, 900))).lower()
+        words = [w for w in text.split() if len(w) > 3][:8]
+        log_step("now on: " + note, "screen says %r" % " ".join(words))
 
 
 async def type_field(vm, x: int, y: int, text: str, *, clear: bool, settle: float) -> None:
@@ -199,13 +210,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         # THE DISK ROW MUST BE CHOSEN BEFORE Next DOES ANYTHING: the pill is disabled until then.
         log_step("page 4 - select the storage device")
-        await click_settle(vm, 800, 423, 8)
+        await click_settle(vm, 800, 423, 8, note="the disk row is chosen")
         log_step("page 4 - next")
         await click_settle(vm, 1338, 815, 12)
 
         # EXT4, NEVER BTRFS.
         log_step("page 5 - choose ext4, not btrfs")
-        await click_settle(vm, 960, 545, 8)
+        await click_settle(vm, 960, 545, 8, note="ext4 is chosen")
         log_step("page 5 - next")
         await click_settle(vm, 1338, 815, 12)
 
@@ -247,7 +258,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # `disk.qcow2: 0 MiB` - the install never began. The walk says the dialog's button is at
         # (960, 637) and this clicked (1338, 815), the page's Next, which is behind the dialog.
         log_step("page 10 - erase the disk and install (the confirmation dialog's own button)")
-        await click_settle(vm, 960, 637, 20)
+        await click_settle(vm, 960, 637, 20, note="the install should have begun")
 
         log_step("the install", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install runs to completion") as step:
