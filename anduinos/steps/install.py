@@ -110,11 +110,24 @@ async def type_field(vm, x: int, y: int, text: str, *, clear: bool, settle: floa
 
 
 async def wait_install(step, vm) -> None:
-    """Wait for `Installation complete`, and FAIL EARLY when the installer gives up."""
+    """Wait for `Installation complete`, and FAIL EARLY when the installer gives up.
+
+    THE TEXT IS NOT THE ONLY SIGNAL, AND ON A PROGRESS PAGE IT IS THE WORST ONE. MEASURED on run
+    46199470555: 120 consecutive polls read `screen unchanged`, because the rectangle the walk names
+    holds a PROGRESS BAR with no text in it - so a log that reports text changes said nothing while
+    the install was visibly working. The FRAME is compared too, and a frame that changes is progress
+    however unreadable it is.
+    """
     rect = (500, 760, 1430, 860)
+    previous = None
     while True:
         frame = await vm.screenshot()
         text = (await asyncio.to_thread(frame.read_text, rect)).lower()
+        # A FRAME THAT CHANGED IS PROGRESS. `png` is the whole picture, so a progress bar that moved
+        # makes it differ - and a screen that has NOT changed for a long time is the one case worth
+        # saying out loud.
+        changed = frame.png != previous
+        previous = frame.png
         if "installation complete" in text:
             step.note("found 'installation complete'")
             return
@@ -135,7 +148,9 @@ async def wait_install(step, vm) -> None:
             self_polls = getattr(step, "_polls", 0) + 1
             step._polls = self_polls
             if self_polls % 10 == 0:
-                step.note("still installing (%d polls, screen unchanged)" % self_polls)
+                step.note("still installing (%d polls, %s)"
+                          % (self_polls,
+                             "the picture is changing" if changed else "NOTHING has changed"))
         await step.sleep(10)
 
 
