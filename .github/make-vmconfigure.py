@@ -114,7 +114,11 @@ from easyvm.asyncvm import AsyncEasyVM, budget
 from easyvm.progress import step as log_step
 
 BOOT_TIMEOUT = {boot_timeout}
-ARGS = {args!r}
+# `-machine` IS PART OF THE ARGV: the walk writes it on the `boot:` line, NOT in `args:`, and
+# `launch` takes a verbatim vector. MEASURED on run 46182730862: without it qemu picked a default
+# machine with no accelerator, booted under TCG, and never reached a QMP socket in the budget.
+MACHINE = {machine!r}
+ARGS = ["-machine", MACHINE] + {args!r}
 
 HOSTNAME = os.environ.get("hostname", "{hostname}")
 TIMEZONE = os.environ.get("timezone", "{timezone}")
@@ -203,6 +207,8 @@ def build(distro: str) -> pathlib.Path | None:
     args = [x for p in ast.literal_eval(m.group(1)) for x in p] if m else []
     bt = re.search(r"^\s*timeout (\d+)\s*$", ssh_walk.read_text(), re.M)
     boot_timeout = int(bt.group(1)) if bt else 900
+    mm = re.search(r'^\s*machine "([^"]+)"', ssh_walk.read_text(), re.M)
+    machine = mm.group(1) if mm else ""
 
     # THE STEPS ARE ALREADY `(name, command, seconds)` - produced together, so they cannot drift.
     #
@@ -239,7 +245,7 @@ def build(distro: str) -> pathlib.Path | None:
     steps_literal = "[\n" + rendered + ",\n]"
     body = TEMPLATE.format(
         distro=distro, ssh_count=len(named), steps=steps_literal,
-        args=args, boot_timeout=boot_timeout,
+        args=args, boot_timeout=boot_timeout, machine=machine,
         hostname=DEFAULTS["hostname_prefix"] + "-" + distro,
         timezone=DEFAULTS["timezone"], locale=DEFAULTS["locale"],
         user=DEFAULTS["user"], password=DEFAULTS["password"],

@@ -68,6 +68,19 @@ def boot_args(walk: pathlib.Path) -> list[str]:
     return [x for p in pairs for x in p]
 
 
+def machine_string(walk: pathlib.Path) -> str:
+    """THE `machine:` LINE, WHICH IS NOT IN `args:` AND MUST BE IN THE ARGV.
+
+    MEASURED on run 46182730862: a guest booted under TCG because the generated argv had no
+    `-machine`, and qemu then picked a default with no accelerator. The walk writes the machine on
+    its own line; `launch` takes a veratim argv and adds nothing, so this file carries it.
+    """
+    m = re.search(r'^\s*machine "([^"]+)"', walk.read_text(), re.M)
+    if not m:
+        raise SystemExit("%s has no `machine`" % walk)
+    return m.group(1)
+
+
 def boot_timeout(walk: pathlib.Path) -> int:
     m = re.search(r"^\s*timeout (\d+)\s*$", walk.read_text(), re.M)
     return int(m.group(1)) if m else 300
@@ -104,7 +117,9 @@ from easyvm.asyncvm import AsyncEasyVM, budget
 from easyvm.progress import step as log_step
 
 BOOT_TIMEOUT = {boot_timeout}
-ARGS = {args!r}
+MACHINE = {machine!r}
+# `-machine` FIRST, then the devices: the walk's own string, unmodified.
+ARGS = ["-machine", MACHINE] + {args!r}
 
 # THE FIRMWARE'S OWN SENTENCE. A disk it cannot start answers
 # `BdsDxe: failed to load ... : Not Found` / `No bootable option or device was found`.
@@ -171,7 +186,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
 def write_smoke(distro: str) -> pathlib.Path:
     walk = pathlib.Path(distro) / "steps/smoke.walk"
-    body = SMOKE.format(distro=distro, args=boot_args(walk), boot_timeout=boot_timeout(walk))
+    body = SMOKE.format(distro=distro, args=boot_args(walk), boot_timeout=boot_timeout(walk),
+                        machine=machine_string(walk))
     out = pathlib.Path(distro) / "steps/smoke.py"
     out.write_text(body)
     ast.parse(body)
