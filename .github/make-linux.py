@@ -118,12 +118,10 @@ from easyvm.progress import step as log_step
 
 BOOT_TIMEOUT = {boot_timeout}
 MACHINE = {machine!r}
-# THE CONSOLE THE WAIT READS. `-serial file:` IS NOT IN `args:` - a walkthrough engine contributed it
-# and `launch` adds nothing - so a generated vector without it leaves `console.log` unwritten and the
-# wait for "BdsDxe: starting" expires against an empty file. MEASURED on run 46183493382.
-SERIAL_LOG = "/work/console.log"
-# `-machine` FIRST, then the devices, then the console: the walk's own string, unmodified.
-ARGS = ["-machine", MACHINE] + {args!r} + ["-serial", "file:" + SERIAL_LOG]
+# `-machine` FIRST, THEN THE DEVICES. `-serial` IS NOT HERE: the engine adds
+# `-serial file:<work>/console.log` to a verbatim vector that has none, because `/api/state` promises
+# that file. A script naming the path would be a second copy of a fact the daemon owns.
+ARGS = ["-machine", MACHINE] + {args!r}
 
 # THE FIRMWARE'S OWN SENTENCE. A disk it cannot start answers
 # `BdsDxe: failed to load ... : Not Found` / `No bootable option or device was found`.
