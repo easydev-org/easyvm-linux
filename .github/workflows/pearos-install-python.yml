@@ -29,7 +29,43 @@ permissions:
   checks: write
 
 jobs:
+  # = PREPARE =========================================================================
+  #
+  # THE ISO IS RE-PUBLISHED AS A FILE, NOT A TAR. `iso-pearos` in the package is a `.tar` holding
+  # `iso-pearos` - MEASURED in the cluster pod: the content starts with a tar header, so reading it as
+  # an ISO found no `CD001` at sector 16 and the guest's firmware answered
+  #
+  #     BdsDxe: failed to load Boot0002 "UEFI QEMU DVD-ROM" ... : Not Found
+  #
+  # This job downloads from the vendor, verifies the sha256, and pushes THE FILE.
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch, verify and publish the ISO
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: pearos-prepare
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ inputs.disks_repository }}"
+            cd "$GITHUB_WORKSPACE"
+            PYTHONUNBUFFERED=1 python3 pearos/steps/prepare.py --work "$GITHUB_WORKSPACE"
+
   install:
+    needs: prepare
+    if: |
+      always() && needs.prepare.result == 'success'
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
     secrets: inherit
     with:

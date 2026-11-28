@@ -42,6 +42,10 @@ MACHINE = 'q35,accel=kvm,vmport=off'
 # THE WALK'S OWN VECTOR, `-machine` INCLUDED: a verbatim `launch` adds no machine, and without one
 # qemu picks a default with no accelerator. `-serial` is the engine's.
 ARGS = ["-machine", MACHINE] + [
+    # `-display none` IS REQUIRED IN A CONTAINER: without it qemu tries to open a window, and the
+    # framebuffer the daemon screenshots is never created. The engine adds it on the walkthrough path
+    # and a VERBATIM vector must carry it itself - the same rule as `-machine`.
+    "-display", "none",
     "-cpu", "Skylake-Client-v4",
     "-smp", "4",
     "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
