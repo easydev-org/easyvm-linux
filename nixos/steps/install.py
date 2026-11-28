@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""nixos — the graphical installer, as coroutines.
+
+WHAT THIS IS
+
+    A translation of `nixos/steps/install.walk` (36 steps): a 128 GiB disk, the ISO, a live desktop,
+    then Calamares with a USERS PAGE whose form is filled in one pass.
+
+THE SHAPE, AND IT IS DIFFERENT FROM pearos
+
+    pearos clicks a fixed page sequence. This installer's page count depends on what it decides, so
+    the walk CLICKS NEXT UNTIL A KNOWN HEADING APPEARS - `name`/`Password` for the users page,
+    `partitioning`/`erase` for partitions, `overview` for the summary - and this does the same: a
+    loop with a predicate rather than a list of clicks. That is what `wait_screen_text` is for.
+
+THE STEP THAT WAS MISSING FOR A WHOLE RUN
+
+    `PRESSING INSTALL IS NOT INSTALLING`. MEASURED on run 45225677859: the leg reached 34/34 and
+    failed at `publish the disk` with
+
+        the disk is 18 MiB, below the 512 MiB floor ... This is a qcow2 header with nothing written
+
+    because the step above waited only until the word `Installing` appeared and the NEXT step killed
+    the machine - twelve seconds to copy 3 GiB. So the end of the install is waited for BY ITS OWN
+    WITNESS: `All done`, `installation completed` or `finished`, on the progress page's rectangle,
+    with a thirty-minute budget.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import pathlib
+
+from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.progress import step as log_step
+
+BOOT_TIMEOUT = 1800
+MACHINE = 'q35,accel=kvm,vmport=off'
+
+ARGS = ["-machine", MACHINE] + [
+    "-display", "none",
+    "-cpu", "Skylake-Client-v4",
+    "-smp", "4",
+    "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+    "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+    "-m", "4096",
+    "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+    "-device", "virtio-serial",
+    "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+    "-device", "virtio-vga,xres=1920,yres=1080",
+    "-device", "qemu-xhci,id=xhci",
+    "-device", "usb-tablet,bus=xhci.0",
+    "-device", "usb-kbd,bus=xhci.0",
+    "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0",
+    "-device", "ide-cd,drive=media0,bootindex=0",
+    "-drive", "file=%s,if=none,format=qcow2,id=target",
+    "-device", "virtio-blk-pci,drive=target,bootindex=1",
+    "-audiodev", "none,id=snd0",
+    "-device", "ich9-intel-hda",
+    "-device", "hda-duplex,audiodev=snd0",
+    "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+    "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+]
+
+DISK_GB = 128
+INSTALL_BUDGET = 30 * 60
+NEXT = (1330, 828)
+FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
+
+
+def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
+    out = list(args)
+    for i, a in enumerate(out):
+        if a.startswith("file="):
+            name, sep, rest = a[len("file="):].partition(",")
+            if not name.startswith("/"):
+                out[i] = "file=" + daemon_work.rstrip("/") + "/" + name + sep + rest
+    return out
+
+
+async def click_settle(vm, x: int, y: int, seconds: float) -> None:
+    await vm.click(x, y)
+    await asyncio.sleep(seconds)
+
+
+async def next_until(step, vm, words, rect, *, attempts: int = 8, settle: float = 8.0):
+    """CLICK NEXT UNTIL A KNOWN HEADING APPEARS - the walk's `repeat do: input / until words`.
+
+    THE PAGE COUNT IS NOT FIXED, so a script that clicked a fixed number of times would land
+    somewhere and not know where. The heading is the destination, and this is the loop that waits for
+    it - with the click inside, because this installer advances only when asked.
+    """
+    step.note("clicking Next until %r appears" % (words,))
+    for i in range(attempts):
+        frame = await vm.screenshot()
+        text = (await asyncio.to_thread(frame.read_text, rect)).lower()
+        if all(w.lower() in text for w in words):
+            step.note("found %r after %d click(s)" % (" ".join(words), i))
+            return
+        await vm.click(*NEXT)
+        await asyncio.sleep(settle)
+    # ONE LAST LOOK BEFORE GIVING UP, so the message names what was actually on screen.
+    frame = await vm.screenshot()
+    text = (await asyncio.to_thread(frame.read_text, rect)).strip()
+    raise SystemExit("never reached %r after %d clicks; the page said %r"
+                     % (words, attempts, text[:200]))
+
+
+async def fill(vm, x: int, y: int, value: str, *, settle: float) -> None:
+    """Click a field, REPLACE what is there, and type - the walk's four steps per field."""
+    await vm.click(x, y)
+    await asyncio.sleep(1)
+    await vm.key("ctrl+a")
+    await asyncio.sleep(1)
+    await vm.key("backspace")
+    await asyncio.sleep(1)
+    await vm.type(value)
+    await asyncio.sleep(settle)
+
+
+async def wait_install(step, vm) -> None:
+    """Wait for the END of the install, and fail early if the installer gives up."""
+    rect = (314, 241, 1600, 900)
+    while True:
+        frame = await vm.screenshot()
+        text = (await asyncio.to_thread(frame.read_text, rect)).lower()
+        if ("all" in text and "done" in text) or "installation completed" in text \
+                or "finished" in text:
+            step.note("the installer finished")
+            return
+        for word in FAILURE_WORDS:
+            if word in text:
+                raise SystemExit("the installer gave up: %r" % text.strip()[-400:])
+        if text.strip() != getattr(step, "_last_screen", None):
+            step._last_screen = text.strip()
+            step.note("installing; screen said %r" % text.strip()[:120])
+        await step.sleep(15)
+
+
+async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
+    daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
+    iso = work / "nixos.iso"
+    disk = work / "disk.qcow2"
+    user = os.environ.get("user", "vmuser")
+    password = os.environ.get("password", "admin1")
+    if not iso.exists():
+        raise SystemExit("no installer at %s - the assets pull step must run first" % iso)
+
+    if not disk.exists():
+        log_step("create the disk", "%d GiB" % DISK_GB)
+        await asyncio.to_thread(_create_disk, disk, DISK_GB)
+
+    out = work / os.environ.get("out", "distro.qcow2")
+    video = work / "install.mp4"
+
+    log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
+    args = [a % str(iso) if a.count("%s") == 1 and "media=cdrom" in a
+            else a % str(disk) if a.count("%s") == 1 else a for a in ARGS]
+    async with budget(BOOT_TIMEOUT, "boot the installer") as step:
+        await vm.launch(disk=str(disk), args=_daemon_paths(args, daemon_work),
+                        overlay=False, timeout_sec=BOOT_TIMEOUT)
+        step.note("qemu answered")
+    await vm.start_recording(str(video))
+
+    try:
+        log_step("wait for the live desktop")
+        async with budget(300 * 5, "the live desktop") as step:
+            await vm.wait_screen_text(step, ["nixos"], rect=(0, 0, 1920, 1080), poll=5)
+
+        log_step("open the installer")
+        await click_settle(vm, 1050, 736, 8)
+
+        log_step("Calamares is up")
+        async with budget(120 * 5, "Calamares is up") as step:
+            await vm.wait_screen_text(step, ["welcome"], rect=(600, 60, 1330, 140), poll=4)
+
+        # THE LANGUAGE COMBO: open it, take the current entry.
+        log_step("the language combo, opened and taken")
+        await click_settle(vm, 1050, 736, 3)
+        await vm.key("ret")
+        await asyncio.sleep(3)
+
+        # NEXT UNTIL THE USERS PAGE - the headings, not a click count.
+        log_step("next through the pages, until the users page is up")
+        async with budget(8 * 20, "the users page") as step:
+            await next_until(step, vm, ["name", "password"], (637, 384, 1146, 526))
+
+        # THE USERS FORM, IN ONE PASS. The full name is the account; the password is typed twice,
+        # and the ADMINISTRATOR password twice more because this installer asks for both.
+        log_step("users - full name")
+        await fill(vm, 727, 375, user, settle=2)
+
+        # A SHORT PASSWORD IS ALLOWED, because `admin1` is short and the policy would refuse it.
+        log_step("users - allow a short password")
+        await click_settle(vm, 634, 512, 3)
+
+        log_step("users - password")
+        await fill(vm, 722, 480, password, settle=2)
+        log_step("users - repeat password")
+        await fill(vm, 932, 480, password, settle=2)
+        log_step("users - administrator password")
+        await fill(vm, 722, 597, password, settle=2)
+        log_step("users - administrator repeat password")
+        await fill(vm, 932, 597, password, settle=3)
+
+        log_step("next to the partitions page")
+        async with budget(8 * 20, "the partitions page") as step:
+            await next_until(step, vm, ["partitioning", "erase"], (680, 360, 860, 469), settle=6)
+
+        log_step("partitions - erase the disk")
+        await click_settle(vm, 633, 390, 6)
+
+        log_step("partitions -> summary")
+        async with budget(6 * 20, "the summary page") as step:
+            await next_until(step, vm, ["overview"], (662, 322, 763, 377), attempts=6, settle=6)
+
+        # PRESSING INSTALL IS NOT INSTALLING: the click is repeated until `Installing` appears,
+        # because a single click that lands before the button is enabled does nothing.
+        log_step("summary - install")
+        async with budget(6 * 30, "the install begins") as step:
+            await next_until(step, vm, ["installing"], (602, 809, 703, 870),
+                             attempts=6, settle=12)
+
+        log_step("the installation", "up to %d minutes" % (INSTALL_BUDGET // 60))
+        async with budget(INSTALL_BUDGET, "the installation runs to its end") as step:
+            await wait_install(step, vm)
+
+        # "DONE" IS NOT "FLUSHED": a bootloader installed and its configuration not yet fsynced when
+        # `stop kill` terminates qemu boots to a bare `grub>` prompt.
+        log_step("give the installer its last few seconds")
+        await asyncio.sleep(25)
+    finally:
+        try:
+            rec = await vm.stop_recording()
+            log_step("recording", "%s, %d frames, %.0fs" % (rec.path, rec.frames, rec.seconds))
+        except Exception as e:
+            log_step("recording not stopped: %s" % e)
+        await vm.stop()
+
+    log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
+    await vm.compress(str(disk), str(out))
+    log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))
+
+
+def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
+    import subprocess
+    r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("qemu-img create: %s" % (r.stderr or r.stdout))
