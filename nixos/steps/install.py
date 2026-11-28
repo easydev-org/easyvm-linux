@@ -243,6 +243,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             log_step("recording not stopped: %s" % e)
         await vm.stop()
 
+    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK, AND `-s` CANNOT TELL THE DIFFERENCE.
+    #
+    # `qemu-img create` writes a 197,632-byte header - "0 MiB" - and MEASURED on run 46194986217 an
+    # install that never began published exactly that after waiting its whole budget. The stage's own
+    # floor catches it LATER, after the upload attempt; this says it HERE, where the reason is still
+    # in the log one step above.
+    size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
+    if size_mib < 512:
+        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
+                         "a click did not reach its disk (look for the step whose log line came last)"
+                         % size_mib)
+
     log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
     await vm.compress(str(disk), str(out))
     log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))

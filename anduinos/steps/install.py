@@ -226,8 +226,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # PAGE 10 IS TWO CLICKS: `Install`, then the confirmation.
         log_step("page 10 - install")
         await click_settle(vm, 1338, 815, 15)
-        log_step("page 10 - erase the disk and install")
-        await click_settle(vm, 1338, 815, 20)
+        # THE LAST CONFIRMATION IS ITS OWN DIALOG, AND ITS BUTTON IS NOT THE PAGE'S Next.
+        #
+        # MEASURED on run 46194986217: the leg waited the whole forty-minute budget and published
+        # `disk.qcow2: 0 MiB` - the install never began. The walk says the dialog's button is at
+        # (960, 637) and this clicked (1338, 815), the page's Next, which is behind the dialog.
+        log_step("page 10 - erase the disk and install (the confirmation dialog's own button)")
+        await click_settle(vm, 960, 637, 20)
 
         log_step("the install", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install runs to completion") as step:
@@ -244,6 +249,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         except Exception as e:
             log_step("recording not stopped: %s" % e)
         await vm.stop()
+
+    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK, AND `-s` CANNOT TELL THE DIFFERENCE.
+    #
+    # `qemu-img create` writes a 197,632-byte header - "0 MiB" - and MEASURED on run 46194986217 an
+    # install that never began published exactly that after waiting its whole budget. The stage's own
+    # floor catches it LATER, after the upload attempt; this says it HERE, where the reason is still
+    # in the log one step above.
+    size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
+    if size_mib < 512:
+        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
+                         "a click did not reach its disk (look for the step whose log line came last)"
+                         % size_mib)
 
     log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
     await vm.compress(str(disk), str(out))
