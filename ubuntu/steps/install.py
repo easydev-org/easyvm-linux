@@ -172,67 +172,6 @@ async def wait_for_page(step, vm: AsyncEasyVM, name: str, *, poll: float = 2.0) 
         await step.sleep(poll)
 
 
-async def click_and_wait_for_page(vm: AsyncEasyVM, step, page: str, point, *,
-                                 tries: int = 3, poll: float = 3.0) -> None:
-    """CLICK, THEN WAIT FOR THE NEXT PAGE'S PICTURE - one comparison per poll, every poll printed.
-
-    A CLICK THAT WORKED MAKES THE NEW PAGE'S PICTURE; a click that missed leaves the OLD one, and it
-    is the SAME comparison that says which - so nothing is clicked twice at a page already correct.
-    """
-    for i in range(tries):
-        await vm.click(*point)
-        step.note("clicked %r for %r (try %d)" % (point, page, i + 1))
-        deadline = 9
-        while deadline > 0:
-            await asyncio.sleep(poll)
-            deadline -= poll
-            frame = await vm.screenshot()
-            score = await asyncio.to_thread(diff_from, frame, page)
-            if score <= PAGE_THRESHOLD:
-                step.note("%r reached after %d click(s) at %r" % (page, i + 1, point))
-                return
-            step.note("  waiting for %r (%.4f of the dialog differs)" % (page, score))
-    raise SystemExit("clicking %r never reached the %r page after %d clicks"
-                     % (point, page, tries))
-
-
-async def next_until_page(vm: AsyncEasyVM, step, page: str, *, tries: int = 4) -> None:
-    """CLICK NEXT UNTIL THE FRAME IS `page`, AND NOT ONE CLICK MORE - one comparison per read.
-
-    READ FIRST, CLICK ONLY IF THE DESTINATION IS ABSENT - so a page slow to paint is waited on, not
-    clicked past (the nixos overshoot, run 46223488951). The number printed is the difference from
-    the page asked for, every time it is read.
-    """
-    for i in range(tries):
-        frame = await vm.screenshot()
-        score = await asyncio.to_thread(diff_from, frame, page)
-        if score <= PAGE_THRESHOLD:
-            step.note("%r reached without another click" % page)
-            return
-        step.note("clicking Next for %r (currently %.4f of the dialog differs)" % (page, score))
-        await vm.click(*NEXT)
-        deadline = 20
-        while deadline > 0:
-            await asyncio.sleep(2)
-            deadline -= 2
-            frame = await vm.screenshot()
-            score = await asyncio.to_thread(diff_from, frame, page)
-            if score <= PAGE_THRESHOLD:
-                step.note("%r reached after %d click(s)" % (page, i + 1))
-                return
-            step.note("  waiting for %r (%.4f of the dialog differs)" % (page, score))
-        # THE PAGE IS GETTING FURTHER AWAY, SO ANOTHER CLICK SKIPS FURTHER. MEASURED on run
-        # 46233855366: the difference went 0.02 -> 0.45 -> 0.62 over four clicks - each click crossed
-        # another page. A leg that keeps clicking there is not retrying, it is running away.
-        if i + 1 < tries:
-            frame = await vm.screenshot()
-            again = await asyncio.to_thread(diff_from, frame, page)
-            if again > score:
-                raise SystemExit("Next is moving AWAY from %r (%.4f, then %.4f) - a page is being "
-                                 "skipped, so clicking again would skip another" % (page, score, again))
-    raise SystemExit("Next never reached the %r page after %d clicks" % (page, tries))
-
-
 async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
     """Click a field, REPLACE what is in it, and type.
 
@@ -314,19 +253,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             log_step("%d - %s" % (n, page))
             async with budget(PAGE_BUDGET, "the %s page" % page) as step:
                 await wait_for_page(step, vm, page)
-                await next_until_page(vm, step, nxt)
+            async with budget(PAGE_BUDGET, "the %s page's Next" % page) as step:
+                await vm.click(*NEXT)
+                await wait_for_page(step, vm, nxt)
 
         log_step("11 - create your account")
         async with budget(PAGE_BUDGET, "the account page") as step:
             await wait_for_page(step, vm, "account")
-        # EACH FIELD IS ENTERED AND THE PAGE IS RE-CHECKED, because a click that misses a field can
-        # land on Next and the form can leave before all four are typed.
-        #
-        # MEASURED on runs 46233855366 and 46235146561: the account page was reached (0.0001) and 34
-        # seconds later `Next for 'timezone'` started at 0.4445 - i.e. the page had ALREADY changed
-        # before the click. The four points below were the old walk's; on this build one of them is
-        # not a field, and the page went past. So after every field the SAME comparison says whether
-        # the account page is still up, and the leg stops at the field that moved it.
         # THE FIVE FIELD CENTRES, READ OFF `reference/page-account.png` AT 1920x1080:
         #
         #     Your name                  y 393
@@ -335,52 +268,40 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         #     Password                   y 563
         #     Confirm password           y 616
         #
-        # THE OLD LIST HAD FOUR POINTS AND ONE OF THEM WAS THE COMPUTER NAME. MEASURED: `(1139,501)`
-        # is the COMPUTER NAME field, not the username, so `vmuser` went into the machine's name, the
-        # username was never filled, and the Next that followed was refused - which is why the run
-        # then clicked again and crossed the time-zone page.
+        # THE OLD LIST HAD FOUR POINTS AND ONE OF THEM WAS THE COMPUTER NAME. `(1139,501)` is
+        # `Your computer's name`, so `vmuser` went into the machine's name and the username was never
+        # filled - the Next that followed was refused and the click was repeated.
+        #
+        # EVERY FIELD IS LOGGED AS IT IS TYPED, AND NOTHING HERE STOPS: whether the page is still up
+        # is decided by the WAIT that follows, on its budget, which is the only failure this file has.
         for label, point, value in (
                 ("full name", (1139, 393), user),
                 ("computer name", (1139, 445), "vmuser-desktop"),
                 ("username", (1139, 498), user),
-                ("password", (1050, 563), password),
+                ("password", (1139, 563), password),
                 ("confirm password", (1139, 616), password)):
             log_step("  account - %s at %r" % (label, point))
             await type_into(vm, point, value)
-            frame = await vm.screenshot()
-            still = await asyncio.to_thread(diff_from, frame, "account")
-            step.note("  after %s: %.4f from the account page" % (label, still))
-            if still > PAGE_THRESHOLD:
-                raise SystemExit("typing into %s at %r took the leg OFF the account page "
-                                 "(it is %.4f away from it) - the field is not at that point on "
-                                 "this build" % (label, point, still))
-        # NO CLICK ON `require my password to log in`, AND THAT IS A FIX RATHER THAN AN OMISSION.
-        #
-        # MEASURED on run 46233855366:
-        #
-        #     [06:41:50]   waiting for 'timezone' (0.0206 of the dialog differs)   <- the page arrived
-        #     [06:42:41]   waiting for 'timezone' (0.4457)                        <- and left
-        #     [06:44:53] ::error::Next never reached 'timezone' after 4 clicks
-        #
-        # The click at (923,670) - taken from the old walk's account page - landed on NEXT on this
-        # build, so the time-zone page was crossed before the loop ever saw it. A coordinate measured
-        # on one layout is not a fact about another, which is the same lesson as anduinos' ext4
-        # radio.
-        #
-        # AND THE BOX DOES NOT NEED CLEARING: the disk is driven over ssh, and an autologin keyring
-        # prompt only matters to a desktop session nobody logs into. So the click is REMOVED rather
-        # than moved - a guess at a new coordinate is the bug this file already had once.
-        await next_until_page(vm, step, "timezone")
+
+        # THE NEXT OUT OF THE ACCOUNT PAGE RUNS INSIDE ITS OWN BUDGET: the account page's budget is
+        # almost spent by the five fields, so the wait for the time-zone page gets a fresh one.
+        async with budget(PAGE_BUDGET, "the account page's Next") as step:
+            await vm.click(*NEXT)
+            await wait_for_page(step, vm, "timezone")
 
         log_step("12 - time zone (already New York)")
         async with budget(PAGE_BUDGET, "the time-zone page") as step:
             await wait_for_page(step, vm, "timezone")
-        await next_until_page(vm, step, "summary")
+        async with budget(PAGE_BUDGET, "the time-zone page's Next") as step:
+            await vm.click(*NEXT)
+            await wait_for_page(step, vm, "summary")
 
         log_step("13 - ready to install (summary)")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await wait_for_page(step, vm, "summary")
-        await click_and_wait_for_page(vm, step, "installing", NEXT, tries=3, poll=5)
+        async with budget(PAGE_BUDGET, "the summary page's Install") as step:
+            await vm.click(*NEXT)
+            await wait_for_page(step, vm, "installing")
 
         # = THE INSTALL, WATCHED BY ITS OWN PICTURE =========================================
         #
