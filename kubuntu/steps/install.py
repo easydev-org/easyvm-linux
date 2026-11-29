@@ -89,6 +89,18 @@ PAGE_RECT = (0, 200, 1900, 620)
 # BEFORE `Install` is pressed, and the dialog cannot exist until it is. The confirmation is then
 # recognised over ITS OWN box, where it differs from the summary beneath it by 0.0579.
 SUMMARY_RECT = (0, 60, 200, 620)
+
+# AND THE CONFIRMATION IS COMPARED OVER THE DIALOG'S OWN BOX.
+#
+# MEASURED on run 46319596293: summary passed (the sidebar rule fixed it) and the confirmation then
+# sat at 0.0256. The dialog covers a small rectangle in the middle of the summary page, so a
+# comparison over anything wider is dominated by the PAGE BENEATH IT - and that page carries the
+# same Japanese locale line the summary did.
+#
+# Over the dialog's own box, (700,410)-(1200,552), the confirmation differs from every other page by
+# 0.105 or more, and from the summary beneath it by 0.3035 - because inside that box, the dialog is
+# all there is.
+CONFIRM_RECT = (700, 410, 1200, 552)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -168,7 +180,12 @@ def _bright_fraction(frame) -> float:
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    rect = SUMMARY_RECT if name == "summary" else PAGE_RECT
+    if name == "summary":
+        rect = SUMMARY_RECT
+    elif name == "confirm":
+        rect = CONFIRM_RECT
+    else:
+        rect = PAGE_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
                               rect, threshold=PIXEL_THRESHOLD)
 
