@@ -1,11 +1,11 @@
 name: mx-python
 
-# mx INSTALL AS A PYTHON WALKTHROUGH. prepare re-publishes the ISO as a FILE; install drives
-# the installer with the script translated from `mx/steps/install.walk`.
+# MX INSTALL AS A PYTHON WALKTHROUGH: prepare re-publishes the ISO as a FILE, install drives
+# the NixOS installer page by page.
 #
-# THE PREPARE HALF IS NOT OPTIONAL. Every `iso-*` tag in the package is a `.tar` holding an ISO, and
-# a guest whose firmware reads a tar as a CD-ROM answers
-# `BdsDxe: failed to load Boot0002 "UEFI QEMU DVD-ROM" ... : Not Found`.
+# THE PREPARE HALF MATTERS HERE FOR THE SAME REASON AS pearos: `iso-mx` is a `.tar` holding the
+# ISO, and a guest whose firmware reads a tar as a CD-ROM answers
+# `BdsDxe: failed to load Boot0002 "UEFI QEMU DVD-ROM" ... : Not Found`. A tag is the file now.
 
 on:
   workflow_dispatch:
@@ -25,8 +25,8 @@ permissions:
 
 jobs:
   prepare:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    runs-on: mx-24.04
+    timeout-minutes: 60
     container:
       image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5-raw' }}
       credentials:
@@ -72,6 +72,6 @@ jobs:
             "out": "linux-mx.raw",
             "publish": "linux-mx",
             "seed": "",
-            "timeout": 150
+            "timeout": 90
           }
         ]
