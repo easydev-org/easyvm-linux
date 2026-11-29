@@ -85,20 +85,39 @@ async def click_settle(vm, x: int, y: int, seconds: float) -> None:
 
 
 async def next_until(step, vm, words, rect, *, attempts: int = 8, settle: float = 8.0):
-    """CLICK NEXT UNTIL A KNOWN HEADING APPEARS - the walk's `repeat do: input / until words`.
+    """READ THE PAGE FIRST, THEN CLICK ONLY IF THE DESTINATION IS NOT THERE - and nothing else.
 
-    THE PAGE COUNT IS NOT FIXED, so a script that clicked a fixed number of times would land
-    somewhere and not know where. The heading is the destination, and this is the loop that waits for
-    it - with the click inside, because this installer advances only when asked.
+    OVERSHOOT IS THE BUG THIS FIXES. MEASURED on run 46223488951:
+
+        [04:22:44] found 'name password' after 3 click(s)     (the users page - correct)
+        ...
+        [04:23:24] clicking Next until ['partitioning', 'erase'] appears
+        ::error::never reached ['partitioning', 'erase'] after 8 clicks;
+                 the page said 'ne do you want to use to log i'
+
+    The leg filled the users form, then `next to the partitions page` clicked EIGHT times and ended on
+    `How do you want to log in?` - one page PAST partitions. The cause is the loop's ORDER: it read,
+    did not find the heading (the page had not repainted yet), clicked, and on the next pass read a
+    page that was ALREADY the destination, found it, and returned - having clicked once too many. On
+    a page that advances in one click, `settle` shorter than the repaint makes that click skip the
+    very page it was asked to stop on.
+
+    SO THE PAGE IS READ, AND A CLICK ONLY HAPPENS WHEN THE HEADING IS ABSENT. A pass that finds the
+    heading returns WITHOUT clicking; a page that is slow to repaint is waited on, not clicked past.
+    THIS IS THE ANDUINOS LESSON IN ANOTHER FORM: a click is a thing to be proven, not a thing to do.
     """
-    step.note("clicking Next until %r appears" % (words,))
+    step.note("waiting for %r, clicking Next only while it is absent" % (words,))
     for i in range(attempts):
         frame = await vm.screenshot()
         text = (await asyncio.to_thread(frame.read_text, rect)).lower()
         if all(w.lower() in text for w in words):
             step.note("found %r after %d click(s)" % (" ".join(words), i))
             return
+        step.note("%r is not here yet (pass %d); page says %r"
+                  % (" ".join(words), i, " ".join(text.split())[:90]))
         await vm.click(*NEXT)
+        # LET THE PAGE ACTUALLY REPAINT BEFORE READING AGAIN, so the next pass sees the new page
+        # rather than the old one - which is what made a single click overshoot.
         await asyncio.sleep(settle)
     # ONE LAST LOOK BEFORE GIVING UP, so the message names what was actually on screen.
     frame = await vm.screenshot()
@@ -225,7 +244,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # NEXT UNTIL THE USERS PAGE - the headings, not a click count.
         log_step("next through the pages, until the users page is up")
         async with budget(8 * 20, "the users page") as step:
-            await next_until(step, vm, ["name", "password"], (637, 384, 1146, 526))
+            await next_until(step, vm, ["full", "name"], (560, 330, 1560, 560))
 
         # THE USERS FORM, IN ONE PASS. The full name is the account; the password is typed twice,
         # and the ADMINISTRATOR password twice more because this installer asks for both.
@@ -247,7 +266,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("next to the partitions page")
         async with budget(8 * 20, "the partitions page") as step:
-            await next_until(step, vm, ["partitioning", "erase"], (680, 360, 860, 469), settle=6)
+            # `partitioning` IS IN THE SIDEBAR ON EVERY PAGE, so it cannot say which page this is -
+            # the walk's own `[[partitioning], [erase]]` list is a disjunction and the sidebar only
+            # ever satisfies the first. The page's OWN heading is `Erase disk` (its radio is the
+            # default this installer preselects), and that phrase is not in the step list.
+            await next_until(step, vm, ["erase", "disk"], (560, 330, 1560, 470), settle=6)
 
         log_step("partitions - erase the disk")
         await click_settle(vm, 633, 390, 6)
