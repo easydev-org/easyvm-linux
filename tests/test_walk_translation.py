@@ -50,7 +50,7 @@ except ModuleNotFoundError:
 
 # THE FOUR HAND-WRITTEN LEGS ARE NOT THIS TRANSLATOR'S OUTPUT and are checked by their own runs
 # (pearos is green, run 46192210178); the test above refuses to overwrite them by accident.
-HAND_WRITTEN = ("anduinos", "pearos", "nixos", "ubuntu", "mx", "kubuntu")
+HAND_WRITTEN = ("anduinos", "pearos", "nixos", "ubuntu", "mx", "kubuntu", "endeavour")
 
 
 def load(distro: str):
