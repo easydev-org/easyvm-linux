@@ -404,13 +404,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             modal_up = True
             break
         except StepTimeout:
+            # NOTHING IS AWAITED IN THIS HANDLER, AND THAT IS A MEASURED FIX.
+            #
+            # MEASURED on run 46311267364: this block took a screenshot for the record, and the
+            # `await` inside a handler for a timeout that `asyncio.timeout` had just cancelled
+            # raised through to the run - the leg died on the RECORDING of the failure rather than
+            # on the failure. A handler for a cancelled scope must not await.
             log_step("  the modal did not appear on attempt %d" % attempt)
-            if work is not None:
-                try:
-                    (work / "modal-attempt-%d.png" % attempt).write_bytes(
-                        (await vm.screenshot()).png)
-                except OSError:
-                    pass
     if modal_up:
         # THE MODAL HAS ITS OWN CONTINUE INSIDE ITS OWN, SMALLER BOX.
         await click_continue(vm, MODAL_CONTINUE)

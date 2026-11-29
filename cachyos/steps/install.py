@@ -205,13 +205,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # "the screen is still", so the test is the frame's own LIGHT - the Hello window's white
         # wordmark puts it above 0.4% of pixels brighter than 200.
         log_step("wait for the live desktop")
+        steady_lit = 0
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
             while True:
                 frame = await vm.screenshot()
                 lit = await asyncio.to_thread(_bright_fraction, frame)
+                # THE LIGHT MUST HOLD FOR THREE POLLS, because a window on its way UP also passes
+                # the threshold. MEASURED on kubuntu run 46311280655: a gate at 0.006 fired at 0.0066
+                # while the window was still fading in, and the click that followed started nothing.
                 if frame.width == 1920 and lit > 0.006:
-                    step.note("the desktop is up (%.4f lit)" % lit)
-                    break
+                    steady_lit += 1
+                    step.note("lit (%.4f), %d/3" % (lit, steady_lit))
+                    if steady_lit >= 3:
+                        step.note("the screen is up and steady (%.4f)" % lit)
+                        break
+                else:
+                    steady_lit = 0
                 step.note("waiting (%.4f lit)" % lit)
                 await step.sleep(3)
 

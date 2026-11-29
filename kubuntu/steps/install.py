@@ -225,21 +225,30 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # SO THE LAUNCHER IS RECOGNISED BY ITS OWN LIGHT. MEASURED on the real frame: the launcher
         # fills most of the screen with a dark navy panel and a white wordmark, so the fraction of
         # pixels brighter than 200 is around 1-2%; a black boot screen is under 0.1%.
+        steady_lit = 0
         async with budget(FIRST_PAGE_BUDGET, "the launcher") as step:
             while True:
                 frame = await vm.screenshot()
                 lit = await asyncio.to_thread(_bright_fraction, frame)
                 step.note("bright fraction %.4f" % lit)
-                # THE THRESHOLD IS 0.006, AND 0.004 WAS MEASURED TO BE TOO LOW.
+                # THE THRESHOLD IS 0.006, AND THE FRAME MUST THEN HOLD ITS LIGHT.
                 #
-                # MEASURED on run 46304164027: the launcher's own frame is 0.0076 lit, but the
-                # TRANSITION after the click - the screen going dark as Calamares starts - is
-                # 0.0047. A 0.004 threshold fired on that transition, the leg went on to wait for
-                # `welcome` while the screen was still black, and the run died 600 s later at
-                # 0.9923. 0.006 sits between the transition and the real launcher.
+                # MEASURED twice. On run 46304164027 the launcher's own frame is 0.0076 lit, but
+                # the TRANSITION after a click is 0.0047, so 0.004 fired far too early.
+                #
+                # On run 46311280655 it fired at 0.0066 - which is ABOVE the threshold but still on
+                # the launcher's way UP - and the click went in while the window was fading in, so
+                # nothing started and the leg waited three minutes for a wizard that was never
+                # asked for. THE FIX IS A SECOND LOOK: the light must be ABOVE THE THRESHOLD on
+                # THREE consecutive polls, which is a window that has finished appearing.
                 if frame.width == 1920 and lit > 0.006:
-                    step.note("the launcher is up (%.4f of the frame is lit)" % lit)
-                    break
+                    steady_lit += 1
+                    step.note("lit (%.4f), %d/3" % (lit, steady_lit))
+                    if steady_lit >= 3:
+                        step.note("the launcher is up and steady (%.4f)" % lit)
+                        break
+                else:
+                    steady_lit = 0
                 await step.sleep(3)
         # AND THE CLICK IS PROVEN BY THE WIZARD: a launcher click that missed leaves the launcher
         # up, and the wait for `welcome` is what says so.
