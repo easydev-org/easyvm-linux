@@ -96,10 +96,21 @@ def install_args(disk: str, iso: str) -> list[str]:
 # page onwards - the walk repeats `input 1355 848` seventeen times.
 NEXT = (1355, 848)
 
-BOOT_BUDGET = 15 * 60
-FIRST_PAGE_BUDGET = 9 * 60
-PAGE_BUDGET = 3 * 60
-INSTALL_BUDGET = 30 * 60
+# MEASURED: qemu answers immediately and the guest reaches the installer's first page in ~4 minutes
+# (run 46235146561: 06:52:28 GRUB -> 06:56:19 the apps page). 10 minutes leaves room for a slow runner.
+BOOT_BUDGET = 10 * 60
+# THE FIRST PAGE IS THE SLOWEST: the live session has to boot and draw. It then goes through
+# language -> accessibility in one step, so this budget and the loop's first iteration overlap in
+# spirit but not in time. 5 minutes is the measurement (4) plus a margin.
+FIRST_PAGE_BUDGET = 5 * 60
+# 90 SECONDS, AND THE MEASUREMENT IS THE ARGUMENT. A page arrives in ~5 s on the passed runs (0.0374
+# differences falling to 0.0001 within a poll or two), so 3 minutes was a 36x margin and, multiplied
+# by thirteen pages, a worst case that outlived the workflow's own 60-minute limit. 90 s is still 18x
+# the measured arrival and bounds the whole wizard at ~20 minutes even if every page is slow.
+PAGE_BUDGET = 90
+# MEASURED: 16 minutes from the Install click to the complete page (run 46231189859, 06:06:36 ->
+# 06:22:54). 25 minutes is that plus half again, and it is the largest single wait in the leg.
+INSTALL_BUDGET = 25 * 60
 
 # THE DISK, AT THE WALK'S OWN SIZE. `ubuntu/steps/install.walk` says `size 128`.
 DISK_GB = 128
@@ -238,28 +249,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # and an installer that updates itself first would be testing a build nobody pinned.
         # EACH PAGE: WAIT FOR ITS PICTURE, THEN ONE NEXT. The pairs are written out rather than
         # zipped, because a mis-paired list is a silent skip and a written pair is read.
-        for n, (page, nxt) in enumerate((
-                ("language", "accessibility"),
-                ("accessibility", "keyboard"),
-                ("keyboard", "internet"),
-                ("internet", "update"),
-                ("update", "welcome"),
-                ("welcome", "type"),
-                ("type", "apps"),
-                ("apps", "software"),
-                ("software", "disk"),
-                ("disk", "account"),
-        ), 1):
+        # EACH PAGE IS WAITED FOR ONCE, THEN ITS NEXT IS CLICKED. The wait for the page that click
+        # opens belongs to the NEXT pass of this loop, not to this one - MEASURED: the first version
+        # waited for `nxt` inside the click's step AND again at the top of the next pass, so every
+        # page was compared twice and the list cost two budgets per page instead of one.
+        pages = ("language", "accessibility", "keyboard", "internet", "update",
+                 "welcome", "type", "apps", "software", "disk", "account")
+        for n, page in enumerate(pages, 1):
             log_step("%d - %s" % (n, page))
             async with budget(PAGE_BUDGET, "the %s page" % page) as step:
                 await wait_for_page(step, vm, page)
-            async with budget(PAGE_BUDGET, "the %s page's Next" % page) as step:
-                await vm.click(*NEXT)
-                await wait_for_page(step, vm, nxt)
+            if page == "account":
+                break                      # the account page is filled in below, not clicked past
+            await vm.click(*NEXT)
 
         log_step("11 - create your account")
-        async with budget(PAGE_BUDGET, "the account page") as step:
-            await wait_for_page(step, vm, "account")
+        # THE LOOP ABOVE BROKE **ON** THE ACCOUNT PAGE, so waiting for it again would compare the
+        # same page twice - the mistake this file made for every page before the loop was rewritten.
         # THE FIVE FIELD CENTRES, READ OFF `reference/page-account.png` AT 1920x1080:
         #
         #     Your name                  y 393
@@ -283,23 +289,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             log_step("  account - %s at %r" % (label, point))
             await type_into(vm, point, value)
 
-        # THE NEXT OUT OF THE ACCOUNT PAGE RUNS INSIDE ITS OWN BUDGET: the account page's budget is
-        # almost spent by the five fields, so the wait for the time-zone page gets a fresh one.
-        async with budget(PAGE_BUDGET, "the account page's Next") as step:
-            await vm.click(*NEXT)
-            await wait_for_page(step, vm, "timezone")
-
+        # ONE WAIT PER PAGE, THE SAME AS THE LOOP: click, then wait for the page that click opens -
+        # and the NEXT pass does not wait for it again.
         log_step("12 - time zone (already New York)")
         async with budget(PAGE_BUDGET, "the time-zone page") as step:
-            await wait_for_page(step, vm, "timezone")
-        async with budget(PAGE_BUDGET, "the time-zone page's Next") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "summary")
+            await wait_for_page(step, vm, "timezone")
 
         log_step("13 - ready to install (summary)")
         async with budget(PAGE_BUDGET, "the summary page") as step:
+            await vm.click(*NEXT)
             await wait_for_page(step, vm, "summary")
-        async with budget(PAGE_BUDGET, "the summary page's Install") as step:
+
+        log_step("14 - the install begins")
+        async with budget(PAGE_BUDGET, "the installing page") as step:
             await vm.click(*NEXT)
             await wait_for_page(step, vm, "installing")
 
@@ -308,7 +311,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # THE PROGRESS PAGE HAS SLIDES THAT CHANGE, so "wait for the picture to be the INSTALLING
         # page" is not a wait for stillness - it is a wait for the COMPLETE page. THAT is the end
         # signal, and it is a picture.
-        log_step("14 - the install runs", "up to %d minutes" % (INSTALL_BUDGET // 60))
+        log_step("15 - the install runs", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches its complete page") as step:
             # EVERY POLL IS PRINTED, WITH THE SAME TWO NUMBERS THE PAGE WAITS PRINT.
             #
