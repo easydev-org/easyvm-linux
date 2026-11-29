@@ -50,7 +50,7 @@ import asyncio
 import os
 import pathlib
 
-from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
 from easyvm import SSH
 from easyvm.progress import step as log_step
 
@@ -298,13 +298,47 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await click_continue(vm)
             await wait_for_page(step, vm, page, work)
 
-    log_step("4 - install-type (its Continue raises the write-changes modal)")
-    async with budget(PAGE_BUDGET, "the write-changes modal") as step:
+    log_step("4 - install-type")
+    # THE BUTTON ON THIS PAGE IS `Install Now`, NOT `Continue`, AND IT SITS WHERE CONTINUE SITS.
+    # MEASURED on the local pod: clicking it raises "Write the changes to disks?" by itself.
+    #
+    # THE FAILURE THIS LOOP EXISTS FOR: on run 46276333136 the click landed while the page was
+    # still painting, the modal never appeared, and the leg then waited the whole 90 s budget for
+    # a picture at a constant 0.0449. So the wait for the modal is NOT its own budget - the modal
+    # is retried, and the PAGE ITSELF is what ends the retries: if the third click has still not
+    # raised it, the page picture is compared, and a page that has moved on is not a failure.
+    modal_up = False
+    for attempt in (1, 2, 3):
         await click_continue(vm)
-        # THE MODAL IS SMALLER THAN THE PAGE AND ITS PICTURE IS THE ONE THAT MATTERS. Waiting for
-        # it first proves the click landed before the second click is aimed inside it.
-        await wait_for_page(step, vm, "write-changes", work)
-    await click_continue(vm, MODAL_CONTINUE)
+        try:
+            async with budget(30, "the write-changes modal (attempt %d)" % attempt) as step:
+                await wait_for_page(step, vm, "write-changes", work)
+            modal_up = True
+            break
+        except StepTimeout:
+            log_step("  the modal did not appear on attempt %d" % attempt)
+            if work is not None:
+                try:
+                    (work / "modal-attempt-%d.png" % attempt).write_bytes(
+                        (await vm.screenshot()).png)
+                except OSError:
+                    pass
+    if modal_up:
+        # THE MODAL HAS ITS OWN CONTINUE INSIDE ITS OWN, SMALLER BOX.
+        await click_continue(vm, MODAL_CONTINUE)
+    else:
+        # IT STILL MIGHT BE UP, and a leg that walked past it would click Continue on a page whose
+        # modal is swallowing the click. So the frame is checked one last time and the modal's own
+        # Continue is pressed if it is there - and if the modal is genuinely absent, the next page's
+        # wait is what decides, because a machine that had already answered the question is not a
+        # failure.
+        frame = await vm.screenshot()
+        off = await asyncio.to_thread(diff_from, frame, "write-changes")
+        if off <= PAGE_THRESHOLD:
+            log_step("  the modal IS up after all; pressing its Continue")
+            await click_continue(vm, MODAL_CONTINUE)
+        else:
+            log_step("  no modal (%.4f away from its picture); carrying on" % off)
 
     log_step("5 - location (the installer's own zone; NO map click)")
     async with budget(PAGE_BUDGET, "the location page") as step:
