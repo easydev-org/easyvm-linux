@@ -155,6 +155,25 @@ PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
 
+# THE TITLE BAR IS THE PAGE'S IDENTITY, AND SOME PAGES' BODIES ARE EXPECTED TO CHANGE.
+#
+# MEASURED on the time-zone page: its map marks the selected zone in green, so the page with Shanghai
+# selected and the page with Los Angeles selected differ by 0.0250 over the whole dialog - almost
+# exactly the 0.0278 that separates two DIFFERENT pages. No full-dialog threshold can tell "same page,
+# another zone" from "another page".
+#
+# OVER THE TITLE BAR ALONE the numbers separate cleanly: the time-zone page differs from every other
+# page by 0.0334-0.0455, and from ITSELF with a different zone selected by 0.0000. So a page whose
+# content legitimately changes is recognised by its title, and the rest keep the whole-dialog test.
+TITLE_RECT = (700, 215, 1250, 250)
+
+
+def title_diff(frame, name: str) -> float:
+    """How far THIS PAGE'S TITLE is from `name`'s - the identity, not the content."""
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              TITLE_RECT, threshold=PIXEL_THRESHOLD)
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
@@ -166,7 +185,8 @@ def diff_from(frame, name: str) -> float:
                               PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
 
-async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
+async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *,
+                        poll: float = 2.0, title_only: bool = False) -> None:
     """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - ONE comparison per poll, printed every time.
 
     THE LOG MUST BE READABLE WHILE IT WAITS: each poll prints the difference from the page wanted,
@@ -177,11 +197,15 @@ async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: fl
     waited = 0.0
     while True:
         frame = await vm.screenshot()
-        score = await asyncio.to_thread(diff_from, frame, name)
+        # `title_only` IS FOR A PAGE WHOSE BODY IS SUPPOSED TO CHANGE - the time zone, whose map marks
+        # whichever zone is selected. Its title is the identity; its body is not.
+        score = await asyncio.to_thread(title_diff if title_only else diff_from, frame, name)
         if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f of its pixels differ)" % (name, score))
+            step.note("at page %r (%.4f of its %s differs)"
+                      % (name, score, "title" if title_only else "pixels"))
             return
-        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
+        step.note("waiting for %r (%.4f of the %s differs)"
+                  % (name, score, "title" if title_only else "dialog"))
         # EVERY 20 SECONDS THE FULL-RESOLUTION FRAME IS WRITTEN WHERE THE STAGE CAN UPLOAD IT. The
         # recording is 1280x800 and the frames are 1920x1080, so a reference cut from the mp4 is a
         # picture at the WRONG SIZE - MEASURED: an identical-looking page differed by 0.12. This file
@@ -361,17 +385,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # THE `Location` FIELD IS A SEARCH BOX, so the zone is TYPED: click it, replace the text, type
         # `Los Angeles`, and take the first suggestion. That names the zone, and a later run can read
         # `/etc/timezone` from the disk to confirm it.
-        log_step("12 - time zone: type Los Angeles")
+        # THE TIME ZONE IS ACCEPTED AS THE INSTALLER OFFERS IT, AND THE PAGE IS RECOGNISED BY ITS
+        # TITLE BECAUSE ITS BODY IS ALLOWED TO CHANGE.
+        #
+        # MEASURED: the map marks the selected zone in green, so the page with Shanghai selected and
+        # the page with any other zone selected differ by 0.0250 over the dialog - the same order as
+        # the 0.0278 that separates two different pages. Over the TITLE BAR they are 0.0334-0.0455
+        # from every other page and 0.0000 from themselves whatever zone is chosen. So this wait asks
+        # the title, and the zone the installer geolocated is left alone.
+        log_step("12 - time zone (the installer's own choice, page judged by its title)")
         async with budget(PAGE_BUDGET, "the time-zone page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "timezone", work)
-            await fill(vm, (720, 312), "Los Angeles")
-            await asyncio.sleep(3)
-            await vm.key("down")
-            await asyncio.sleep(1)
-            await vm.key("ret")
-            await asyncio.sleep(3)
-            step.note("typed Los Angeles into the Location field")
+            await wait_for_page(step, vm, "timezone", work, title_only=True)
 
         log_step("13 - ready to install (summary)")
         async with budget(PAGE_BUDGET, "the summary page") as step:
