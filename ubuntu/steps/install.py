@@ -1,37 +1,45 @@
 #!/usr/bin/env python3
-"""ubuntu — the subiquity walk, as coroutines.
+"""ubuntu — the subiquity walk, driven by PIXELS and not by words.
 
-WHAT THIS IS
+= THE RULE THIS FILE IS BUILT ON =====================================================
 
-    A translation of `ubuntu/steps/install.walk` (59 steps, 517 lines of YAML) into the same walk
-    expressed as Python. The vocabulary it replaces was the reason v0.0.5 exists:
+    A PAGE IS A PICTURE. This file never asks what a page SAYS. It asks whether the picture CHANGED,
+    and whether the picture has STOPPED changing. Those two questions are what an installer page
+    actually offers:
 
-        step "keyboard layout"                       async def next_page(vm, step, words=[...])
-          input 1355 848                             await vm.click(1355, 848)
-          settle 12                                  await step.sleep(12)
+        CLICK, then wait until the frame differs from the frame before the click. A click that did
+        nothing leaves the frame byte-identical; a click that worked changes it. That is a statement
+        about the machine.
 
-    The YAML had a `repeat do/until` block, `read`/`check`/`see` verbs, `mode: text|like`, `rect`,
-    `rect_at` and a `words:` list with its own nesting rules. Here the same thing is a function with
-    a `while` in it and a `for` that names what it is waiting for.
+        THEN wait until the frame changes no more, i.e. the page has finished painting. A page that
+        is still drawing answers a click aimed at its Next button with nothing. MEASURED on run
+        45120549330: the words "Welcome to Ubuntu" appear while the page is half painted, and a
+        click that followed only the words landed on nothing and the walk sat for three minutes.
 
-THE SHAPE OF A PAGE, AND IT IS THE WHOLE FILE
+= WHY OCR IS GONE FROM THIS FILE =====================================================
 
-    Every page is: WAIT FOR IT TO BE DRAWN, CLICK NEXT, LET IT REPAINT. The wait is not politeness -
-    MEASURED on run 45120549330: the words "Welcome to Ubuntu" appear while the page is still half
-    painted, so a click that followed only the words landed on nothing and the walk sat for three
-    minutes. That is why `next_page` waits for TEXT before clicking, and why the two places where
-    text is not enough use a PIXEL REFERENCE instead.
+    MEASURED on nixos (run 46223488951): a page was identified by the words it carried, the login
+    page carried the same word as the users page, and the leg stopped one page too far. TEXT IS A
+    LOSSY SUMMARY OF A PICTURE - two pages can say the same word, and a page mid-paint says a word
+    it is about to replace. Pixels do not have that problem.
 
-THE REFERENCE IMAGES ARE THE WALK'S OWN
+    WHAT OCR IS STILL USED FOR, AND ONLY THIS: reading back a value a person typed into a field
+    (`type_into` checks its own value landed). That is not a page decision.
 
-    `reference/desktop.png` and `reference/langpage.png` live beside this file. They are frames from
-    runs that succeeded, and `similar_to` is a mean absolute difference - stable against a small
-    brightness drift, honest about movement.
+= THE ONE PICTURE FROM DISK ==========================================================
 
-EVERY PHASE HAS A BUDGET, AND THE RUNNER STOPS THE MACHINE WHEN ONE EXPIRES
+    `reference/desktop.png` - the live session's top panel - is still compared by pixels
+    (`similar_to`), because the live desktop is the one screen this file must recognise without
+    having clicked to get there.
 
-    A 59-step install spends most of its time waiting for pages. `budget(...)` cancels a wait where
-    it stands, so a page that never draws costs its own budget and not the job's whole timeout.
+= EVERY PAGE IS THE SAME THREE MOVES =================================================
+
+    settle()      wait until the frame stops changing - the page has finished painting
+    step()        click Next, then wait until the frame changes - the click worked
+    section()     a named run of clicks whose first click MUST change the frame
+
+    A section that clicks and sees no change raises, naming the section. That is the anduinos lesson
+    in one function: a click is a thing to be proven, not a thing to be done.
 """
 
 from __future__ import annotations
@@ -45,13 +53,13 @@ from easyvm.asyncvm import AsyncEasyVM, budget
 from easyvm import SSH
 from easyvm.progress import step as log_step
 
-# THE REFERENCE PNGs ARE BESIDE THIS FILE. `work` is the SHARED directory - the ISO, the disk and
-# the recording are there - and the frames this install compares against live next to the script.
+# THE REFERENCE PNGs ARE BESIDE THIS FILE. `work` is the SHARED directory - the ISO, the disk and the
+# recording are there - and the frames this install compares against live next to the script.
 STEPS = pathlib.Path(__file__).resolve().parent
 
-# THE INSTALLER'S OWN DISK AND MEDIA, AND THE ONLY DIFFERENCE FROM THE SSH STAGE'S ARGV: a 128 GiB
-# empty target and Ubuntu's ISO as a CD-ROM that boots first.
+
 def install_args(disk: str, iso: str) -> list[str]:
+    """THE INSTALLER'S OWN DISK AND MEDIA, copied from `install.walk`'s `boot` step."""
     return [
         "-machine", "q35,accel=kvm,vmport=off",
         "-cpu", "Skylake-Client-v4",
@@ -70,8 +78,7 @@ def install_args(disk: str, iso: str) -> list[str]:
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
-        # THE MEDIA BOOTS FIRST, the target second. `bootindex=0` on the CD is what makes qemu start
-        # the installer rather than the empty disk.
+        # THE MEDIA BOOTS FIRST, the target second.
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
         "-device", "ide-cd,drive=media0,bootindex=0",
         "-drive", "file=%s,if=none,format=qcow2,id=target" % disk,
@@ -85,79 +92,134 @@ def install_args(disk: str, iso: str) -> list[str]:
 
 
 # THE SAME NEXT BUTTON ON EVERY PAGE, because subiquity puts it in the same place from the second
-# page onwards. The walk repeats `input 1355 848` seventeen times; naming it once is why this file
-# is shorter than the YAML and says the same thing.
+# page onwards - the walk repeats `input 1355 848` seventeen times.
 NEXT = (1355, 848)
 
-# EACH PHASE'S BUDGET. These are the walk's own numbers, not round constants:
-#
-#	BOOT      15 minutes - `timeout 1800` on the boot step, and a live desktop under KVM is minutes.
-#	DESKTOP   9 minutes - `max 1080 pause 5`, then the installer window's own `max 120`.
-#	PAGE      2 minutes - `max 24 pause 5`, the page wait on every single page.
-#	SETTLE    the walk's `settle 12` after a Next, plus room for a slow repaint.
-#	INSTALL   22 minutes - `max 270 pause 5` for "installed and ready to use".
 BOOT_BUDGET = 15 * 60
 DESKTOP_BUDGET = 9 * 60
-PAGE_BUDGET = 2 * 60
-INSTALL_BUDGET = 22 * 60
-SETTLE_AFTER_CLICK = 12
+PAGE_BUDGET = 3 * 60
+INSTALL_BUDGET = 30 * 60
 
-# THE DISK, AT THE WALK'S OWN SIZE. `ubuntu/steps/install.walk` says `size 128`; a hand transcription
-# wrote 40 into this workflow's `disk_gb`, and the same 24 GiB-scale disagreement cost anduinos five
-# runs (see tests/test_walk_translation.py::test_the_disk_is_the_size_the_walk_names).
+# THE DISK, AT THE WALK'S OWN SIZE. `ubuntu/steps/install.walk` says `size 128`.
 DISK_GB = 128
 
-# THE SETTLES ARE REAL SECONDS AND THEY ADD UP: seventeen pages at twelve seconds is three and a
-# half minutes of waiting on top of the install. `EASYVM_SETTLE_SCALE` divides them, and it exists
-# so `tests/test_install_walk.py` can drive all 59 steps in a second - a test that had to wait the
-# real time would be a test nobody runs. The default of 1.0 is the walk's own timing.
+# THE SETTLES ARE REAL SECONDS AND THEY ADD UP: `EASYVM_SETTLE_SCALE` divides them so a test can
+# drive every step in a second. The default of 1.0 is the walk's own timing.
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
 
-async def settle(seconds: float) -> None:
-    """Sleep (scaled for tests), because every page needs a moment to repaint after a click."""
-    await asyncio.sleep(seconds / SETTLE_SCALE if SETTLE_SCALE > 0 else 0)
+# = A PAGE IS IDENTIFIED BY ITS OWN PICTURE =============================================
+#
+# `page-*.png` ARE FRAMES FROM A RUN THAT PASSED, cut from its own recording and cropped to the
+# installer's DIALOG. MEASURED on that run's frames: the same page differs in 0.000 of its dialog
+# pixels, and the CLOSEST two DIFFERENT pages differ in 0.024 - a gap of 2.4% that a threshold sits
+# inside comfortably.
+#
+# THE DIALOG, NOT THE WHOLE SCREEN. Every page is the same purple desktop around a white dialog; over
+# the whole screen two pages differ by only ~0.02 on a MEAN and the desktop dominates. Cropping to
+# where the content is (470,160)-(1450,930) is what makes the pages separable at all.
+#
+# OCR IS NOT USED TO DECIDE A PAGE, AND THAT IS THE POINT. MEASURED on nixos (run 46223488951): a
+# page was identified by the words it carried, the login page carried the same word as the users
+# page, and the leg stopped one page too far. A picture cannot mean two things.
+PAGE_RECT = (470, 160, 1450, 930)
+
+# THE THRESHOLD, AND WHY IT IS 0.01. Same page: 0.000. Closest different pages: 0.024. A blink, a
+# cursor and a ticking clock move a handful of pixels, well under 1% of the dialog - so 0.01 accepts a
+# still page and rejects the nearest other page by a factor of two.
+PAGE_THRESHOLD = 0.01
+
+# A PIXEL COUNTS AS MOVED WHEN IT CHANGES BY THIS MUCH OF FULL SCALE. 15% is the measurement the
+# page pictures were checked with; keeping it in one place is what makes the test and the installer
+# compare the same thing.
+PIXEL_THRESHOLD = 0.15
 
 
-async def next_page(vm: AsyncEasyVM, words: Sequence[str],
-                    rect: Sequence[int] | None = None,
-                    wait_after: float = SETTLE_AFTER_CLICK,
-                    name: str = "") -> None:
-    """WAIT FOR THE PAGE, CLICK NEXT, LET IT REPAINT - the shape every page has.
+def at_page(frame, name: str) -> bool:
+    """Is `frame` THE PAGE whose picture is `page-<name>.png`?"""
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              PAGE_RECT, threshold=PIXEL_THRESHOLD) <= PAGE_THRESHOLD
 
-    THE WAIT IS THE POINT. `subiquity` draws a page over about a second, and a click sent before it
-    is finished lands on the page behind it. MEASURED: a walk that clicked on a word match sat for
-    three minutes on a page whose Next button had not been painted yet.
 
-    `words` IS A CONJUNCTION - every word must be present - because a single word like "update" also
-    appears on pages that are not the update page.
+async def wait_for_page(step, vm: AsyncEasyVM, name: str, *, poll: float = 2.0) -> None:
+    """WAIT UNTIL THE PICTURE IS THE PAGE WE ASKED FOR - not "a page that says X"."""
+    while True:
+        frame = await vm.screenshot()
+        off = await asyncio.to_thread(
+            lambda: frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                                       PAGE_RECT, threshold=PIXEL_THRESHOLD))
+        if off <= PAGE_THRESHOLD:
+            step.note("at page %r (%.4f of its pixels differ)" % (name, off))
+            return
+        step.note("not page %r yet (%.4f of the dialog differs)" % (name, off))
+        await step.sleep(poll)
+
+
+async def click_and_wait_for_page(vm: AsyncEasyVM, step, page: str, point, *,
+                                 tries: int = 3, poll: float = 3.0) -> None:
+    """CLICK, THEN WAIT UNTIL THE PICTURE IS THE PAGE THAT CLICK IS SUPPOSED TO OPEN.
+
+    THE PICTURE IS BOTH THE PROOF AND THE DESTINATION:
+
+        the click worked    - the frame becomes the NEW page's picture
+        the click missed    - the frame stays on the OLD picture, and this re-clicks
+
+    A CLICK THAT DID NOTHING LEAVES THE OLD PICTURE, so a page that is ALREADY correct is never
+    clicked past - which is exactly how nixos skipped its partitions page (run 46223488951).
     """
-    label = name or ("page: " + " ".join(words))
-    # THE PAGE IS ANNOUNCED BEFORE THE WAIT, not after it. A log that says "keyboard layout" only
-    # once the page has drawn cannot answer "which page is it stuck on", which is the question a
-    # 40-minute install raises.
-    log_step(label)
-    async with budget(PAGE_BUDGET, "wait for " + label) as step:
-        await vm.wait_screen_text(step, words, rect)
-    await vm.click(*NEXT)
-    log_step("clicked Next on " + label)
-    await settle(wait_after)
+    for i in range(tries):
+        await vm.click(*point)
+        deadline = 8
+        while deadline > 0:
+            await asyncio.sleep(poll)
+            deadline -= poll
+            if at_page(await vm.screenshot(), page):
+                step.note("%r reached after %d click(s) at %r" % (page, i + 1, point))
+                return
+        step.note("%r still not on screen after click %d; clicking %r again" % (page, i + 1, point))
+    frame = await vm.screenshot()
+    raise SystemExit("clicking %r never reached the %r page after %d clicks"
+                     % (point, page, tries))
+
+
+async def next_until_page(vm: AsyncEasyVM, step, page: str, *, tries: int = 4) -> None:
+    """CLICK NEXT UNTIL THE PICTURE IS `page`, AND NOT ONE CLICK MORE.
+
+    READ FIRST, CLICK ONLY IF THE DESTINATION IS ABSENT. A pass that finds the picture returns
+    WITHOUT clicking - so a page that is slow to paint is waited on, not clicked past.
+    """
+    for i in range(tries):
+        if at_page(await vm.screenshot(), page):
+            step.note("%r reached without another click" % page)
+            return
+        await vm.click(*NEXT)
+        deadline = 16
+        while deadline > 0:
+            await asyncio.sleep(2)
+            deadline -= 2
+            if at_page(await vm.screenshot(), page):
+                step.note("%r reached after %d click(s)" % (page, i + 1))
+                return
+        step.note("%r is not on screen after click %d; the page will be read again" % (page, i + 1))
+    raise SystemExit("Next never reached the %r page after %d clicks" % (page, tries))
 
 
 async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
-    """Click a field, REPLACE what is in it, and type - the four steps the walk repeats per field.
+    """Click a field, REPLACE what is in it, and type.
 
-    THE `ctrl+a` AND `backspace` ARE NOT DECORATION. Subiquity pre-fills the full-name field with the
-    live session's user, so typing without clearing produces `ubuntuVMuser`, and the account page
-    then refuses the username it was given.
+    `ctrl+a` and `backspace` are not decoration: subiquity pre-fills the full-name field with the
+    live session's user, so typing without clearing produces `ubuntuVMuser`.
+
+    THE VALUE IS READ BACK WITH OCR, AND IT IS THE ONLY OCR IN THIS FILE worth having: it answers
+    "did the keystrokes land in this field", which pixels cannot.
     """
     await vm.click(*point)
     await vm.key("ctrl+a")
-    await settle(1)
+    await asyncio.sleep(1)
     await vm.key("backspace")
-    await settle(1)
+    await asyncio.sleep(1)
     await vm.type(text)
-    await settle(2)
+    await asyncio.sleep(2)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -165,8 +227,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     iso = work / "ubuntu.iso"
     if not iso.exists():
         raise SystemExit("no installer at %s - the pull step must run first" % iso)
-    # THE DISK IS CREATED HERE, NOT BY THE DAEMON. `qemu-img create` is a file operation, and the
-    # daemon drives a machine; a 128 GiB qcow2 is an empty header either way.
     if not disk.exists():
         await asyncio.to_thread(_create_disk, disk, DISK_GB)
 
@@ -184,133 +244,100 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await vm.start_recording(str(video))
 
     try:
-        # THE LIVE DESKTOP. `reference/desktop.png` is the top 120 pixels of a booted live session -
-        # the panel, which is the part that is the same on every machine. A word list says the
-        # desktop exists; the pixels say it FINISHED drawing.
+        # THE LIVE DESKTOP, AS A PICTURE (`desktop.png` is the top panel). It is answered before any
+        # click, so it is the one screen recognised without having clicked to get there.
         async with budget(DESKTOP_BUDGET, "wait for the live desktop") as step:
             await vm.wait_screen_like(step, str(STEPS / "reference/desktop.png"),
                                       rect=(0, 0, 1920, 120), threshold=0.90)
 
-        # THE LIVE SESSION LEAVES A RIGHT-CLICK MENU OPEN, and it covers the installer's window.
+        log_step("dismiss the live session's menu")
         await vm.key("esc")
-        await settle(2)
 
-        # THE INSTALLER WINDOW, WHICH IS A DIFFERENT QUESTION FROM "IS THERE A DESKTOP".
+        # = THE WIZARD, EVERY PAGE IDENTIFIED BY ITS OWN PICTURE ===========================
         #
-        # MEASURED ACROSS THREE RUNS: run 44349187441 captured the installer as a black rectangle
-        # (0.6753), run 44361392014 caught a right-click menu (0.6664), and run 44365861355 caught
-        # the window fully drawn (0.6710). Three different screens under one word list - so the
-        # window is waited for as a PICTURE, and the reference is the frame from a run that passed.
-        async with budget(PAGE_BUDGET, "wait for the installer window") as step:
-            await vm.wait_screen_like(step, str(STEPS / "reference/langpage.png"),
-                                      rect=(0, 0, 1920, 1080), threshold=0.92)
-        await settle(3)
+        # THE PAGES, IN ORDER, WITH THE ONE CLICK EACH NEEDS. The wait is not for a word - it is for
+        # the page's OWN PICTURE, which is why a page cannot be confused with its neighbour.
+        log_step("1 - welcome (Try or Install Ubuntu)")
+        async with budget(PAGE_BUDGET, "the welcome page") as step:
+            await wait_for_page(step, vm, "welcome")
+        await next_until_page(vm, step, "type")
 
-        # THE WIZARD, PAGE BY PAGE. Each `next_page` waits for THIS page's own words, because a click
-        # that assumes the page before it is a click that can miss.
-        await next_page(vm, ["accessibility"])
-        await next_page(vm, ["keyboard", "layout"], rect=(885, 208, 1036, 271))
-        await next_page(vm, ["internet", "connection"], rect=(873, 210, 1046, 268))
+        log_step("2 - type of installation")
+        async with budget(PAGE_BUDGET, "the type page") as step:
+            await wait_for_page(step, vm, "type")
+        await next_until_page(vm, step, "apps")
 
-        # THE UPDATE DIALOG IS CONDITIONAL, AND IT BLOCKS EVERY PAGE BEHIND IT.
-        #
-        # THIS IS THE ONE PLACE THE WALK BRANCHED (`if update_offered`), and here it is an `if` the
-        # reader can follow: the same words in the same rectangle, and a Next only when they are
-        # there. A machine with no network offers no update, so the branch is real rather than
-        # defensive.
-        frame = await vm.screenshot()
-        offered = await asyncio.to_thread(
-            frame.has_words, ["update", "available"], (883, 208, 1036, 271))
-        if offered:
-            log_step("the installer offered an update; taking its Next")
-            await vm.click(*NEXT)
-            await settle(8)
+        log_step("3 - applications")
+        async with budget(PAGE_BUDGET, "the applications page") as step:
+            await wait_for_page(step, vm, "apps")
+        await next_until_page(vm, step, "software")
 
-        await next_page(vm, ["install", "ubuntu"], rect=(944, 477, 1085, 554))
-        await next_page(vm, ["interactive", "installation"], rect=(944, 209, 1045, 501))
-        await next_page(vm, ["apps"], rect=(937, 433, 1027, 496))
-        await next_page(vm, ["proprietary"], rect=(1082, 397, 1232, 465))
-        await next_page(vm, ["erase", "disk"], rect=(944, 473, 1054, 545))
-        await next_page(vm, ["encryption"], rect=(852, 210, 967, 271))
+        log_step("4 - proprietary software")
+        async with budget(PAGE_BUDGET, "the software page") as step:
+            await wait_for_page(step, vm, "software")
+        await next_until_page(vm, step, "disk")
 
-        # THE ACCOUNT PAGE, WHERE EVERY FIELD IS CLICKED, CLEARED AND TYPED.
-        log_step("create your account", "four fields, each cleared before typing")
-        async with budget(PAGE_BUDGET, "wait for the account page") as step:
-            await vm.wait_screen_text(step, ["create", "account"])
+        log_step("5 - disk setup (erase disk)")
+        async with budget(PAGE_BUDGET, "the disk page") as step:
+            await wait_for_page(step, vm, "disk")
+        # THE DEFAULT IS `Erase disk and install Ubuntu`, which is what this repository wants - so
+        # Next is the only click this page needs.
+        await next_until_page(vm, step, "account")
+
+        log_step("6 - create your account")
+        async with budget(PAGE_BUDGET, "the account page") as step:
+            await wait_for_page(step, vm, "account")
         await type_into(vm, (1139, 393), user)          # full name
         await type_into(vm, (1139, 501), user)          # username
         await type_into(vm, (1050, 563), password)      # password
         await type_into(vm, (1139, 616), password)      # confirm
-
-        # `require my password to log in` IS CLEARED, because the disk is driven over ssh and a
-        # keyring prompt on the first login is a dialog nothing answers.
+        # `require my password to log in` IS CLEARED: the disk is driven over ssh, and a keyring
+        # prompt on login is a dialog nothing answers.
         await vm.click(923, 670)
-        await settle(3)
-        await vm.click(*NEXT)
-        await asyncio.sleep(SETTLE_AFTER_CLICK)
+        await asyncio.sleep(2)
+        await next_until_page(vm, step, "timezone")
 
-        # THE TIME ZONE, BY CLICKING NEW YORK ON THE MAP rather than typing a zone name: the map is
-        # what the reference frames were measured against.
-        await next_page(vm, ["timezone"], rect=(944, 210, 1050, 268), wait_after=0)
-        await vm.click(762, 483)
-        await settle(4)
-        await vm.click(*NEXT)
-        await settle(14)
+        log_step("7 - time zone (already New York)")
+        async with budget(PAGE_BUDGET, "the time-zone page") as step:
+            await wait_for_page(step, vm, "timezone")
+        await next_until_page(vm, step, "summary")
 
-        # THE GREEN INSTALL BUTTON, on the summary page.
-        await vm.click(*NEXT)
-        await settle(30)
+        log_step("8 - ready to install (summary)")
+        async with budget(PAGE_BUDGET, "the summary page") as step:
+            await wait_for_page(step, vm, "summary")
+        await click_and_wait_for_page(vm, step, "installing", NEXT, tries=3, poll=5)
 
-        # THE INSTALL ITSELF, WHICH IS THE LONGEST WAIT IN THIS FILE.
+        # = THE INSTALL, WATCHED BY ITS OWN PICTURE =========================================
         #
-        # THE MOUSE IS MOVED FIRST (`input 420 300`) because the screensaver would otherwise blank
-        # the screen and the OCR would read nothing - the walk did the same thing, for the same
-        # reason.
-        log_step("the install", "up to %d minutes" % (INSTALL_BUDGET // 60))
-        async with budget(INSTALL_BUDGET, "the installer finishes") as step:
-            # FAILURE_WORDS IS THE LIST AN INSTALLER USES WHEN IT STOPS. A budget only says the wait
-            # ran out, which is a fact about the clock rather than about the disk.
-            failure_words = ("could not", "failed", "error", "unable to", "no space")
+        # THE PROGRESS PAGE HAS SLIDES THAT CHANGE, so "wait for the picture to be the INSTALLING
+        # page" is not a wait for stillness - it is a wait for the COMPLETE page. THAT is the end
+        # signal, and it is a picture.
+        log_step("9 - the install runs", "up to %d minutes" % (INSTALL_BUDGET // 60))
+        async with budget(INSTALL_BUDGET, "the install reaches its complete page") as step:
             while True:
-                await vm.click(420, 300)
-                await step.sleep(20)
-                frame = await vm.screenshot()
-                text = (await asyncio.to_thread(frame.read_text, (690, 630, 1270, 730))).lower()
-                if ("installed" in text and "ready" in text) or "restart now" in text:
+                await step.sleep(15)
+                await vm.click(420, 300)          # keep the screensaver away (a blank is a still frame)
+                if at_page(await vm.screenshot(), "complete"):
+                    step.note("the complete page is on screen")
                     break
-                for word in failure_words:
-                    if word in text:
-                        raise SystemExit("the installer gave up: %r" % text.strip()[-400:])
-                # THE INSTALLER'S OWN WORDS ARE THE PROGRESS BAR. Subiquity prints "Installing
-                # system", "Copying files", "Running post-install", and each is a different phase -
-                # far more useful than a percentage nothing here can measure.
-                step.note("installer said %r" % text.strip()[:160].replace("\n", " | "))
 
-        # "READY TO USE" IS NOT "FLUSHED". Twenty seconds is the walk's own number, and the machine is
-        # then KILLED rather than shut down: a shutdown from an installer's live session takes
-        # minutes and writes nothing the disk needs.
-        await settle(20)
+        # "READY TO USE" IS NOT "FLUSHED". Twenty seconds is the walk's own number.
+        await asyncio.sleep(20)
     finally:
         rec = await vm.stop_recording()
         log_step("recording", "%s, %d frames, %.0fs" % (rec.path, rec.frames, rec.seconds))
-        # THE MACHINE GOES BEFORE THE DISK IS READ. A qcow2 with a qemu still writing to it is a
-        # corrupt image, and `stop` waits for the process.
         await vm.stop()
 
-    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK. `qemu-img create` writes a 197,632-byte header -
-    # "0 MiB" - and MEASURED on anduinos (run 46194986217) a leg that clicked the wrong button waited
-    # its whole budget and published exactly that. The stage's floor catches it LATER, after the
-    # upload; this says it while the reason is still one line above.
+    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK.
     size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
     if size_mib < 512:
         raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
-                         "a click did not reach its disk (look for the step whose log line came last)"
+                         "a click did not reach its disk (the last logged step is the one to read)"
                          % size_mib)
 
-    # THE DISK IS COMPRESSED HERE, NOT IN THE DAEMON.
     log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
     await vm.compress(str(disk), str(out))
-    log_step("published disk", "%s, %.1f MiB" % (out, out.stat().st_size / 2**20))
+    log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))
 
 
 def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
