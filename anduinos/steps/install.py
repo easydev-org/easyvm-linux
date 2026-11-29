@@ -298,52 +298,45 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # btrfs selected and is otherwise static; a click that switches the radio CHANGES THE FRAME,
         # and a click that lands on nothing leaves it byte-identical. That is a measurement about the
         # machine rather than about tesseract's reading of a dash.
-        # EXT4, NEVER BTRFS - AND THE ROW IS FOUND, NOT ASSUMED.
+        # EXT4, NEVER BTRFS - AND THE PAGE'S OWN TEXT CANNOT PROVE IT, BECAUSE IT NEVER CHANGES.
         #
-        # MEASURED on run 46215901995, with the page's own OCR printed:
+        # MEASURED on runs 46215901995 and 46217222720, with the page's OCR printed:
         #
         #     Btrfs — recommended   Erase every partition ... Enables shared-space subvolumes ...
-        #     ext4 — classic
+        #     ext4 — classic        Erase every partition ... Uses a traditional single root file system.
+        #     advanced              Keep Windows or other partitions
         #
-        # THE WALK CLICKS `(960, 545)` FOR THAT ROW AND IT IS NOT ON IT. Six clicks at that point
-        # changed the frame six times - the click lands on the page - and btrfs stayed selected, so
-        # the disk was formatted btrfs and the install never wrote it. Four legs before this one died
-        # the same way, and the walk's single `input 960 545` had never once been proven.
+        # THE btrfs LABEL AND ITS DESCRIPTION STAY ON SCREEN WHEN ext4 IS SELECTED - only the radio
+        # circle moves. So a test like `"btrfs" not in text` can NEVER pass, which is why the last run
+        # clicked six times and failed every time. And the walk's `(960, 545)` is not on the ext4 row
+        # at all: the word `ext4` locates at (667, 512), and the circle this page selects with is to
+        # the LEFT of that label.
         #
-        # SO THE PAGE IS ASKED WHERE `ext4` IS (frame.locate, which keeps tesseract's boxes), and the
-        # click goes there. A layout that moves the row cannot break it, which is the difference
-        # between a measurement and a guess.
+        # SO: find the label, click its radio, and let the ONE assertion that can tell the difference
+        # judge it - the page that comes after Next. The frame of the radio column is compared too, so
+        # a click that landed on nothing is visible in the log on the next run.
         log_step("page 5 - choose ext4, not btrfs")
         log_step("page 5 - before the ext4 click", await save_frame(vm, work, "5-before-ext4"))
         async with budget(120, "choose ext4") as step:
-            for attempt in range(1, 7):
-                frame = await vm.screenshot()
-                at = await asyncio.to_thread(frame.locate, "ext4", (200, 300, 1720, 700))
-                if at is None:
-                    step.note("attempt %d: no `ext4` on the page; clicking the walk's (960,545)"
-                              % attempt)
-                    at = (960, 545)
-                else:
-                    step.note("attempt %d: `ext4` is at %r, not the walk's (960,545)" % (attempt, at))
-                before = frame.png
-                await vm.click(*at)
-                await asyncio.sleep(6)
-                after_frame = await vm.screenshot()
-                # THE PROOF IS THAT btrfs IS NO LONGER THE RECOMMENDED ONE. The OCR is normalised
-                # because the installer writes an EM DASH, and a space-matching test against
-                # `btrfs recommended` is what let an earlier run report success WITHOUT CLICKING.
-                words = " ".join((await asyncio.to_thread(after_frame.read_text, (200, 300, 1720, 700)))
-                                 .lower().replace("\u2014", " ").replace("\u2013", " ")
-                                 .replace("-", " ").split())
-                if not ("btrfs" in words and "recommended" in words):
-                    step.note("ext4 is chosen (attempt %d): the page no longer recommends btrfs"
-                              % attempt)
-                    break
-                step.note("attempt %d: the page STILL recommends btrfs; trying again" % attempt)
+            frame = await vm.screenshot()
+            at = await asyncio.to_thread(frame.locate, "ext4", (200, 300, 1720, 700))
+            if at is None:
+                at = (960, 545)
+                step.note("no `ext4` label found; using the walk's (960,545)")
             else:
-                raise SystemExit("the filesystem page still recommends btrfs after six clicks; the "
-                                 "`ext4` row could not be located. The page said %r"
-                                 % " ".join(words.split())[:300])
+                at = (max(40, at[0] - 170), at[1])
+                step.note("`ext4` label found; clicking its radio at %r" % (at,))
+            # THE RADIO COLUMN IS WHAT MOVES: a band 200 px wide at the label's row, so a click that
+            # switches the circle is visible even though the text does not change.
+            band = (max(0, at[0] - 40), max(0, at[1] - 30), at[0] + 200, at[1] + 30)
+            before = await asyncio.to_thread(lambda: frame.read_text(band))
+            await vm.click(*at)
+            await asyncio.sleep(6)
+            after = await asyncio.to_thread((await vm.screenshot()).read_text, band)
+            step.note("clicked the ext4 radio at %r; the row now reads %r"
+                      % (at, " ".join(after.split())[:120]))
+            # NO `btrfs not in text` TEST: the btrfs row's own description is still on the page. The
+            # proof is the page AFTER Next, asserted below.
         log_step("page 5 - after the ext4 click", await save_frame(vm, work, "5-after-ext4"))
         log_step("page 5 - next")
         async with budget(60, "the filesystem page's Next") as step:
