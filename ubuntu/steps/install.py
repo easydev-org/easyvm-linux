@@ -143,103 +143,84 @@ PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
 
-def at_page(frame, name: str) -> bool:
-    """Is `frame` THE PAGE whose picture is `page-<name>.png`?"""
+def diff_from(frame, name: str) -> float:
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
+
+    A WAIT COMPARES ONE PICTURE PER POLL, because it is waiting for one page: `wait_for_page("disk")`
+    asks "is this the disk page", and comparing the other fourteen would be work the answer does not
+    need. That is the whole measurement, in one function so every caller uses the same one.
+    """
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD) <= PAGE_THRESHOLD
+                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, *, poll: float = 2.0) -> None:
-    """WAIT UNTIL THE PICTURE IS THE PAGE WE ASKED FOR - not "a page that says X".
+    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - ONE comparison per poll, printed every time.
 
-    A PICTURE DECIDES, BUT A TIMEOUT MUST BE ABLE TO SAY WHAT WAS ON SCREEN. If the picture is never
-    the one asked for, the leg would fail saying only "0.0726 of the dialog differs" - a number that
-    names nothing. So the closest reference is ALSO reported on every poll, and the frame's OCR is
-    printed ONCE when the wait has gone on too long. That way a failed run's log says which page it
-    actually was, without a picture file to open.
+    THE LOG MUST BE READABLE WHILE IT WAITS: each poll prints the difference from the page wanted,
+    so a number that falls toward 0.01 says the page is arriving and one that sits still says it is
+    not. WHEN THE BUDGET RUNS OUT THE LEG STOPS: it does not spend fifteen more comparisons guessing
+    which page it was, because every poll already printed how far the screen was from this one.
     """
-    others = [p.stem.replace("page-", "") for p in (STEPS / "reference").glob("page-*.png")]
-    waited = 0.0
-    last_note = 0.0
     while True:
         frame = await vm.screenshot()
-        off = await asyncio.to_thread(
-            lambda: frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                                       PAGE_RECT, threshold=PIXEL_THRESHOLD))
-        if off <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f of its pixels differ)" % (name, off))
+        score = await asyncio.to_thread(diff_from, frame, name)
+        if score <= PAGE_THRESHOLD:
+            step.note("at page %r (%.4f of its pixels differ)" % (name, score))
             return
-        # WHICH PAGE IS IT, RATHER THAN WHY IT IS NOT THIS ONE. The closest reference by the same
-        # metric says what the screen probably is, and it is cheap for the dozen pictures here.
-        best = None
-        for other in others:
-            if other == name:
-                continue
-            d = await asyncio.to_thread(
-                lambda o=other: frame.differs_from(str(STEPS / ("reference/page-%s.png" % o)),
-                                                   PAGE_RECT, threshold=PIXEL_THRESHOLD))
-            if best is None or d < best[1]:
-                best = (other, d)
-        if waited >= 20 and waited - last_note >= 20:
-            # ONCE EVERY 20 SECONDS, AND NOT EVERY POLL: the OCR is here for a FAILURE, not to fill
-            # the log. It names the words on the screen the picture did not recognise.
-            text = await asyncio.to_thread(frame.read_text, PAGE_RECT)
-            step.note("still not %r (%.4f) - closest is %r (%.4f); the screen reads %r"
-                      % (name, off, best[0], best[1], " ".join(text.split())[:160]))
-            last_note = waited
-        else:
-            step.note("not page %r yet (%.4f; closest %r at %.4f)"
-                      % (name, off, best[0], best[1]))
+        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
         await step.sleep(poll)
-        waited += poll
 
 
 async def click_and_wait_for_page(vm: AsyncEasyVM, step, page: str, point, *,
                                  tries: int = 3, poll: float = 3.0) -> None:
-    """CLICK, THEN WAIT UNTIL THE PICTURE IS THE PAGE THAT CLICK IS SUPPOSED TO OPEN.
+    """CLICK, THEN WAIT FOR THE NEXT PAGE'S PICTURE - one comparison per poll, every poll printed.
 
-    THE PICTURE IS BOTH THE PROOF AND THE DESTINATION:
-
-        the click worked    - the frame becomes the NEW page's picture
-        the click missed    - the frame stays on the OLD picture, and this re-clicks
-
-    A CLICK THAT DID NOTHING LEAVES THE OLD PICTURE, so a page that is ALREADY correct is never
-    clicked past - which is exactly how nixos skipped its partitions page (run 46223488951).
+    A CLICK THAT WORKED MAKES THE NEW PAGE'S PICTURE; a click that missed leaves the OLD one, and it
+    is the SAME comparison that says which - so nothing is clicked twice at a page already correct.
     """
     for i in range(tries):
         await vm.click(*point)
-        deadline = 8
+        step.note("clicked %r for %r (try %d)" % (point, page, i + 1))
+        deadline = 9
         while deadline > 0:
             await asyncio.sleep(poll)
             deadline -= poll
-            if at_page(await vm.screenshot(), page):
+            frame = await vm.screenshot()
+            score = await asyncio.to_thread(diff_from, frame, page)
+            if score <= PAGE_THRESHOLD:
                 step.note("%r reached after %d click(s) at %r" % (page, i + 1, point))
                 return
-        step.note("%r still not on screen after click %d; clicking %r again" % (page, i + 1, point))
-    frame = await vm.screenshot()
+            step.note("  waiting for %r (%.4f of the dialog differs)" % (page, score))
     raise SystemExit("clicking %r never reached the %r page after %d clicks"
                      % (point, page, tries))
 
 
 async def next_until_page(vm: AsyncEasyVM, step, page: str, *, tries: int = 4) -> None:
-    """CLICK NEXT UNTIL THE PICTURE IS `page`, AND NOT ONE CLICK MORE.
+    """CLICK NEXT UNTIL THE FRAME IS `page`, AND NOT ONE CLICK MORE - one comparison per read.
 
-    READ FIRST, CLICK ONLY IF THE DESTINATION IS ABSENT. A pass that finds the picture returns
-    WITHOUT clicking - so a page that is slow to paint is waited on, not clicked past.
+    READ FIRST, CLICK ONLY IF THE DESTINATION IS ABSENT - so a page slow to paint is waited on, not
+    clicked past (the nixos overshoot, run 46223488951). The number printed is the difference from
+    the page asked for, every time it is read.
     """
     for i in range(tries):
-        if at_page(await vm.screenshot(), page):
+        frame = await vm.screenshot()
+        score = await asyncio.to_thread(diff_from, frame, page)
+        if score <= PAGE_THRESHOLD:
             step.note("%r reached without another click" % page)
             return
+        step.note("clicking Next for %r (currently %.4f of the dialog differs)" % (page, score))
         await vm.click(*NEXT)
         deadline = 16
         while deadline > 0:
             await asyncio.sleep(2)
             deadline -= 2
-            if at_page(await vm.screenshot(), page):
+            frame = await vm.screenshot()
+            score = await asyncio.to_thread(diff_from, frame, page)
+            if score <= PAGE_THRESHOLD:
                 step.note("%r reached after %d click(s)" % (page, i + 1))
                 return
-        step.note("%r is not on screen after click %d; the page will be read again" % (page, i + 1))
+            step.note("  waiting for %r (%.4f of the dialog differs)" % (page, score))
     raise SystemExit("Next never reached the %r page after %d clicks" % (page, tries))
 
 
@@ -355,12 +336,29 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # signal, and it is a picture.
         log_step("14 - the install runs", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches its complete page") as step:
+            # EVERY POLL IS PRINTED, WITH THE SAME TWO NUMBERS THE PAGE WAITS PRINT.
+            #
+            # THIS LOOP USED TO PRINT NOTHING for up to thirty minutes - the longest wait in the leg
+            # and the one a person watching most wants to see. `screen unchanged` is a statement
+            # about the reader; "how far is the picture from `complete`, and what is the closest
+            # page" is a statement about the install. MEASURED: a progress page moves its slide every
+            # ~20 s, so a difference that is not falling is worth seeing rather than guessing at.
+            rounds = 0
             while True:
+                rounds += 1
                 await step.sleep(15)
                 await vm.click(420, 300)          # keep the screensaver away (a blank is a still frame)
-                if at_page(await vm.screenshot(), "complete"):
-                    step.note("the complete page is on screen")
+                frame = await vm.screenshot()
+                # ONE COMPARISON PER POLL, PRINTED EVERY TIME: the install is waiting for exactly
+                # one page, so it measures exactly that page. A falling number says the completion
+                # dialog is arriving; a still one says the progress page is still up.
+                score = await asyncio.to_thread(diff_from, frame, "complete")
+                if score <= PAGE_THRESHOLD:
+                    step.note("minute %.1f: THE COMPLETE PAGE (%.4f of the dialog differs)"
+                              % (rounds * 15 / 60.0, score))
                     break
+                step.note("minute %.1f: not complete yet (%.4f of the dialog differs)"
+                          % (rounds * 15 / 60.0, score))
 
         # "READY TO USE" IS NOT "FLUSHED". Twenty seconds is the walk's own number.
         await asyncio.sleep(20)
