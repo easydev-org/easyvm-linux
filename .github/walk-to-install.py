@@ -266,6 +266,9 @@ def _text_test(b: Block, indent: str) -> tuple[list[str], str]:
         raise Unsupported("a text comparison with neither words nor without at line %d" % b.line)
     lines = ["%stext = (await asyncio.to_thread((await vm.screenshot()).read_text, %r)).lower()"
              % (indent, rect_of(b))]
+    # `words [[{{ user }}]]` is the walk comparing a FIELD WITH ITS OWN VALUE, so the placeholder is
+    # replaced by the variable rather than by its name - the screen shows `vmuser`, not `{{ user }}`.
+    words = re.sub(r"\{\{\s*user\s*\}\}", "user", words) if words else words
     parts: list[str] = []
     if words:
         groups = lit(words, "line %d" % b.line)
@@ -471,6 +474,19 @@ def emit_step(step: Block, indent: str, stop_lines, boot_seen: bool) -> tuple[li
             out += emit_check(step, a, indent)
         elif a.kind == "repeat":
             out += emit_repeat(step, a, indent)
+        elif a.kind == "do":
+            # A BARE `do:` IS JUST ITS ITEMS - no predicate, no loop. nixos' `open the installer`
+            # clicks the desktop icon twice this way; the generator used to emit `pass  # do`.
+            for item in a.kids("item"):
+                for child in item.children:
+                    if child.kind == "input":
+                        out += emit_input(child, indent)
+                    elif child.kind == "settle":
+                        out += ["%sawait asyncio.sleep(%s)" % (indent, child.head.strip())]
+                    elif child.kind in ("read", "rect", "rect_at", "scale"):
+                        continue
+                    else:
+                        raise Unsupported("`item` child %r at line %d" % (child.kind, child.line))
         elif a.kind == "run":
             out += emit_run(a, indent, tw)
         elif a.kind == "when_not":

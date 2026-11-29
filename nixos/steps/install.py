@@ -173,8 +173,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(300 * 5, "the live desktop") as step:
             await vm.wait_screen_text(step, ["nixos"], rect=(0, 0, 1920, 1080), poll=5)
 
+        # THE WALK'S OWN POINT, AND TWICE, BECAUSE IT IS A DESKTOP ICON.
+        #
+        # MEASURED on run 546c784: this clicked `(1050, 736)` - a number carried from the language
+        # combo two steps BELOW - and the live desktop did not change for nine minutes while the next
+        # step waited for `welcome`. The walk says `(960, 640)`, twice, which is what opening an icon
+        # takes. A click at a point the walk never names is the one class of bug the translation of
+        # the other eight legs cannot have.
         log_step("open the installer")
-        await click_settle(vm, 1050, 736, 8)
+        await click_settle(vm, 960, 640, 3)
+        await click_settle(vm, 960, 640, 8)
 
         log_step("Calamares is up")
         async with budget(120 * 5, "Calamares is up") as step:

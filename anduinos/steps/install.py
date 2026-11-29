@@ -209,50 +209,61 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await click_settle(vm, 1338, 815, 12)
 
         # THE DISK ROW MUST BE CHOSEN BEFORE Next DOES ANYTHING: the pill is disabled until then.
-        # THE ROW MUST BE CHOSEN BEFORE Next DOES ANYTHING, and the choice is VERIFIED: a pill that
-        # stays disabled is a page that never advances, and every later click lands on it.
+        #
+        # THE PROOF IS THE FRAME, NOT THE OCR. MEASURED on run 546c784: this page's OCR read
+        # `/dev/vda` as `idevivda`, and the test fell through to `or "storage device" in text` -
+        # WHICH IS TRUE ON EVERY FRAME of this page, so the click was never proven to have selected
+        # anything. A row that takes the click changes the page (the pill enables, the row
+        # highlights) and a click that lands elsewhere does not.
         log_step("page 4 - select the storage device")
         async with budget(60, "select the storage device") as step:
+            before = (await vm.screenshot()).png
             for attempt in range(1, 6):
                 await vm.click(800, 423)
                 await asyncio.sleep(6)
-                frame = await vm.screenshot()
-                text = " ".join((await asyncio.to_thread(
-                    frame.read_text, (200, 300, 1720, 900))).lower().split())
-                step.note("attempt %d; page says %r" % (attempt, text[:110]))
-                if "/dev/vda" in text or "storage device" in text:
+                after = (await vm.screenshot()).png
+                step.note("attempt %d: %s" % (attempt, "the page changed" if after != before
+                                              else "the frame did NOT change"))
+                if after != before:
                     break
+                before = after
         log_step("page 4 - next")
         await click_settle(vm, 1338, 815, 12)
 
-        # EXT4, NEVER BTRFS - AND THE CLICK IS VERIFIED, BECAUSE ONE THAT LANDS ON NOTHING IS SILENT.
+        # EXT4, NEVER BTRFS - AND THE PROOF IS THE FRAME, NOT THE OCR.
         #
-        # MEASURED on run 46203812819: the log printed
+        # MEASURED across three runs: reading the radio's state from the page's TEXT DOES NOT WORK.
         #
-        #     now on: ext4 is chosen   (screen says 'btrfs recommended erase every partition')
+        #   run 46203812819 printed `ext4 is chosen ... (screen says 'btrfs — recommended ...')` -
+        #   the heading still said btrfs, so the radio was never switched;
         #
-        # - the heading still said `btrfs recommended`, so the radio was never switched, and the
-        # install that followed read `btrfs shrinking supported target: /dev/vda` on a page that
-        # never advanced. Four minutes of `NOTHING has changed` and a 0 MiB disk on the two runs
-        # before it were all one missed click.
+        #   run 546c784 printed `ext4 is chosen (attempt 1)` WITHOUT CLICKING AT ALL, because the
+        #   test was `"ext4" in text and "btrfs recommended" not in text`: "ext4" is in the text
+        #   always (it is the other option in the list), and the SPACE in "btrfs recommended" never
+        #   matches the installer's "btrfs — recommended" (an EM DASH). The loop broke on its first
+        #   pass, the radio stayed on btrfs, and the install never wrote the disk.
         #
-        # SO THE PAGE IS READ UNTIL IT SAYS `ext4`, with the click repeated: a radio that needs a
-        # second click is a real thing on a page that is still painting.
+        # SO THE SCREEN IS CAPTURED BEFORE THE CLICK AND COMPARED AFTER IT. The page arrives with
+        # btrfs selected and is otherwise static; a click that switches the radio CHANGES THE FRAME,
+        # and a click that lands on nothing leaves it byte-identical. That is a measurement about the
+        # machine rather than about tesseract's reading of a dash.
         log_step("page 5 - choose ext4, not btrfs")
-        async with budget(60, "choose ext4") as step:
+        async with budget(90, "choose ext4") as step:
+            before = (await vm.screenshot()).png
             for attempt in range(1, 7):
-                frame = await vm.screenshot()
-                text = (await asyncio.to_thread(frame.read_text, (200, 300, 1720, 700))).lower()
-                if "ext4" in text and "btrfs recommended" not in text:
-                    step.note("ext4 is chosen (attempt %d); page says %r"
-                              % (attempt, " ".join(text.split())[:110]))
-                    break
-                step.note("attempt %d: still btrfs; clicking the ext4 radio" % attempt)
                 await vm.click(960, 545)
                 await asyncio.sleep(6)
+                after = (await vm.screenshot()).png
+                if after != before:
+                    step.note("the ext4 radio took the click (attempt %d): the page changed"
+                              % attempt)
+                    break
+                step.note("attempt %d: the frame did NOT change; clicking (960,545) again" % attempt)
+                before = after
             else:
-                raise SystemExit("the file system is still btrfs after six clicks at (960,545); the "
-                                 "page said %r" % " ".join(text.split())[:200])
+                raise SystemExit("the filesystem page did not change after six clicks at (960,545) "
+                                 "- the radio was never switched, so the disk would be btrfs. The "
+                                 "walk and this script both expect `ext4 - classic` here.")
         log_step("page 5 - next")
         await click_settle(vm, 1338, 815, 12)
 
