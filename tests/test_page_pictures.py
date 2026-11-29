@@ -48,6 +48,9 @@ PAGES = {
     "language": 121, "accessibility": 137, "keyboard": 157, "internet": 173, "update": 191,
     "welcome": 203, "type": 217, "apps": 234, "software": 252, "disk": 276,
     "account": 304, "timezone": 353, "summary": 375, "installing": 391, "complete": 1396,
+    # FROM A DIFFERENT RECORDING (run 46239761025, 1280x800, upscaled): this page was missing from the
+    # original cut entirely, and its absence made the leg wait for `account` until its budget ran out.
+    "encryption": 318,
 }
 
 
@@ -96,7 +99,8 @@ def test_each_page_is_identified_as_exactly_one_page():
     # page's own frame is 370 and 375 is ALREADY the summary page - a run that clicked Next in
     # between. A neighbour that belongs to the NEXT page is not the same page, and asserting that it
     # is would be a test that fails on a correct recording.
-    for truth, n in PAGES.items():
+    FROM_THE_UBUNTU_RECORDING = {n: f for n, f in PAGES.items() if n != "encryption"}
+    for truth, n in FROM_THE_UBUNTU_RECORDING.items():
         for offset in (0, 1):
             f = frames_dir / ("f%04d.png" % (n + offset))
             if not f.exists():

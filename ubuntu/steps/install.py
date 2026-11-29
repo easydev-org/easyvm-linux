@@ -253,8 +253,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # opens belongs to the NEXT pass of this loop, not to this one - MEASURED: the first version
         # waited for `nxt` inside the click's step AND again at the top of the next pass, so every
         # page was compared twice and the list cost two budgets per page instead of one.
+        # `encryption` IS BETWEEN `disk` AND `account`, AND ITS ABSENCE COST TWO RUNS.
+        #
+        # MEASURED from run 46239761025's own recording, frame 318: after `disk`'s Next the installer
+        # shows "Encryption and file system" - a page this list did not have - so the leg waited for
+        # `account` at 0.0341 until its budget ran out. The picture is cut from that same recording,
+        # at the frame the page first settled on, with `No encryption` already selected.
         pages = ("language", "accessibility", "keyboard", "internet", "update",
-                 "welcome", "type", "apps", "software", "disk", "account")
+                 "welcome", "type", "apps", "software", "disk", "encryption", "account")
         for n, page in enumerate(pages, 1):
             log_step("%d - %s" % (n, page))
             async with budget(PAGE_BUDGET, "the %s page" % page) as step:
