@@ -242,8 +242,29 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # THE FIRST BOOT CHOICE IS A KEYSTROKE, NOT A CLICK. The menu counts down and boots anyway,
     # but Return takes the highlighted `Start Linux Mint` now rather than thirty seconds from now,
     # and the countdown is the only thing this step removes.
-    log_step("GRUB - Return takes the highlighted entry")
-    await asyncio.sleep(8 * SETTLE_SCALE)
+    # = THE GRUB MENU IS WAITED FOR, NOT SLEPT THROUGH ================================
+    #
+    # MEASURED on run 46299209171: the leg pressed Return after a fixed eight seconds and the
+    # guest's own console still showed `*Start Linux Mint 22.3 Cinnamon 64-bit` when the run
+    # ended 130 s later - the key had gone in BEFORE the menu was drawn, and the firmware ignored
+    # it. A fixed sleep is a guess about a machine this file cannot see; the frame size is not.
+    #
+    # GRUB draws at 1280x800 and the live session at 1920x1080, so the menu is up when the frame
+    # is the SMALLER size. Two Returns are sent, a second apart: the menu counts down and the
+    # first one may land during the redraw.
+    log_step("GRUB - wait for the menu, then Return")
+    async with budget(120, "the GRUB menu") as step:
+        while True:
+            st = await vm.state()
+            frame = st.get("frame") or {}
+            if frame.get("width") and frame.get("height"):
+                step.note("the frame is %sx%s" % (frame.get("width"), frame.get("height")))
+                if frame.get("width") == 1280:
+                    break
+            await step.sleep(2)
+    await asyncio.sleep(2 * SETTLE_SCALE)
+    await vm.key("ret")
+    await asyncio.sleep(1.5 * SETTLE_SCALE)
     await vm.key("ret")
 
     # = THE LIVE DESKTOP IS NOT A PAGE =================================================

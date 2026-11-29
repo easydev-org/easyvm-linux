@@ -124,6 +124,20 @@ def install_args(disk: str, iso: str) -> list[str]:
     ]
 
 
+
+def _bright_fraction(frame) -> float:
+    """The fraction of this frame brighter than 200 of 255 - one number, no picture needed.
+
+    USED ONLY TO TELL A DRAWING SCREEN FROM A BLACK ONE. The launcher's white wordmark and two
+    large tiles put it above 0.4%; a booting kernel is under 0.1%.
+    """
+    import io
+    from PIL import Image
+    import numpy as np
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float((a > 200).mean())
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
@@ -189,25 +203,24 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # the first thing this leg does is press the second one. MEASURED: the window appears
         # about ninety seconds after qemu answers.
         log_step("the launcher - Install Kubuntu")
-        # THE LAUNCHER HAS NO REFERENCE PICTURE, so what is waited for is a frame that has stopped
-        # MOVING at 1920x1080 - a boot screen keeps drawing and the launcher does not. MEASURED:
-        # it is up about ninety seconds after qemu answers.
+        # = "IT STOPPED MOVING" IS NOT "THE LAUNCHER IS UP" ==============================
+        #
+        # MEASURED on run 46299145964: this step waited for a frame that had stopped changing and
+        # the run failed with `waiting for 'welcome' (0.9923)` - the frame it settled on was BLACK.
+        # A booting kernel draws nothing, and a still black screen satisfies "stopped moving"
+        # perfectly. The launcher has a bright logo and two large tiles; a black frame does not.
+        #
+        # SO THE LAUNCHER IS RECOGNISED BY ITS OWN LIGHT. MEASURED on the real frame: the launcher
+        # fills most of the screen with a dark navy panel and a white wordmark, so the fraction of
+        # pixels brighter than 200 is around 1-2%; a black boot screen is under 0.1%.
         async with budget(FIRST_PAGE_BUDGET, "the launcher") as step:
-            steady, previous = 0, None
-            while steady < 3:
+            while True:
                 frame = await vm.screenshot()
-                if previous is not None and frame.width == 1920:
-                    moved = await asyncio.to_thread(
-                        lambda: frame.differs_from_frame(previous, PAGE_RECT,
-                                                         threshold=PIXEL_THRESHOLD))
-                    if moved <= PAGE_THRESHOLD:
-                        steady += 1
-                        step.note("the screen is still (%d/3)" % steady)
-                    else:
-                        steady = 0
-                    previous = frame
-                else:
-                    previous = frame
+                lit = await asyncio.to_thread(_bright_fraction, frame)
+                step.note("bright fraction %.4f" % lit)
+                if frame.width == 1920 and lit > 0.004:
+                    step.note("the launcher is up (%.4f of the frame is lit)" % lit)
+                    break
                 await step.sleep(3)
         # AND THE CLICK IS PROVEN BY THE WIZARD: a launcher click that missed leaves the launcher
         # up, and the wait for `welcome` is what says so.
