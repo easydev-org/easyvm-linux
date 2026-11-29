@@ -93,12 +93,31 @@ ERASE_DISK_RADIO = (633, 379)
 #
 # THE TWO CHECKBOXES ARE LEFT AS THE INSTALLER DRAWS THEM. `admin1` shows a warning and Next
 # still advances - see the module docstring.
+# FIVE FIELDS, AND THE FIFTH IS THE ONE THAT KEPT THIS LEG FROM MOVING ON.
+#
+# MEASURED on run 46323967658, from the frame it uploaded: the first four were filled correctly
+# (`VM User`, `vmuser`, and six dots in each of the two password boxes) and the frame still showed
+#
+#     Choose a password for the administrator account.
+#     [Password]  [Repeat Password]      x Password is too short
+#
+# with `Next` GREY. `Use the same password for the administrator account` is a CHECKBOX that arrives
+# UNTICKED, so the administrator's own pair appears below it and must be filled as well.
+#
+# SO THE CHECKBOX IS TICKED, and the two extra boxes are filled as a fallback in case a later
+# installer version ignores the tick and keeps them. Both are cheap and the page ends with all five
+# boxes agreeing.
 USERS_FIELDS = (
     ("full name", (724, 366), "VM User"),
     ("login", (724, 418), "{user}"),
     ("password", (724, 482), "{password}"),
     ("repeat password", (928, 482), "{password}"),
 )
+# `Use the same password for the administrator account`, which arrives unticked.
+SAME_ROOT_PASSWORD = (630, 515)
+# ITS OWN TWO BOXES, for the case where the tick does not remove them.
+ROOT_PASSWORD = (724, 596)
+ROOT_PASSWORD_REPEAT = (928, 596)
 
 
 def install_args(disk: str, iso: str) -> list[str]:
@@ -396,6 +415,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             text = value.format(user=user, password=password)
             log_step("  users - %s at %r" % (label, point))
             await type_into(vm, point, text)
+        # THE ADMINISTRATOR'S PASSWORD: tick the box that shares it, then fill its own boxes anyway.
+        log_step("  users - use the same password for the administrator")
+        await press(vm, SAME_ROOT_PASSWORD, settle=1.5)
+        for label, point in (("root password", ROOT_PASSWORD),
+                             ("root repeat", ROOT_PASSWORD_REPEAT)):
+            log_step("  users - %s (in case the tick left the boxes)" % label)
+            await type_into(vm, point, password)
         # NEXT ADVANCES THROUGH THE PASSWORD WARNINGS. MEASURED: the reminder beside the fields
         # never clears with `admin1`, and the button works anyway.
         log_step("  users - Next (the password warning is not a gate)")
