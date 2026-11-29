@@ -198,6 +198,67 @@ def test_prepare_and_workflow_agree_with_the_install():
         assert size > 1 << 30 and len(sha) == 64, "%s: pin is %r / %r" % (d, size, sha)
 
 
+def _src(d):
+    """The install.py SOURCE, whether or not the runtime is importable (this test reads text)."""
+    return (HERE / d / "steps/install.py").read_text()
+
+
+def _load_module(d):
+    src = _src(d)
+    import types
+    mod = types.ModuleType("m_" + d)
+    import ast as _ast
+    tree = _ast.parse(src)
+    # only the module-level constants are needed; execute the assignments and the two helpers the
+    # ARGS test reads, nothing else.
+    keep = [n for n in tree.body if isinstance(n, _ast.Assign) or
+            (isinstance(n, _ast.ImportFrom) and n.module and "easyvm" in (n.module or ""))]
+    mod.__dict__["pathlib"] = pathlib
+    for n in tree.body:
+        if isinstance(n, _ast.Assign):
+            try:
+                exec(compile(_ast.Module([n], []), "<consts>", "exec"), mod.__dict__)
+            except Exception:
+                pass
+    return mod
+
+
+def test_the_disk_is_the_size_the_walk_names():
+    """THE DISK SIZE IS A MEASUREMENT, AND A HAND TRANSCRIPTION GOT IT WRONG BY 24 GiB.
+
+    MEASURED on anduinos: `install.walk` says `size 64` and the hand-written `install.py` said
+    `DISK_GB = 40`. A 40 GiB disk draws the installer's own capacity warning -
+
+        25 GiB minimum; 50 GiB ... Below the recommended capacity. Space may run out quickly.
+
+    - which then sat over the page while the script typed six account fields into it and waited forty
+    minutes for a completion page. This is the check that would have caught it before a run.
+
+    IT APPLIES TO THE GENERATED LEGS AND TO THE WORKFLOW: `stage-python.yml`'s `disk_gb` creates the
+    file the script boots, so a workflow that says 40 for a walk that says 64 is the same bug one
+    layer up.
+    """
+    import re
+    import yaml
+    for d in LEGS + HAND_WRITTEN:
+        walk = (HERE / d / "steps/install.walk").read_text()
+        m = re.search(r"^\s*size\s+(\d+)", walk, re.M)
+        if not m:
+            continue                         # mint's ubiquity and others do not create a disk
+        want = int(m.group(1))
+        src = _src(d)
+        g = re.search(r"^DISK_GB = (\d+)", src, re.M)
+        if g is None:
+            continue        # ubuntu's older file names its disk differently; its own run covers it
+        got = int(g.group(1))
+        assert got == want, "%s: walk says %d GiB, install.py says %d" % (d, want, got)
+        wf_path = HERE / ".github" / "workflows" / ("%s-install-python.yml" % d)
+        if wf_path.exists():
+            wf = yaml.safe_load(wf_path.read_text())
+            wf_gb = int(str(wf["jobs"]["install"]["with"]["disk_gb"]))
+            assert wf_gb == want, "%s: workflow says %d GiB, walk says %d" % (d, wf_gb, want)
+
+
 def test_the_hand_written_legs_are_still_there():
     """This translator must never overwrite a leg whose own run taught it something."""
     for d in HAND_WRITTEN:
