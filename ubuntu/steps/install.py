@@ -50,7 +50,7 @@ import os
 import pathlib
 from typing import Sequence
 
-from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
 from easyvm import SSH
 from easyvm.progress import step as log_step
 
@@ -109,6 +109,11 @@ FIRST_PAGE_BUDGET = 5 * 60
 # by thirteen pages, a worst case that outlived the workflow's own 60-minute limit. 90 s is still 18x
 # the measured arrival and bounds the whole wizard at ~20 minutes even if every page is slow.
 PAGE_BUDGET = 90
+# THE OPTIONAL PAGE'S BUDGET, AND WHY IT IS NOT ZERO. `update` appears only when the installer can
+# reach an archive, so a run without it must NOT wait ninety seconds on a page that will never come.
+# But it must still be CAUGHT when it does - the page arrives in about 5 s - so the budget is a real
+# wait, not a skip.
+OPTIONAL_PAGE_BUDGET = 15
 # MEASURED TWICE, AND THE SECOND TIME IS WHY THIS IS 40 MINUTES.
 #
 #     run 46231189859 (CI)     16 minutes from the Install click to the complete page
@@ -329,12 +334,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # it sits between internet and "Try or install Ubuntu". An earlier list dropped it after a
         # failure frame showed the welcome page - but that frame was the one captured while waiting
         # for a picture that did not exist yet, not evidence the page was absent.
-        pages = ("language", "accessibility", "keyboard", "internet", "update",
-                 "welcome", "type", "apps", "software", "disk", "encryption", "account")
-        for n, page in enumerate(pages, 1):
-            log_step("%d - %s" % (n, page))
-            async with budget(PAGE_BUDGET, "the %s page" % page) as step:
-                await wait_for_page(step, vm, page, work)
+        # `update` IS OPTIONAL: MEASURED twice on the same ISO, the installer offers "An update is
+        # available" when it can reach the archive and goes straight from internet to "Try or install
+        # Ubuntu" when it cannot. A leg that insists on it waits ninety seconds on a run where it is
+        # never offered. Every other page must appear.
+        pages = (("language", False), ("accessibility", False), ("keyboard", False),
+                 ("internet", False), ("update", True),
+                 ("welcome", False), ("type", False), ("apps", False), ("software", False),
+                 ("disk", False), ("encryption", False), ("account", False))
+        for n, (page, optional) in enumerate(pages, 1):
+            log_step("%d - %s%s" % (n, page, " (optional)" if optional else ""))
+            # AN OPTIONAL PAGE GETS A SHORT BUDGET AND A TIMEOUT MEANS `NOT OFFERED`, WHICH IS THE ONE
+            # PLACE IN THIS FILE WHERE A TIMEOUT IS NOT A FAILURE. MEASURED: the previous version
+            # peeked at the next page's picture *immediately* after the click that leads here, and the
+            # transition animation made that peek differ by ~0.05, so it fell through to a 90 s wait
+            # for a page the installer was never going to show. Fifteen seconds is three page arrivals
+            # (~5 s each), so a page that IS offered is still caught, and one that is not costs a
+            # quarter of a page budget instead of a whole one.
+            seconds = OPTIONAL_PAGE_BUDGET if optional else PAGE_BUDGET
+            try:
+                async with budget(seconds, "the %s page" % page) as step:
+                    await wait_for_page(step, vm, page, work)
+            except StepTimeout:
+                if not optional:
+                    raise
+                log_step("  %s was not offered - carrying on" % page)
+                continue
             if page == "account":
                 break                      # the account page is filled in below, not clicked past
             if page == "disk":
@@ -353,26 +378,27 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("11 - create your account")
         # THE LOOP ABOVE BROKE **ON** THE ACCOUNT PAGE, so waiting for it again would compare the
         # same page twice - the mistake this file made for every page before the loop was rewritten.
-        # THE FIVE FIELD CENTRES, READ OFF `reference/page-account.png` AT 1920x1080:
+        # THE FIVE FIELD CENTRES, READ OFF A MANUAL WALK'S OWN SCREENSHOTS AT 1920x1080:
         #
-        #     Your name                  y 393
-        #     Your computer's name       y 445     <- MISSING FROM THE OLD FOUR-FIELD LIST
-        #     Your username              y 498
-        #     Password                   y 563
-        #     Confirm password           y 616
+        #     Your name                y 380
+        #     Your computer's name     y 432
+        #     Your username            y 485
+        #     Password                 y 575
+        #     Confirm password         y 628
         #
-        # THE OLD LIST HAD FOUR POINTS AND ONE OF THEM WAS THE COMPUTER NAME. `(1139,501)` is
-        # `Your computer's name`, so `vmuser` went into the machine's name and the username was never
-        # filled - the Next that followed was refused and the click was repeated.
+        # MEASURED, and the first attempt was wrong by 8-48 px per field because the numbers came from
+        # a frame whose dialog sat higher. A field clicked on its border keeps the placeholder, and the
+        # Next after it is refused - which is the shape of the account-page failures this leg had.
         #
-        # EVERY FIELD IS LOGGED AS IT IS TYPED, AND NOTHING HERE STOPS: whether the page is still up
-        # is decided by the WAIT that follows, on its budget, which is the only failure this file has.
+        # THE USERNAME BOX REFORMATS AS IT IS TYPED: `vmuser` becomes `vm-user`, because this installer
+        # will not accept a name without a separator. That is the installer's rule, not a fault, and
+        # the account it creates is `vm-user` - which is what every later ssh must dial.
         for label, point, value in (
-                ("full name", (1139, 393), user),
-                ("computer name", (1139, 445), "vmuser-desktop"),
-                ("username", (1139, 498), user),
-                ("password", (1139, 563), password),
-                ("confirm password", (1139, 616), password)):
+                ("full name", (1139, 380), "VM User"),
+                ("computer name", (1139, 432), "%s-desktop" % user),
+                ("username", (1139, 485), user),
+                ("password", (1100, 575), password),
+                ("confirm password", (1100, 628), password)):
             log_step("  account - %s at %r" % (label, point))
             await type_into(vm, point, value)
 
