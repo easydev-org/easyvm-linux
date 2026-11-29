@@ -76,8 +76,19 @@ LANGUAGE_NEXT = (1340, 846)
 RECOVERY_ROW = (982, 482)
 RECOVERY_CONTINUE = (1179, 797)
 # CALAMARES, WHICH IS FULL-SCREEN HERE: Next and Install sit on the bottom bar.
-NEXT = (1775, 933)
-INSTALL = (1746, 935)
+# THE BOTTOM BAR'S PILLS, MEASURED OFF THE REFERENCE FRAMES BY THEIR OWN BORDERS. THE ORDER
+# CHANGES FROM PAGE TO PAGE, and that is what went wrong:
+#
+#     welcome     |   Next 1726..1804  | Cancel 1823..1913 |
+#     keyboard    | Back 1641..1719 | Next 1726..1804 | Cancel |
+#     partitions  | Back 1641..1719 |            Cancel 1822..1914 |
+#     summary     | Back 1632..1710 | Install 1717..1804 | Cancel |
+#
+# MEASURED on run 46323299008: the click at (1775,933) was meant for Next and, on the WELCOME page,
+# where there is no Back pill, it landed on Next's left edge - and Next was DISABLED there anyway,
+# because the language combo had not been confirmed. The leg then waited out its budget.
+NEXT = (1765, 934)
+INSTALL = (1760, 934)
 # THE PARTITIONS PAGE'S `Erase disk` RADIO, first of the two.
 ERASE_DISK_RADIO = (60, 103)
 # THE LOCATION PAGE'S SECOND `Change...`, for the numbers/dates locale.
@@ -222,6 +233,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("4 - welcome (Calamares, full screen)")
         async with budget(FIRST_PAGE_BUDGET, "Calamares' first page") as step:
             await wait_for_page(step, vm, "welcome", work)
+        # = THE LANGUAGE COMBO MUST BE CONFIRMED BEFORE Next DOES ANYTHING =================
+        #
+        # MEASURED on run 46323299008, from the frame it uploaded: `American English` is showing in
+        # the combo and BOTH `Back` and `Next` are DRAWN GREY - Next is inert until the combo's own
+        # choice is taken. Clicking the combo and pressing Return is what takes it, and it costs
+        # nothing: the value is already the one this leg wants.
+        log_step("  welcome - take the language that is already showing")
+        await click_at(vm, (960, 848), settle=2.0)
+        await vm.key("ret")
+        await asyncio.sleep(2 * SETTLE_SCALE)
         await click_at(vm, NEXT)
 
         # = LOCATION: THE INSTALLER'S OWN ZONE, AND ITS OWN LOCALE ===========================
