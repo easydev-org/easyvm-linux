@@ -65,7 +65,8 @@ def install_args(disk: str, iso: str) -> list[str]:
         "-machine", "q35,accel=kvm,vmport=off",
         "-cpu", "Skylake-Client-v4",
         "-smp", "4",
-        "-display", "none",
+        # NO `-display none`: the daemon always adds `-vnc`, and this file already had both - MEASURED,
+        # the guest then declined the requested 1920x1080 and every coordinate was in a 1280x800 frame.
         # THE CONSOLE IS THIS STAGE'S ONLY LOG. The install is driven by clicking, so a failure looks
         # like a page that never drew; the serial log is where the kernel and subiquity say why.
         "-serial", "file:console.log",
