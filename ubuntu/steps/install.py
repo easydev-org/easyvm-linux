@@ -186,8 +186,15 @@ async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: fl
         # recording is 1280x800 and the frames are 1920x1080, so a reference cut from the mp4 is a
         # picture at the WRONG SIZE - MEASURED: an identical-looking page differed by 0.12. This file
         # is the frame the script actually compares, at the size it compares it.
-        if work is not None and int(waited) % 20 == 0 and waited > 0:
-            (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
+        # THE FRAME IS SAVED ON THE FIRST POLL AND OVERWRITTEN EVERY TWO SECONDS, so a leg that
+        # fails on a page leaves THE PAGE - at 1920x1080, the size the comparison uses. MEASURED: the
+        # recording the daemon writes is 1280x800 whatever the guest negotiated, so the mp4 is not a
+        # source for a reference picture; the screenshot is.
+        if work is not None:
+            try:
+                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
+            except OSError:
+                pass
         await step.sleep(poll)
         waited += poll
 
@@ -258,6 +265,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # and an installer that updates itself first would be testing a build nobody pinned.
         # EACH PAGE: WAIT FOR ITS PICTURE, THEN ONE NEXT. The pairs are written out rather than
         # zipped, because a mis-paired list is a silent skip and a written pair is read.
+        # THE INSTALLER SHOWS "Preparing Ubuntu..." FIRST, WITH A SPINNER, AND IT MATCHES NOTHING.
+        #
+        # MEASURED on the local pod: the frame this leg captured while waiting for `language` was
+        # "Preparing Ubuntu..." - a page with a spinner that no reference picture describes. It gives
+        # way to the language chooser on its own, so the FIRST wait is not for a page but for the
+        # spinner to finish: the picture the language page has, reached by waiting long enough.
+        #
         # EACH PAGE IS WAITED FOR ONCE, THEN ITS NEXT IS CLICKED. The wait for the page that click
         # opens belongs to the NEXT pass of this loop, not to this one - MEASURED: the first version
         # waited for `nxt` inside the click's step AND again at the top of the next pass, so every
@@ -268,6 +282,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # shows "Encryption and file system" - a page this list did not have - so the leg waited for
         # `account` at 0.0341 until its budget ran out. The picture is cut from that same recording,
         # at the frame the page first settled on, with `No encryption` already selected.
+        # THE ORDER, READ OFF A RUN'S OWN FRAMES RATHER THAN FROM AN OLD RECORDING.
+        #
+        # MEASURED on the local pod: the installer shows "Preparing Ubuntu...", then **Choose your
+        # language**, then Accessibility, then Keyboard layout, then Internet connection, then "Try or
+        # install Ubuntu". An earlier list put `update` between internet and welcome and expected
+        # `language` on the language page - both wrong, and both proved by a screenshot: the frame the
+        # leg captured while waiting for `language` was the PREPARING screen, and the frame it
+        # captured while waiting for `update` was the "Try or install" page.
+        # THE ORDER, NOW READ OFF SIX CONSECUTIVE FAILURE SCREENS FROM ONE RUN:
+        #
+        #     language -> accessibility -> keyboard -> internet -> update -> welcome -> ...
+        #
+        # `update` IS REAL ("An update is available for the installer", with Update now and Skip) and
+        # it sits between internet and "Try or install Ubuntu". An earlier list dropped it after a
+        # failure frame showed the welcome page - but that frame was the one captured while waiting
+        # for a picture that did not exist yet, not evidence the page was absent.
         pages = ("language", "accessibility", "keyboard", "internet", "update",
                  "welcome", "type", "apps", "software", "disk", "encryption", "account")
         for n, page in enumerate(pages, 1):
@@ -317,10 +347,31 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         # ONE WAIT PER PAGE, THE SAME AS THE LOOP: click, then wait for the page that click opens -
         # and the NEXT pass does not wait for it again.
-        log_step("12 - time zone (already New York)")
+        # THE TIME ZONE IS TYPED, NOT CLICKED ON THE MAP AND NOT ACCEPTED AS FOUND.
+        #
+        # MEASURED twice. The installer GEOLOCATES: on the local pod it offered `Asia/Shanghai`, and a
+        # GitHub runner would offer wherever that host sits, so accepting the page's own choice
+        # installs a different machine every run.
+        #
+        # AND A CLICK ON THE MAP IS A GUESS ABOUT A PIXEL. MEASURED on the page's own frame: the point
+        # chosen for the west coast of North America, (580,483), is `rgb(219,226,225)` - LAND, and the
+        # map marks the selected zone in GREEN, of which there is none in North America before the
+        # click. A click there reads as a click on the map and may select nothing.
+        #
+        # THE `Location` FIELD IS A SEARCH BOX, so the zone is TYPED: click it, replace the text, type
+        # `Los Angeles`, and take the first suggestion. That names the zone, and a later run can read
+        # `/etc/timezone` from the disk to confirm it.
+        log_step("12 - time zone: type Los Angeles")
         async with budget(PAGE_BUDGET, "the time-zone page") as step:
             await vm.click(*NEXT)
             await wait_for_page(step, vm, "timezone", work)
+            await fill(vm, (720, 312), "Los Angeles")
+            await asyncio.sleep(3)
+            await vm.key("down")
+            await asyncio.sleep(1)
+            await vm.key("ret")
+            await asyncio.sleep(3)
+            step.note("typed Los Angeles into the Location field")
 
         log_step("13 - ready to install (summary)")
         async with budget(PAGE_BUDGET, "the summary page") as step:
