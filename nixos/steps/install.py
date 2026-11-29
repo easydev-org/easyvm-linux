@@ -197,7 +197,49 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         step.note("qemu answered")
 
     try:
-        # THE LIVE SESSION OPENS THE INSTALLER ITSELF, so the first page is the witness.
+        # = THE LIVE DESKTOP, THEN THE INSTALLER'S ICON =================================
+        #
+        # MEASURED on run 46294939769: this leg waited its whole ten-minute first-page budget for
+        # `welcome` and saw 0.2518 against a 126 KiB frame - an almost blank screen. NixOS does NOT
+        # open its installer; the desktop has an icon and a double-click is what starts it. The walk
+        # says exactly that: first a `reference/desktop.png` test, then `input 960 640` twice.
+        #
+        # THE MODE IS NOT THE DESKTOP, so this waits for a 1920x1080 frame AND for it to stop
+        # moving - the rule mint's leg learned on its own run.
+        log_step("wait for the live desktop at 1920x1080, and for it to stop drawing")
+        async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
+            while True:
+                st = await vm.state()
+                frame = st.get("frame") or {}
+                if frame.get("width") == 1920 and frame.get("height") == 1080:
+                    step.note("the frame is 1920x1080")
+                    break
+                step.note("the frame is %sx%s" % (frame.get("width"), frame.get("height")))
+                await step.sleep(5)
+        async with budget(90, "the desktop to stop drawing") as step:
+            steady, previous = 0, None
+            while steady < 3:
+                frame = await vm.screenshot()
+                if previous is not None:
+                    moved = await asyncio.to_thread(
+                        lambda: frame.differs_from_frame(previous, PAGE_RECT,
+                                                         threshold=PIXEL_THRESHOLD))
+                    if moved <= PAGE_THRESHOLD:
+                        steady += 1
+                        step.note("the desktop is still (%d/3)" % steady)
+                    else:
+                        steady = 0
+                        step.note("still drawing (%.4f)" % moved)
+                previous = frame
+                await step.sleep(3)
+
+        # THE INSTALLER'S ICON IS DOUBLE-CLICKED, as the walk does. `vm.double` is one call, so the
+        # two presses are 80 ms apart - well inside the double-click window.
+        log_step("open the installer - double-click at (960,640), as the walk does")
+        await vm.double(960, 640)
+        await asyncio.sleep(3 * SETTLE_SCALE)
+        await vm.double(960, 640)
+
         log_step("1 - welcome")
         async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
             await wait_for_page(step, vm, "welcome", work)
