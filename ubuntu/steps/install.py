@@ -211,7 +211,7 @@ async def next_until_page(vm: AsyncEasyVM, step, page: str, *, tries: int = 4) -
             return
         step.note("clicking Next for %r (currently %.4f of the dialog differs)" % (page, score))
         await vm.click(*NEXT)
-        deadline = 16
+        deadline = 20
         while deadline > 0:
             await asyncio.sleep(2)
             deadline -= 2
@@ -221,6 +221,15 @@ async def next_until_page(vm: AsyncEasyVM, step, page: str, *, tries: int = 4) -
                 step.note("%r reached after %d click(s)" % (page, i + 1))
                 return
             step.note("  waiting for %r (%.4f of the dialog differs)" % (page, score))
+        # THE PAGE IS GETTING FURTHER AWAY, SO ANOTHER CLICK SKIPS FURTHER. MEASURED on run
+        # 46233855366: the difference went 0.02 -> 0.45 -> 0.62 over four clicks - each click crossed
+        # another page. A leg that keeps clicking there is not retrying, it is running away.
+        if i + 1 < tries:
+            frame = await vm.screenshot()
+            again = await asyncio.to_thread(diff_from, frame, page)
+            if again > score:
+                raise SystemExit("Next is moving AWAY from %r (%.4f, then %.4f) - a page is being "
+                                 "skipped, so clicking again would skip another" % (page, score, again))
     raise SystemExit("Next never reached the %r page after %d clicks" % (page, tries))
 
 
@@ -314,9 +323,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await type_into(vm, (1139, 501), user)          # username
         await type_into(vm, (1050, 563), password)      # password
         await type_into(vm, (1139, 616), password)      # confirm
-        # `require my password to log in` IS CLEARED: the disk is driven over ssh.
-        await vm.click(923, 670)
-        await asyncio.sleep(2)
+        # NO CLICK ON `require my password to log in`, AND THAT IS A FIX RATHER THAN AN OMISSION.
+        #
+        # MEASURED on run 46233855366:
+        #
+        #     [06:41:50]   waiting for 'timezone' (0.0206 of the dialog differs)   <- the page arrived
+        #     [06:42:41]   waiting for 'timezone' (0.4457)                        <- and left
+        #     [06:44:53] ::error::Next never reached 'timezone' after 4 clicks
+        #
+        # The click at (923,670) - taken from the old walk's account page - landed on NEXT on this
+        # build, so the time-zone page was crossed before the loop ever saw it. A coordinate measured
+        # on one layout is not a fact about another, which is the same lesson as anduinos' ext4
+        # radio.
+        #
+        # AND THE BOX DOES NOT NEED CLEARING: the disk is driven over ssh, and an autologin keyring
+        # prompt only matters to a desktop session nobody logs into. So the click is REMOVED rather
+        # than moved - a guess at a new coordinate is the bug this file already had once.
         await next_until_page(vm, step, "timezone")
 
         log_step("12 - time zone (already New York)")
