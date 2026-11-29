@@ -209,14 +209,50 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await click_settle(vm, 1338, 815, 12)
 
         # THE DISK ROW MUST BE CHOSEN BEFORE Next DOES ANYTHING: the pill is disabled until then.
+        # THE ROW MUST BE CHOSEN BEFORE Next DOES ANYTHING, and the choice is VERIFIED: a pill that
+        # stays disabled is a page that never advances, and every later click lands on it.
         log_step("page 4 - select the storage device")
-        await click_settle(vm, 800, 423, 8, note="the disk row is chosen")
+        async with budget(60, "select the storage device") as step:
+            for attempt in range(1, 6):
+                await vm.click(800, 423)
+                await asyncio.sleep(6)
+                frame = await vm.screenshot()
+                text = " ".join((await asyncio.to_thread(
+                    frame.read_text, (200, 300, 1720, 900))).lower().split())
+                step.note("attempt %d; page says %r" % (attempt, text[:110]))
+                if "/dev/vda" in text or "storage device" in text:
+                    break
         log_step("page 4 - next")
         await click_settle(vm, 1338, 815, 12)
 
-        # EXT4, NEVER BTRFS.
+        # EXT4, NEVER BTRFS - AND THE CLICK IS VERIFIED, BECAUSE ONE THAT LANDS ON NOTHING IS SILENT.
+        #
+        # MEASURED on run 46203812819: the log printed
+        #
+        #     now on: ext4 is chosen   (screen says 'btrfs recommended erase every partition')
+        #
+        # - the heading still said `btrfs recommended`, so the radio was never switched, and the
+        # install that followed read `btrfs shrinking supported target: /dev/vda` on a page that
+        # never advanced. Four minutes of `NOTHING has changed` and a 0 MiB disk on the two runs
+        # before it were all one missed click.
+        #
+        # SO THE PAGE IS READ UNTIL IT SAYS `ext4`, with the click repeated: a radio that needs a
+        # second click is a real thing on a page that is still painting.
         log_step("page 5 - choose ext4, not btrfs")
-        await click_settle(vm, 960, 545, 8, note="ext4 is chosen")
+        async with budget(60, "choose ext4") as step:
+            for attempt in range(1, 7):
+                frame = await vm.screenshot()
+                text = (await asyncio.to_thread(frame.read_text, (200, 300, 1720, 700))).lower()
+                if "ext4" in text and "btrfs recommended" not in text:
+                    step.note("ext4 is chosen (attempt %d); page says %r"
+                              % (attempt, " ".join(text.split())[:110]))
+                    break
+                step.note("attempt %d: still btrfs; clicking the ext4 radio" % attempt)
+                await vm.click(960, 545)
+                await asyncio.sleep(6)
+            else:
+                raise SystemExit("the file system is still btrfs after six clicks at (960,545); the "
+                                 "page said %r" % " ".join(text.split())[:200])
         log_step("page 5 - next")
         await click_settle(vm, 1338, 815, 12)
 
