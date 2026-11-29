@@ -274,12 +274,33 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # its top edge and thirty-nine from its right. Locally that landed; on the runner it did not,
         # and the leg waited ten minutes for a wizard nothing had asked for. A CLICK THAT LANDS ON
         # THE EDGE OF A CONTROL IS A CLICK THAT MIGHT MISS, and the centre costs nothing.
-        await click_at(vm, LAUNCH_INSTALLER)
-        await asyncio.sleep(20 * SETTLE_SCALE)
-
+        # AND THE CLICK IS RETRIED UNTIL THE WINDOW ANSWERS. MEASURED on run 46322441302: the
+        # button is at the coordinate this file now uses - the uploaded frame shows the Hello window
+        # in the SAME place as the previous run - and the click still started nothing, so the leg
+        # waited out its whole budget on a frame it had already seen. A window that is being clicked
+        # while it is still settling swallows the press; a click that CHANGES the frame is one that
+        # arrived.
         log_step("1 - welcome")
-        async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
-            await wait_for_page(step, vm, "welcome", work)
+        opened = False
+        for attempt in (1, 2, 3):
+            if attempt > 1:
+                log_step("  the wizard is not up; clicking Launch installer again (attempt %d)"
+                         % attempt)
+            before = await vm.screenshot()
+            await click_at(vm, LAUNCH_INSTALLER)
+            try:
+                async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
+                    await wait_for_page(step, vm, "welcome", work)
+                opened = True
+                break
+            except StepTimeout:
+                after = await vm.screenshot()
+                moved = await asyncio.to_thread(
+                    lambda: after.differs_from_frame(before, (760, 690, 1180, 800),
+                                                     threshold=PIXEL_THRESHOLD))
+                log_step("  attempt %d: the button area changed %.4f" % (attempt, moved))
+        if not opened:
+            raise SystemExit("the CachyOS installer never opened after three clicks on its button")
 
         log_step("2 - location (set the numbers/dates locale to en_US)")
         async with budget(PAGE_BUDGET, "the location page") as step:
