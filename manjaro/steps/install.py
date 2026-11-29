@@ -232,7 +232,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # person does, and they cost nothing when the screen was already up.
                 if lit <= 0.06:
                     step.note("the screen is dark (%.4f); waking it" % lit)
-                    await vm.key("space")
+                    # `esc`, NOT `space`: MEASURED on run 46322417235, the daemon answered
+                    # `"space" is not a qcode name` and the leg died on the waking itself. `esc`
+                    # is a named key it does accept, and it wakes a blanked screen just as well.
+                    await vm.key("esc")
                     await asyncio.sleep(1 * SETTLE_SCALE)
                     await vm.click(960, 540)
                 else:
