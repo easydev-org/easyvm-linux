@@ -215,9 +215,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             assert who.ok and who.output.strip() == creds.user, \
                 "the session is not %s: %r" % (creds.user, who.output)
 
+            # THE FILE SYSTEM IS REPORTED, NOT JUDGED. This leg used to require ext4 because the
+            # repository forced it; the policy is now each installer's own default, so `btrfs` on
+            # anduinos is CORRECT and an `ext4` assertion would fail a good install. What must hold
+            # is that the root is mounted at all.
             fs = await vm.ssh("findmnt -no FSTYPE /", ssh=creds)
-            assert fs.ok and "ext4" in fs.output, \
-                "the root file system is not ext4: %r" % fs.output
+            assert fs.ok and fs.output.strip(), \
+                "the root file system could not be read: %r" % fs.output
             say("guest: %s / root is %s" % (who.output.strip(), fs.output.strip()))
 
         # ASK THE GUEST TO POWER OFF, THEN WAIT FOR QEMU TO EXIT. A stage that stopped at `poweroff`

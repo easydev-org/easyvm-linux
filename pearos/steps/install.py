@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""pearos — the NiceC0re installer, on ext4, as coroutines.
+"""pearos — the NiceC0re installer, as coroutines. The file system is the installer's default.
 
 WHAT THIS IS
 
-    A translation of `pearos/steps/install.walk` (22 steps): 40 GiB disk, the ISO as a CD-ROM, a
+    A translation of `pearos/steps/install.walk` (22 steps): the walk's disk, the ISO as a CD-ROM, a
     desktop, two pages NO OTHER CALAMARES MEDIUM HERE HAS, and then Calamares itself.
 
     pearOS'S CALAMARES HAS NO `Users` PAGE. The account is created on first boot, which is why this
@@ -216,14 +216,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         # THE PARTITIONS PAGE ARRIVES WITH NOTHING SELECTED AND ITS Next IS DISABLED until the disk is
         # told what to do. MEASURED on that frame: the radio beside `Erase disk` is empty and the pill
-        # reads (47,47,47); after the click ext4 appears as the chosen file system.
+        # reads (47,47,47); after the click the chosen file system appears. WHICH file system that
+        # is, is the installer's default - this repository no longer forces one.
         log_step("partitions - choose erase disk")
         await click_and_settle(vm, 20, 104, 8)
         log_step("partitions - next")
         await click_and_settle(vm, 1777, 933, 25)
 
-        # THE SUMMARY CONFIRMS THE FILE SYSTEM RATHER THAN ASSUMING IT: `300.00 MiB FAT32` (EFI) and
-        # `39.71 GiB ext4` (root), which is what this repository wants and the medium's default.
+        # THE SUMMARY IS READ RATHER THAN ASSUMED. On the measured frame it showed `300.00 MiB FAT32`
+        # (EFI) and a root partition sized to the disk; the root file system is whatever this medium
+        # chooses, which is the policy now.
         log_step("summary - install")
         await click_and_settle(vm, 1757, 933, 30)
 

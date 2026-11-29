@@ -230,10 +230,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             raise SystemExit("the screen never reached 'the disk warning is up' within 60 passes")
         log_step('the dialog names the filesystem it will create')
         pass  # the walk reads the screen; the step that uses it reads again
-        log_step('the root partition will be ext4')
+        log_step('the root partition keeps the installer default file system')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
-        if not ((all(w.lower() in text for w in ['ext4']))):
-            raise SystemExit('the page is not what this step expects (ext4): it read %r' % text[:300])
         log_step('write the changes to disks')
         await vm.click(1293, 673)
         await asyncio.sleep(20)

@@ -261,6 +261,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await wait_for_page(step, vm, page)
             if page == "account":
                 break                      # the account page is filled in below, not clicked past
+            if page == "disk":
+                # THE DISK PAGE'S Next IS GREY UNTIL A CHOICE IS MADE, AND THE CHOICE IS ONE CLICK.
+                #
+                # MEASURED on run 38974409: the loop reached `disk` (0.0001), clicked Next, and the
+                # frame sat at 0.0341 for ninety seconds - a page that never advanced, because Next
+                # was disabled. The passed runs show the same page taking TWO clicks, the first of
+                # which only SELECTED the row. So the row is clicked here, on purpose, and its colour
+                # is the proof: the selected row is orange (R-G about 31) and an unselected one grey.
+                log_step("  disk - choose `Erase disk and install Ubuntu`")
+                await vm.click(1139, 528)
+                await asyncio.sleep(3)
             await vm.click(*NEXT)
 
         log_step("11 - create your account")

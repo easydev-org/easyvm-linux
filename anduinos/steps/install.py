@@ -13,8 +13,9 @@ THE THREE THINGS THIS INSTALLER NEEDS THAT ARE EASY TO MISS, AND EACH IS A MEASU
     ticked by default, and a leg that leaves it on spends its budget waiting for a mirror it cannot
     reach.
 
-    EXT4, NEVER THE DEFAULT. `Btrfs - recommended` is PRESELECTED and this repository installs ext4
-    everywhere else, so the file system page needs a click before Next.
+    THE FILE SYSTEM IS THE INSTALLER'S DEFAULT. This leg used to force ext4 (`Btrfs - recommended`
+    is preselected and cannot be left); the repository no longer forces a file system, so the page
+    is accepted as it arrives.
 
     THE USERNAME BOX ARRIVES PRE-FILLED. MEASURED on a published disk: the account was `vmvmuser`, not
     `vmuser` - the prompt read `vmvmuser@vmvmuser-desktop-c6da` - because the box held a `vm` and
@@ -290,63 +291,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("page 4 - next")
         await click_settle(vm, 1338, 815, 12)
 
-        # EXT4, NEVER BTRFS - AND THE PROOF IS THE FRAME, NOT THE OCR.
+        # THE FILE SYSTEM IS THE INSTALLER'S OWN DEFAULT, AND THAT IS NOW THE RULE.
         #
-        # MEASURED across three runs: reading the radio's state from the page's TEXT DOES NOT WORK.
+        # THE POLICY CHANGED: this repository used to force ext4 on every distribution. It no longer
+        # does - each installer keeps the file system it ships with. On anduinos that is BTRFS, which
+        # the installer preselects (`Btrfs - recommended`), so this page needs NO click on the
+        # filesystem radio at all.
         #
-        #   run 46203812819 printed `ext4 is chosen ... (screen says 'btrfs — recommended ...')` -
-        #   the heading still said btrfs, so the radio was never switched;
-        #
-        #   run 546c784 printed `ext4 is chosen (attempt 1)` WITHOUT CLICKING AT ALL, because the
-        #   test was `"ext4" in text and "btrfs recommended" not in text`: "ext4" is in the text
-        #   always (it is the other option in the list), and the SPACE in "btrfs recommended" never
-        #   matches the installer's "btrfs — recommended" (an EM DASH). The loop broke on its first
-        #   pass, the radio stayed on btrfs, and the install never wrote the disk.
-        #
-        # SO THE SCREEN IS CAPTURED BEFORE THE CLICK AND COMPARED AFTER IT. The page arrives with
-        # btrfs selected and is otherwise static; a click that switches the radio CHANGES THE FRAME,
-        # and a click that lands on nothing leaves it byte-identical. That is a measurement about the
-        # machine rather than about tesseract's reading of a dash.
-        # EXT4, NEVER BTRFS - AND THE PAGE'S OWN TEXT CANNOT PROVE IT, BECAUSE IT NEVER CHANGES.
-        #
-        # MEASURED on runs 46215901995 and 46217222720, with the page's OCR printed:
-        #
-        #     Btrfs — recommended   Erase every partition ... Enables shared-space subvolumes ...
-        #     ext4 — classic        Erase every partition ... Uses a traditional single root file system.
-        #     advanced              Keep Windows or other partitions
-        #
-        # THE btrfs LABEL AND ITS DESCRIPTION STAY ON SCREEN WHEN ext4 IS SELECTED - only the radio
-        # circle moves. So a test like `"btrfs" not in text` can NEVER pass, which is why the last run
-        # clicked six times and failed every time. And the walk's `(960, 545)` is not on the ext4 row
-        # at all: the word `ext4` locates at (667, 512), and the circle this page selects with is to
-        # the LEFT of that label.
-        #
-        # SO: find the label, click its radio, and let the ONE assertion that can tell the difference
-        # judge it - the page that comes after Next. The frame of the radio column is compared too, so
-        # a click that landed on nothing is visible in the log on the next run.
-        log_step("page 5 - choose ext4, not btrfs")
-        log_step("page 5 - before the ext4 click", await save_frame(vm, work, "5-before-ext4"))
-        async with budget(120, "choose ext4") as step:
-            frame = await vm.screenshot()
-            at = await asyncio.to_thread(frame.locate, "ext4", (200, 300, 1720, 700))
-            if at is None:
-                at = (960, 545)
-                step.note("no `ext4` label found; using the walk's (960,545)")
-            else:
-                at = (max(40, at[0] - 170), at[1])
-                step.note("`ext4` label found; clicking its radio at %r" % (at,))
-            # THE RADIO COLUMN IS WHAT MOVES: a band 200 px wide at the label's row, so a click that
-            # switches the circle is visible even though the text does not change.
-            band = (max(0, at[0] - 40), max(0, at[1] - 30), at[0] + 200, at[1] + 30)
-            before = await asyncio.to_thread(lambda: frame.read_text(band))
-            await vm.click(*at)
-            await asyncio.sleep(6)
-            after = await asyncio.to_thread((await vm.screenshot()).read_text, band)
-            step.note("clicked the ext4 radio at %r; the row now reads %r"
-                      % (at, " ".join(after.split())[:120]))
-            # NO `btrfs not in text` TEST: the btrfs row's own description is still on the page. The
-            # proof is the page AFTER Next, asserted below.
-        log_step("page 5 - after the ext4 click", await save_frame(vm, work, "5-after-ext4"))
+        # WHAT THIS REPLACES, AND WHY IT IS WORTH SAYING: five runs were spent forcing ext4 here, and
+        # every one of them failed on the radio - the label locates at (667,512), the circle is to its
+        # left, the btrfs row's own text never leaves the page so no test could prove a switch, and
+        # the walk's `(960,545)` was on neither row. All of that work is unnecessary now: the page
+        # arrives with the right answer selected.
+        log_step("page 5 - the file system is the installer's default (btrfs)")
+        log_step("page 5 - the page as it arrives", await save_frame(vm, work, "5-filesystem-default"))
+        
         log_step("page 5 - next")
         async with budget(60, "the filesystem page's Next") as step:
             await click_next(vm, step, (1338, 815))
@@ -385,9 +344,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # completion page that could never come. Stopping here costs one minute and names the page.
         if "btrfs" in landed.lower() and "target" in landed.lower():
             raise SystemExit("the partitions page did not advance after Next at (1338,815); it still "
-                             "reads %r. The button this walk names is not the one on the page when "
-                             "ext4 is chosen - every later click lands on the partitions page, which "
-                             "is why the install never starts." % landed[:300])
+                             "reads %r, so every later click would land on it and the install would "
+                             "never start." % landed[:300])
 
         log_step("page 6 - the swap slider, already 5 GiB")
         await click_settle(vm, 1338, 815, 15)

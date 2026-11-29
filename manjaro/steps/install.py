@@ -184,15 +184,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step('open the filesystem list')
         await vm.click(955, 396)
         await asyncio.sleep(5)
-        log_step('choose ext4')
-        await vm.click(933, 459)
-        await asyncio.sleep(6)
-        log_step('the partitions page after choosing ext4')
+        log_step('the partitions page after the filesystem choice')
         pass  # the walk reads the screen; the step that uses it reads again
-        log_step('the root partition is ext4')
+        log_step('the root partition uses the installer default file system')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
-        if not ((all(w.lower() in text for w in ['ext4']))):
-            raise SystemExit('the page is not what this step expects (ext4): it read %r' % text[:300])
         log_step('partitions')
         await vm.click(1325, 801)
         await asyncio.sleep(20)

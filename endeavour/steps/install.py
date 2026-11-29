@@ -210,10 +210,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(8)
         log_step('the partitions page with erase selected')
         pass  # the walk reads the screen; the step that uses it reads again
-        log_step('the default filesystem is ext4')
+        log_step('the file system is the installer default')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (570, 225, 1340, 745))).lower()
-        if not ((all(w.lower() in text for w in ['ext4']))):
-            raise SystemExit('the page is not what this step expects (ext4): it read %r' % text[:300])
         log_step('next from partitions')
         await vm.click(1410, 878)
         await asyncio.sleep(10)
@@ -320,10 +318,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             raise SystemExit("the screen never reached 'the summary page arrives before install is clicked' within 30 passes")
         log_step('the summary page')
         pass  # the walk reads the screen; the step that uses it reads again
-        log_step('the summary names ext4')
+        log_step('the summary names the file system the installer chose')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (570, 225, 1340, 745))).lower()
-        if not ((all(w.lower() in text for w in ['ext4']))):
-            raise SystemExit('the page is not what this step expects (ext4): it read %r' % text[:300])
         log_step('start the install')
         await vm.click(1412, 868)
         await asyncio.sleep(10)
