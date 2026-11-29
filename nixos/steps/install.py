@@ -211,6 +211,40 @@ def _profile_distance(a, b, shift: int = PROFILE_SHIFT) -> float:
     return best
 
 
+# = THE WINDOW IS NOT ALWAYS AT THE SAME PLACE, SO THE BUTTONS ARE DERIVED FROM IT =====
+#
+# MEASURED on run 46320948765: the failing frame was the WELCOME page, not the location page, and its
+# window's light panel spanned y 296..852 where the reference's spans 280..836 - THE WHOLE WINDOW SAT
+# 16 PIXELS LOWER. So `NEXT = (1326, 818)` landed ABOVE the button, the click did nothing, and the
+# leg sat on the welcome page for its whole budget (0.1103 is exactly the sidebar distance between
+# welcome and location, which is why it read as "the wrong page" rather than "the button was missed").
+#
+# Qt centres this window in the desktop's work area, and a runner's work area is not the one these
+# pictures were taken on. A coordinate copied from a picture is therefore only correct on the machine
+# that took it. THE WINDOW'S OWN TOP EDGE IS MEASURED ON EVERY PAGE and the buttons are placed
+# relative to it, so a window that has moved is still clicked where its buttons are.
+REFERENCE_WINDOW_TOP = 280     # the light panel's first row in this leg's references
+
+
+def _window_top(image) -> int:
+    """The first row of the installer's light panel, or REFERENCE_WINDOW_TOP if it is not found."""
+    import numpy as np
+    a = np.asarray(image.convert("L"), dtype=float)
+    band = (a > 200)[:, 460:1460]
+    rows = np.where(band.sum(axis=1) > 700)[0]
+    if len(rows) == 0:
+        return REFERENCE_WINDOW_TOP
+    return int(rows.min())
+
+
+async def press(vm: AsyncEasyVM, point) -> None:
+    """Click a point measured in the REFERENCE's coordinates, shifted by this frame's window."""
+    frame = await vm.screenshot()
+    top = await asyncio.to_thread(_window_top, frame.image)
+    dy = top - REFERENCE_WINDOW_TOP
+    await vm.click(point[0], point[1] + dy)
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
@@ -340,17 +374,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("2 - location (the installer's own zone)")
         async with budget(PAGE_BUDGET, "the location page") as step:
-            await click_at(vm, NEXT)
+            await press(vm, NEXT)
             await wait_for_page(step, vm, "location", work)
 
         log_step("3 - keyboard (English (US)/Default)")
         async with budget(PAGE_BUDGET, "the keyboard page") as step:
-            await click_at(vm, NEXT)
+            await press(vm, NEXT)
             await wait_for_page(step, vm, "keyboard", work)
 
         log_step("4 - users")
         async with budget(PAGE_BUDGET, "the users page") as step:
-            await click_at(vm, NEXT)
+            await press(vm, NEXT)
             await wait_for_page(step, vm, "users", work)
         for label, point, value in USERS_FIELDS:
             text = value.format(user=user, password=password)
@@ -359,17 +393,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # NEXT ADVANCES THROUGH THE PASSWORD WARNINGS. MEASURED: the reminder beside the fields
         # never clears with `admin1`, and the button works anyway.
         log_step("  users - Next (the password warning is not a gate)")
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("5 - desktop (the installer's default environment)")
         async with budget(PAGE_BUDGET, "the desktop page") as step:
             await wait_for_page(step, vm, "desktop", work)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("6 - unfree software (left unticked)")
         async with budget(PAGE_BUDGET, "the unfree software page") as step:
             await wait_for_page(step, vm, "unfree", work)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("7 - partitions: choose `Erase disk`")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
@@ -377,7 +411,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # THE RADIO, THEN THE PAGE THAT FOLLOWS IT. MEASURED: the disk row is not selected by a
         # click on its icon or its label - only on the circle at the left.
         await click_at(vm, ERASE_DISK_RADIO, settle=2.0)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("8 - summary: `Install`, which is NOT where Next was")
         async with budget(PAGE_BUDGET, "the summary page") as step:
