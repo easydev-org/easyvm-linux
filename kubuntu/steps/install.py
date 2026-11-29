@@ -218,17 +218,43 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 frame = await vm.screenshot()
                 lit = await asyncio.to_thread(_bright_fraction, frame)
                 step.note("bright fraction %.4f" % lit)
-                if frame.width == 1920 and lit > 0.004:
+                # THE THRESHOLD IS 0.006, AND 0.004 WAS MEASURED TO BE TOO LOW.
+                #
+                # MEASURED on run 46304164027: the launcher's own frame is 0.0076 lit, but the
+                # TRANSITION after the click - the screen going dark as Calamares starts - is
+                # 0.0047. A 0.004 threshold fired on that transition, the leg went on to wait for
+                # `welcome` while the screen was still black, and the run died 600 s later at
+                # 0.9923. 0.006 sits between the transition and the real launcher.
+                if frame.width == 1920 and lit > 0.006:
                     step.note("the launcher is up (%.4f of the frame is lit)" % lit)
                     break
                 await step.sleep(3)
         # AND THE CLICK IS PROVEN BY THE WIZARD: a launcher click that missed leaves the launcher
         # up, and the wait for `welcome` is what says so.
-        await click_at(vm, INSTALL_KUBUNTU)
-
+        # THE CLICK IS RETRIED, BECAUSE THE LAUNCHER MAY NOT HAVE ACCEPTED IT.
+        #
+        # MEASURED on run 46304164027: after the click the frame went to 0.9943 (black) and STAYED
+        # there for the whole ten-minute budget - the launcher had gone but Calamares had not
+        # started, which is what a click landing during the launcher's own fade-out looks like. Two
+        # more attempts, each followed by a short wait for the wizard's first page, cost ninety
+        # seconds when the first one works and save the leg when it does not.
         log_step("1 - welcome")
-        async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
-            await wait_for_page(step, vm, "welcome", work)
+        welcome = False
+        for attempt in (1, 2, 3):
+            if attempt > 1:
+                log_step("  the wizard has not appeared; clicking Install Kubuntu again "
+                         "(attempt %d)" % attempt)
+                await click_at(vm, INSTALL_KUBUNTU)
+            try:
+                async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
+                    await wait_for_page(step, vm, "welcome", work)
+                welcome = True
+                break
+            except StepTimeout:
+                log_step("  no wizard after attempt %d" % attempt)
+        if not welcome:
+            raise SystemExit("the Kubuntu installer never opened; the launcher's own click may "
+                             "have landed while it was fading out")
 
         log_step("2 - location (the installer's own zone)")
         async with budget(PAGE_BUDGET, "the location page") as step:
