@@ -120,6 +120,37 @@ async def type_field(vm, x: int, y: int, text: str, *, clear: bool, settle: floa
     await asyncio.sleep(settle)
 
 
+
+
+async def save_frame(vm, work: pathlib.Path, tag: str) -> str:
+    """SAVE THE PNG AND ITS OCR, because a frame that "changed" does not say WHICH RADIO IS LIT.
+
+    MEASURED across four anduinos runs: every one reported a page change at the ext4 click and every
+    one then typed the account fields into a PARTITIONS page. Whether the picture on screen is btrfs
+    selected or ext4 selected cannot be read out of a frame's bytes, and a CI log lasts one run - so
+    the frame is written beside the disk, where a person can open it.
+    """
+    frame = await vm.screenshot()
+    (work / ("page-%s.png" % tag)).write_bytes(frame.png)
+    text = await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))
+    (work / ("page-%s.txt" % tag)).write_text(text)
+    return " ".join(text.split())[:240]
+
+
+async def page_headline(vm) -> str:
+    """THE INSTALLER'S HEADING, WHICH IS THE ONE THING THAT SAYS WHERE A CLICK LANDED.
+
+    MEASURED across four anduinos runs: a frame that CHANGED is not a page that ADVANCED. A click can
+    change the frame by focusing a radio or hovering a button and leave the leg on the same page - and
+    then every later click lands there, the account fields are typed into a partitions page, and the
+    install never starts. Reading the heading is what tells the two apart.
+    """
+    frame = await vm.screenshot()
+    text = await asyncio.to_thread(frame.read_text, (300, 120, 1650, 760))
+    words = " ".join(text.split())
+    return words[:220]
+
+
 async def wait_install(step, vm) -> None:
     """Wait for `Installation complete`, and FAIL EARLY when the installer gives up.
 
@@ -248,27 +279,57 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # and a click that lands on nothing leaves it byte-identical. That is a measurement about the
         # machine rather than about tesseract's reading of a dash.
         log_step("page 5 - choose ext4, not btrfs")
+        log_step("page 5 - before the ext4 click", await save_frame(vm, work, "5-before-ext4"))
         async with budget(90, "choose ext4") as step:
             before = (await vm.screenshot()).png
             for attempt in range(1, 7):
                 await vm.click(960, 545)
                 await asyncio.sleep(6)
-                after = (await vm.screenshot()).png
-                if after != before:
-                    step.note("the ext4 radio took the click (attempt %d): the page changed"
-                              % attempt)
+                after_frame = await vm.screenshot()
+                after = after_frame.png
+                # THE FRAME CHANGED **AND** THE PAGE NO LONGER CALLS btrfs THE RECOMMENDED ONE. The
+                # OCR is normalised first: the installer writes `btrfs — recommended` with an EM DASH,
+                # and a space-matching test against it is what let an earlier run report success
+                # without clicking. `-` and the dash characters all become a space here.
+                words = " ".join((await asyncio.to_thread(after_frame.read_text, (200, 300, 1720, 700)))
+                                 .lower().replace("\u2014", " ").replace("\u2013", " ")
+                                 .replace("-", " ").split())
+                btrfs_still = "btrfs" in words and "recommended" in words
+                if after != before and not btrfs_still:
+                    step.note("the ext4 radio took the click (attempt %d): the page changed and no "
+                              "longer recommends btrfs" % attempt)
                     break
-                step.note("attempt %d: the frame did NOT change; clicking (960,545) again" % attempt)
+                step.note("attempt %d: %s" % (
+                    attempt, "frame changed but the page still recommends btrfs" if after != before
+                    else "the frame did NOT change"))
                 before = after
             else:
                 raise SystemExit("the filesystem page did not change after six clicks at (960,545) "
                                  "- the radio was never switched, so the disk would be btrfs. The "
                                  "walk and this script both expect `ext4 - classic` here.")
+        log_step("page 5 - after the ext4 click", await save_frame(vm, work, "5-after-ext4"))
         log_step("page 5 - next")
         await click_settle(vm, 1338, 815, 12)
+        log_step("page 5 -> next - where it landed", await save_frame(vm, work, "5b-after-next"))
+        # WHERE DID THAT CLICK LAND? MEASURED on three runs: the leg went on to type page 7's account
+        # fields, and the page it was on still said `btrfs shrinking supported target: /dev/vda`, so
+        # every field was typed into a PARTITIONS page and the install never started. This line is what
+        # says so in the next run's log rather than at ` MiB` forty minutes later.
+        log_step("page 6 - where the partitions page left us")
+        landed = await page_headline(vm)
+        log_step("page 6 - the page", landed)
+        # THE PARTITIONS PAGE MUST BE BEHIND US. MEASURED on four runs: it was not, and the leg went
+        # on to type the account fields into it and then waited the whole install budget for a
+        # completion page that could never come. Stopping here costs one minute and names the page.
+        if "btrfs" in landed.lower() and "target" in landed.lower():
+            raise SystemExit("the partitions page did not advance after Next at (1338,815); it still "
+                             "reads %r. The button this walk names is not the one on the page when "
+                             "ext4 is chosen - every later click lands on the partitions page, which "
+                             "is why the install never starts." % landed[:300])
 
         log_step("page 6 - the swap slider, already 5 GiB")
         await click_settle(vm, 1338, 815, 15)
+        log_step("page 7 - the page after the swap step", await page_headline(vm))
 
         # THE FIVE FIELDS, AT THE BANDS THE INSTALLER DRAWS: 454, 520, 586, 652, 718.
         log_step("page 7 - full name")
