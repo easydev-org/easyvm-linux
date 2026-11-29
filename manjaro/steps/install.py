@@ -160,7 +160,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(960, 760)
         await asyncio.sleep(35)
         log_step('open the installer - what is on screen')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('open the installer - the screen says so')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (438, 296, 963, 385))).lower()
         if not ((all(w.lower() in text for w in ['welcome']) or all(w.lower() in text for w in ['location']))):
@@ -181,13 +180,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step('partitions - erase the disk')
         await vm.click(653, 340)
         await asyncio.sleep(6)
-        log_step('open the filesystem list')
-        await vm.click(955, 396)
-        await asyncio.sleep(5)
-        log_step('the partitions page after the filesystem choice')
-        pass  # the walk reads the screen; the step that uses it reads again
-        log_step('the root partition uses the installer default file system')
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
         log_step('partitions')
         await vm.click(1325, 801)
         await asyncio.sleep(20)

@@ -163,7 +163,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(1084, 591)
         await asyncio.sleep(30)
         log_step('calamares is up')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the welcome page is in English or needs changing')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (570, 225, 1340, 745))).lower()
         if not ((all(w.lower() in text for w in ['welcome']) or all(w.lower() in text for w in ['歡迎']))):
@@ -184,7 +183,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.key('ret')
         await asyncio.sleep(6)
         log_step('the installer speaks English')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the page is in English')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (570, 225, 1340, 745))).lower()
         if not ((all(w.lower() in text for w in ['welcome']))):
@@ -199,17 +197,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(1410, 878)
         await asyncio.sleep(9)
         log_step('the bootloader page')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('next from bootloader')
         await vm.click(1410, 878)
         await asyncio.sleep(9)
         log_step('the partitions page')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('select erase disk')
         await vm.click(679, 252)
         await asyncio.sleep(8)
         log_step('the partitions page with erase selected')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the file system is the installer default')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (570, 225, 1340, 745))).lower()
         log_step('next from partitions')
@@ -227,7 +222,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         else:
             raise SystemExit("the screen never reached 'the users page settles before anything is typed into it' within 24 passes")
         log_step('the users page')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the full name')
         await vm.click(850, 299)
         await asyncio.sleep(1)
@@ -297,7 +291,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(587, 755)
         await asyncio.sleep(3)
         log_step('the users page is filled in')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the password was accepted')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (570, 225, 1340, 745))).lower()
         if not ((all(w.lower() in text for w in ['ok'])) and (not ('match' in text))):
@@ -317,14 +310,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         else:
             raise SystemExit("the screen never reached 'the summary page arrives before install is clicked' within 30 passes")
         log_step('the summary page')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the summary names the file system the installer chose')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (570, 225, 1340, 745))).lower()
         log_step('start the install')
         await vm.click(1412, 868)
         await asyncio.sleep(10)
         log_step('the confirmation dialog')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('install now')
         await vm.click(1064, 540)
         await asyncio.sleep(25)

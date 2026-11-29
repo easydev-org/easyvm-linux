@@ -234,12 +234,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         else:
             raise SystemExit("the screen never reached 'the bootloader page arrives after keyboard' within 30 passes")
         log_step('the bootloader page')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('choose grub')
         await vm.click(500, 305)
         await asyncio.sleep(5)
         log_step('grub is selected')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the bootloader is grub')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (401, 285, 483, 342))).lower()
         if not ((all(w.lower() in text for w in ['grub']))):
@@ -262,10 +260,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(427, 366)
         await asyncio.sleep(8)
         log_step('the partitions page with erase selected')
-        pass  # the walk reads the screen; the step that uses it reads again
-        log_step('open the filesystem list')
-        await vm.click(543, 425)
-        await asyncio.sleep(5)
         log_step('the partitions page settles after the filesystem list closes')
         # the walk's own repeat: at most 24 passes, 5 s apart.
         for _ in range(24):
@@ -277,20 +271,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await asyncio.sleep(5)
         else:
             raise SystemExit("the screen never reached 'the partitions page settles after the filesystem list closes' within 24 passes")
-        log_step('the partitions page after the filesystem choice')
-        pass  # the walk reads the screen; the step that uses it reads again
-        log_step('the root partition uses the installer default file system')
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
         log_step('next from partitions')
         await vm.click(1356, 793)
         await asyncio.sleep(10)
         log_step('the desktop page')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('next from desktop')
         await vm.click(1356, 793)
         await asyncio.sleep(12)
         log_step('the packages page')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('next from packages')
         await vm.click(1356, 793)
         await asyncio.sleep(12)
@@ -306,7 +294,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         else:
             raise SystemExit("the screen never reached 'the users page arrives before anything is typed into it' within 30 passes")
         log_step('the users page')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the full name')
         await vm.click(515, 341)
         await asyncio.sleep(1)
@@ -334,7 +321,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.type(password)
         await asyncio.sleep(3)
         log_step('the users page is filled in')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the password was accepted')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (396, 306, 494, 452))).lower()
         if not ((all(w.lower() in text for w in ['vmuser'])) and (not ('match' in text))):
@@ -354,14 +340,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         else:
             raise SystemExit("the screen never reached 'the summary page arrives before install is clicked' within 30 passes")
         log_step('the summary page')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the summary names the file system the installer chose')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
         log_step('start the install')
         await vm.click(1362, 872)
         await asyncio.sleep(10)
         log_step('the confirmation dialog')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('install now')
         await vm.click(1055, 617)
         await asyncio.sleep(25)

@@ -145,7 +145,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     try:
         log_step("the medium's GRUB menu is up")
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('that menu names mint')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
         if not ((all(w.lower() in text for w in ['start', 'linux', 'mint']) or all(w.lower() in text for w in ['linux', 'mint']))):
@@ -177,7 +176,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.key('ret')
         await asyncio.sleep(10)
         log_step("the desktop's install icon is on screen")
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('that icon names the installer')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
         if not ((all(w.lower() in text for w in ['Install']))):
@@ -212,7 +210,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(1306, 727)
         await asyncio.sleep(15)
         log_step('the dialog names the filesystem it will create')
-        pass  # the walk reads the screen; the step that uses it reads again
         log_step('the root partition keeps the installer default file system')
         text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
         log_step('write the changes to disks')
