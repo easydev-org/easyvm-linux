@@ -340,9 +340,34 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     log_step("open it with Return - a double-click does NOT open it (measured)")
     await vm.key("ret")
 
-    log_step("the installer window - about three minutes, measured")
-    async with budget(LAUNCHER_BUDGET, "the installer's first page") as step:
-        await wait_for_page(step, vm, "welcome", work)
+    # = THE CLICK AND THE RETURN ARE RETRIED, BECAUSE THE DESKTOP MAY EAT EITHER ======
+    #
+    # MEASURED on run 46308506001: the clock test correctly proved the desktop was live at
+    # 20:54:43, the icon was clicked at 20:55:13 and Return pressed four seconds later - and the
+    # installer never appeared, so the leg waited its whole launcher budget at 0.8865. The launch
+    # is the one step here that depends on a desktop having settled, and on a runner it had only
+    # just been proven live by a minute-long clock test.
+    #
+    # SO IT IS TRIED THREE TIMES, each with its own three minutes - which is what the launcher
+    # took on the local pod. A first-attempt success costs nothing extra.
+    log_step("the installer window - about three minutes, measured, and retried")
+    opened = False
+    for attempt in (1, 2, 3):
+        if attempt > 1:
+            log_step("  no window yet; clicking the icon again (attempt %d)" % attempt)
+            await vm.click(*INSTALL_ICON)
+            await asyncio.sleep(3 * SETTLE_SCALE)
+            await vm.key("ret")
+        try:
+            async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
+                await wait_for_page(step, vm, "welcome", work)
+            opened = True
+            break
+        except StepTimeout:
+            log_step("  still no window after attempt %d" % attempt)
+    if not opened:
+        raise SystemExit("the mint installer never opened after three attempts; the desktop was "
+                         "live (its clock moved) but the icon did not start it")
 
     # = THE WIZARD, EVERY PAGE A PICTURE ===============================================
     #

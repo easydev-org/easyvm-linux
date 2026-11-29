@@ -65,6 +65,13 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 # CI runner's font rendering closed that to under 0.01. Over (0,200)-(1900,620) the same pair
 # differs by 0.0254, because that is where each page's own text and fields actually live.
 PAGE_RECT = (0, 200, 1900, 620)
+# THE SUMMARY PAGE GETS ITS OWN BAND, AND THE MEASUREMENT IS WHY. Its content is long and it
+# SCROLLS, so the lower two-thirds of the page is at a different offset on a runner than in the
+# picture - MEASURED on run 46308535521: reached at 0.0282 and never lower. What does not move is
+# the title and the first lines under it, which is where its own differences live (rows 342-361
+# against the Users page). Over (0,250)-(1900,500) the closest two different pages differ by
+# 0.0157.
+SUMMARY_RECT = (0, 250, 1900, 500)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -144,8 +151,9 @@ def _bright_fraction(frame) -> float:
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
+    rect = SUMMARY_RECT if name == "summary" else PAGE_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+                              rect, threshold=PIXEL_THRESHOLD)
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
