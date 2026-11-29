@@ -145,10 +145,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     try:
         log_step("the medium's GRUB menu is up")
+        pass  # the walk reads the screen; the step that uses it reads again
         log_step('that menu names mint')
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
-        if not ((all(w.lower() in text for w in ['start', 'linux', 'mint']) or all(w.lower() in text for w in ['linux', 'mint']))):
-            raise SystemExit('the page is not what this step expects (start, linux, mint, linux, mint): it read %r' % text[:300])
+        for _ in range(45):
+            frame = await vm.screenshot()
+            text = (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))).lower()
+            if all(w.lower() in text for w in ['start', 'linux', 'mint']) or all(w.lower() in text for w in ['linux', 'mint']): break
+            await asyncio.sleep(2)
+        else:
+            raise SystemExit('never saw start, linux, mint, linux, mint on the page: it read %r' % (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080)))[:300])
         log_step('answer the menu, which does not count down')
         await vm.key('ret')
         await asyncio.sleep(5)
@@ -176,10 +181,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.key('ret')
         await asyncio.sleep(10)
         log_step("the desktop's install icon is on screen")
+        pass  # the walk reads the screen; the step that uses it reads again
         log_step('that icon names the installer')
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
-        if not ((all(w.lower() in text for w in ['Install']))):
-            raise SystemExit('the page is not what this step expects (Install): it read %r' % text[:300])
+        for _ in range(45):
+            frame = await vm.screenshot()
+            text = (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))).lower()
+            if all(w.lower() in text for w in ['Install']): break
+            await asyncio.sleep(2)
+        else:
+            raise SystemExit('never saw Install on the page: it read %r' % (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080)))[:300])
         log_step("select the installer's icon")
         await vm.click(114, 52)
         await asyncio.sleep(3)
@@ -210,8 +220,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(1306, 727)
         await asyncio.sleep(15)
         log_step('the dialog names the filesystem it will create')
-        log_step('the root partition keeps the installer default file system')
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
+        pass  # the walk reads the screen; the step that uses it reads again
+        log_step('the root partition will be ext4')
+        for _ in range(45):
+            frame = await vm.screenshot()
+            text = (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))).lower()
+            if all(w.lower() in text for w in ['ext4']): break
+            await asyncio.sleep(2)
+        else:
+            raise SystemExit('never saw ext4 on the page: it read %r' % (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080)))[:300])
         log_step('write the changes to disks')
         await vm.click(1266, 663)
         await asyncio.sleep(25)

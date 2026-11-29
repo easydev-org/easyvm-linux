@@ -284,32 +284,69 @@ def _text_test(b: Block, indent: str) -> tuple[list[str], str]:
 
 
 def emit_check(step: Block, check: Block, indent: str) -> list[str]:
-    """`check` ASSERTS: the walk carries on, and a leg that carries on is the 0 MiB bug.
+    """`check` BECOMES A WAIT WITH A BUDGET, NOT A ONE-SHOT ASSERTION.
 
-    MEASURED twice on anduinos: a comparison the walk made and did not fail on (`max 20`, no failure
-    step) let the leg go on clicking at the page it was already on, and the first thing that said so
-    was `disk.qcow2: 0 MiB` forty minutes later.
+    MEASURED on four legs at once (mint, mx, kubuntu, manjaro, runs 46240596655/46240607580/
+    46240585863/46240354174): each printed
+
+        [08:11:21] qemu answered
+        [08:11:21] the medium's GRUB menu is up
+        ::error::the page is not what this step expects (start, linux, mint...): it read
+                 'display output is not active.'
+
+    - the check ran in the SAME SECOND as the boot, against a black screen. A `check` in the walk is a
+    comparison the walk made after a `repeat ... until` had already waited; carried into a script as a
+    bare `if`, it fails on the frame that arrives before the page.
+
+    SO EVERY `check` IS A LOOP WITH A BUDGET: read, and if it does not hold, sleep and read again,
+    exactly like `wait_for_page`. The budget is `PAGE_BUDGET`'s shape - 90 s - and the failure names
+    the words it waited for.
     """
     mode = (check.get("mode") or "text").strip()
     if mode == "text" or check.has("words") or check.has("without"):
-        lines, cond = _text_test(check, indent)
-        want = check.get("words") or ("without " + (check.get("without") or ""))
-        want = re.sub(r"[^A-Za-z0-9 ,]", "", want)[:70]
-        lines += ["%sif not (%s):" % (indent, cond),
-                  "%s    raise SystemExit('the page is not what this step expects (%s): "
-                  "it read %%r' %% text[:300])" % (indent, want)]
-        return lines
+        words = check.get("words")
+        without = check.get("without")
+        rect = rect_of(check)
+        loops = []
+        if words:
+            groups = lit(words, "line %d" % check.line)
+            if isinstance(groups[0], str):
+                groups = [groups]
+            loops.append("text = (await asyncio.to_thread(frame.read_text, %r)).lower()" % (rect,))
+            loops.append("if %s:" % (" or ".join(
+                "all(w.lower() in text for w in %r)" % (g,) for g in groups)) + " break")
+        if without:
+            gone = lit(without, "line %d" % check.line)
+            if isinstance(gone[0], list):
+                gone = [w for g in gone for w in g]
+            loops.append("text = (await asyncio.to_thread(frame.read_text, %r)).lower()" % (rect,))
+            loops.append("if not (%s):" % " or ".join("%r in text" % w.lower() for w in gone)
+                         + " break")
+        want = re.sub(r"[^A-Za-z0-9 ,]", "",
+                      (words or ("without " + (without or "")))[:70])
+        return ([indent + "for _ in range(45):",                      # 45 x 2 s = 90 s
+                 indent + "    frame = await vm.screenshot()"]
+                + [indent + "    " + ln for ln in loops]
+                + [indent + "    await asyncio.sleep(2)",
+                   indent + "else:",
+                   indent + "    raise SystemExit('never saw %s on the page: it read %%r' "
+                            "%% (await asyncio.to_thread(frame.read_text, %r))[:300])"
+                            % (want, rect)])
     if mode == "like":
         ref = check.get("reference")
         if not ref:
             raise Unsupported("a `like` check with no reference at line %d" % check.line)
         rng = check.get("range")
         threshold = float(lit(rng, "line %d" % check.line)[0]) if rng else 0.95
-        return ["%sscore = await asyncio.to_thread((await vm.screenshot()).similar_to, "
-                "str(STEPS / %r), %r, %s)" % (indent, ref.strip("'"), rect_of(check), threshold),
-                "%sif score < %s:" % (indent, threshold),
-                "%s    raise SystemExit('the page does not match %s: %%.3f' %% score)"
-                % (indent, ref, )]
+        return [indent + "for _ in range(45):",
+                indent + "    frame = await vm.screenshot()",
+                indent + "    score = await asyncio.to_thread(frame.similar_to, str(STEPS / %r), %r, %s)"
+                % (ref.strip("'"), rect_of(check), threshold),
+                indent + "    if score >= %s:" % threshold,
+                indent + "        break",
+                indent + "    await asyncio.sleep(2)",
+                indent + "else:",
+                indent + "    raise SystemExit('never matched %s: %%.3f' %% score)" % ref]
     raise Unsupported("`check` mode %r at line %d" % (mode, check.line))
 
 
