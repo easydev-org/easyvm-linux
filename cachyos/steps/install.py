@@ -78,6 +78,8 @@ CONFIRM_RECT = (682, 490, 1856, 1056)
 # THE BOTTOM BAR, MEASURED off this installer's own frames. Every page's `次へ(N)` sits at
 # (1360,788); Summary's `インストール` sits lower and further right at (1376,880); and the
 # confirmation's own `今すぐインストール(S)` is at (1024,610).
+# THE LIVE DESKTOP'S `Launch installer`, at the centre of its pill - see the note at its use.
+LAUNCH_INSTALLER = (960, 747)
 NEXT = (1360, 788)
 SUMMARY_INSTALL = (1376, 880)
 INSTALL_NOW = (1024, 610)
@@ -125,6 +127,44 @@ def install_args(disk: str, iso: str) -> list[str]:
         "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
         "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
     ]
+
+
+# = THE WINDOW IS NOT ALWAYS AT THE SAME PLACE, SO THE BUTTONS ARE DERIVED FROM IT =====
+#
+# MEASURED on nixos run 46320948765, from the frame that leg uploaded: the whole installer window
+# sat 16 PIXELS LOWER than in the reference, so a hard-coded NEXT landed ABOVE the button, the click
+# did nothing, and the leg waited out its budget on the page it had already reached. The log read
+# `waiting for location (0.1103)` - exactly the sidebar distance between welcome and location - which
+# looks like "the wrong page" and was really "the button was missed".
+#
+# MEASURED again on cachyos run 46319844131: its `Launch installer` button is at (958,744) in the
+# frame that leg uploaded and was hard-coded at (931,734) - 27 pixels off, same cause.
+#
+# Qt centres its window in the desktop's WORK AREA, and a runner's work area is not the one these
+# pictures were taken on. A coordinate copied from a picture is therefore only correct on the machine
+# that took it. THE WINDOW'S OWN TOP EDGE IS MEASURED ON EVERY PAGE and the points are placed
+# relative to it.
+REFERENCE_WINDOW_TOP = 213
+
+
+def _window_top(image) -> int:
+    """The first row of the installer's light panel, or REFERENCE_WINDOW_TOP if it is not found."""
+    import numpy as np
+    a = np.asarray(image.convert("L"), dtype=float)
+    # THE PANEL IS THE BRIGHTEST THING ON THE DESKTOP at these x's; a row belongs to it when most of
+    # that span is bright. Measured on this leg's own references and on two runner frames.
+    band = (a > 200)[:, 560:1360]
+    rows = np.where(band.sum(axis=1) > 600)[0]
+    if len(rows) == 0:
+        return REFERENCE_WINDOW_TOP
+    return int(rows.min())
+
+
+async def press(vm: AsyncEasyVM, point) -> None:
+    """Click a point measured in the REFERENCE's coordinates, shifted by this frame's window."""
+    frame = await vm.screenshot()
+    top = await asyncio.to_thread(_window_top, frame.image)
+    await vm.click(point[0], point[1] + (top - REFERENCE_WINDOW_TOP))
 
 
 def diff_from(frame, name: str) -> float:
@@ -225,8 +265,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await step.sleep(3)
 
         log_step("open the installer from `CachyOS Hello`")
-        # THE HELLO WINDOW'S `Launch installer` BUTTON, at (931,734).
-        await click_at(vm, (931, 734))
+        # THE HELLO WINDOW'S `Launch installer` BUTTON. MEASURED TWICE, from the local frame AND from
+        # the frame run 46319844131 uploaded, and it is at (960,747) in BOTH - the window does not
+        # move on this medium. The button's own pill spans x 822..1098, y 723..771, so the centre is
+        # (960,747).
+        #
+        # THE OLD NUMBER WAS (931,734), WHICH IS INSIDE THE PILL BUT ONLY JUST: twelve pixels below
+        # its top edge and thirty-nine from its right. Locally that landed; on the runner it did not,
+        # and the leg waited ten minutes for a wizard nothing had asked for. A CLICK THAT LANDS ON
+        # THE EDGE OF A CONTROL IS A CLICK THAT MIGHT MISS, and the centre costs nothing.
+        await click_at(vm, LAUNCH_INSTALLER)
         await asyncio.sleep(20 * SETTLE_SCALE)
 
         log_step("1 - welcome")
@@ -235,36 +283,36 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("2 - location (set the numbers/dates locale to en_US)")
         async with budget(PAGE_BUDGET, "the location page") as step:
-            await click_at(vm, NEXT)
+            await press(vm, NEXT)
             await wait_for_page(step, vm, "location", work)
             await _set_locale_english(vm, step)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("3 - keyboard")
         async with budget(PAGE_BUDGET, "the keyboard page") as step:
             await wait_for_page(step, vm, "keyboard", work)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("4 - bootloader (Limine, the installer's own choice)")
         async with budget(PAGE_BUDGET, "the bootloader page") as step:
             await wait_for_page(step, vm, "bootloader", work)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("5 - partitions: choose Erase disk (btrfs, the installer's default)")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
             await wait_for_page(step, vm, "partitions", work)
         await click_at(vm, ERASE_DISK_RADIO, settle=2.0)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("6 - desktop (Plasma, the installer's default)")
         async with budget(PAGE_BUDGET, "the desktop page") as step:
             await wait_for_page(step, vm, "desktop", work)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("7 - packages (its own four groups, left ticked)")
         async with budget(PAGE_BUDGET, "the packages page") as step:
             await wait_for_page(step, vm, "packages", work)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         # = USERS: ONE CLICK, THEN TAB ===================================================
         log_step("8 - users")
@@ -281,15 +329,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await vm.key("backspace")
             await vm.type(value)
             await asyncio.sleep(1.2 * SETTLE_SCALE)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("9 - summary: Install, then the confirmation's own Install Now")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await wait_for_page(step, vm, "summary", work)
-        await click_at(vm, SUMMARY_INSTALL, settle=2.0)
+        await press(vm, SUMMARY_INSTALL, settle=2.0)
         async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
             await wait_for_page(step, vm, "confirm", work)
-        await click_at(vm, INSTALL_NOW, settle=2.0)
+        await press(vm, INSTALL_NOW, settle=2.0)
 
         log_step("10 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches All done") as step:

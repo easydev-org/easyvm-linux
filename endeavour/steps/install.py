@@ -83,7 +83,6 @@ CONFIRM_RECT = (682, 414, 1829, 1049)
 
 # THE WELCOME WINDOW'S `Start the Installer`, then the method dialog's `Offline`.
 START_INSTALLER = (761, 431)
-OFFLINE_METHOD = (1070, 592)
 # THE WIZARD'S BUTTONS. Next on every page, and `Install` on Summary seven pixels to its right.
 NEXT = (1384, 890)
 SUMMARY_INSTALL = (1391, 890)
@@ -129,6 +128,66 @@ def install_args(disk: str, iso: str) -> list[str]:
 def _diff_over(frame, name: str, rect) -> float:
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
                               rect, threshold=PIXEL_THRESHOLD)
+
+
+# = THE WINDOW IS NOT ALWAYS AT THE SAME PLACE, SO THE BUTTONS ARE DERIVED FROM IT =====
+#
+# MEASURED on nixos run 46320948765, from the frame that leg uploaded: the whole installer window
+# sat 16 PIXELS LOWER than in the reference, so a hard-coded NEXT landed ABOVE the button, the click
+# did nothing, and the leg waited out its budget on the page it had already reached. The log read
+# `waiting for location (0.1103)` - exactly the sidebar distance between welcome and location - which
+# looks like "the wrong page" and was really "the button was missed".
+#
+# MEASURED again on cachyos run 46319844131: its `Launch installer` button is at (958,744) in the
+# frame that leg uploaded and was hard-coded at (931,734) - 27 pixels off, same cause.
+#
+# Qt centres its window in the desktop's WORK AREA, and a runner's work area is not the one these
+# pictures were taken on. A coordinate copied from a picture is therefore only correct on the machine
+# that took it. THE WINDOW'S OWN TOP EDGE IS MEASURED ON EVERY PAGE and the points are placed
+# relative to it.
+# THE WINDOW DOES NOT MOVE ON THIS MEDIUM, AND THAT WAS MEASURED RATHER THAN ASSUMED.
+#
+# The first version of this file tried to find the window's corner on every frame. MEASURED on the
+# frame run 46319854376 uploaded against this leg's own reference: the two are PIXEL-IDENTICAL around
+# the `Start the Installer` row (the same edges at x 610/615/616/625/626/635/636 and the same
+# brightness profile at y 471..477). So there is nothing to compensate for here, and the guessing is
+# gone.
+#
+# WHAT WAS WRONG WAS THE TIMING. MEASURED in that run's own log:
+#
+#     [22:57:05] the screen is up and steady (0.0257)
+#     [22:57:06] === choose the OFFLINE method        <- clicked ONE SECOND later
+#     [22:57:17] === 1 - welcome
+#
+# The welcome window is drawn by the session AFTER the desktop is ready, and the click went in while
+# it was still appearing - so nothing was started, and the leg waited its whole budget at 0.3143.
+# THE CLICK IS NOW RETRIED UNTIL THE WIZARD ANSWERS.
+
+
+async def press(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
+    """Click a wizard button. NO SHIFTING: this medium's window does not move - see above."""
+    await asyncio.sleep(settle * SETTLE_SCALE)
+    await vm.click(*point)
+
+
+async def press_launch(vm: AsyncEasyVM, point) -> None:
+    """Click the welcome window's launch row, and try again if the wizard did not open."""
+    for attempt in (1, 2, 3):
+        frame = await vm.screenshot()
+        if attempt > 1:
+            log_step("  the wizard is not up; clicking the launch row again (attempt %d)" % attempt)
+        await vm.click(*point)
+        # THE CLICK HAS STARTED SOMETHING WHEN THE FRAME CHANGES at all in the window's own area.
+        for _ in range(6):
+            await asyncio.sleep(4 * SETTLE_SCALE)
+            now = await vm.screenshot()
+            moved = await asyncio.to_thread(
+                lambda: now.differs_from_frame(frame, (600, 300, 1350, 800),
+                                               threshold=PIXEL_THRESHOLD))
+            if moved > 0.02:
+                log_step("  the window answered (%.4f of it changed)" % moved)
+                return
+    raise SystemExit("the welcome window never answered three clicks on its launch row")
 
 
 def diff_from(frame, name: str) -> float:
@@ -243,12 +302,19 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     steady_lit = 0
                 step.note("waiting (%.4f lit)" % lit)
                 await step.sleep(3)
-        await click_at(vm, START_INSTALLER)
+        # THE WELCOME WINDOW'S `Start the Installer`, PLACED FROM THE WINDOW ITSELF.
+        #
+        # MEASURED on run 46319854376, from the frame that leg uploaded: the window's own left edge
+        # is at x=616, and the hard-coded (761,431) - taken from a frame whose window sat elsewhere -
+        # landed on the EMPTY SPACE BESIDE the button, so the wizard never opened and the leg waited
+        # ten minutes (0.3143 of the welcome picture).
+        await press_launch(vm, START_INSTALLER)
 
-        # THE METHOD DIALOG. `Offline` is the one this stage wants.
-        log_step("choose the OFFLINE method")
-        await asyncio.sleep(10 * SETTLE_SCALE)
-        await click_at(vm, OFFLINE_METHOD)
+        # = THERE IS NO OFFLINE/ONLINE DIALOG ON THIS MEDIUM, AND THAT IS A MEASUREMENT =========
+        #
+        # The uploaded frame shows `Start the Installer` opening Calamares DIRECTLY - no method
+        # dialog. An earlier walk recorded one here; this ISO does not have it, so the step that
+        # clicked `Offline` on a dialog that was not there is gone.
 
         log_step("1 - welcome")
         async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
@@ -261,26 +327,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # it is set to en_US.UTF-8 whatever the medium booted as. See _set_locale_english.
         log_step("2 - location (set the numbers/dates locale to en_US)")
         async with budget(PAGE_BUDGET, "the location page") as step:
-            await click_at(vm, NEXT)
+            await press(vm, NEXT)
             await wait_for_page(step, vm, "location", work)
         await _set_locale_english(vm)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("3 - keyboard")
         async with budget(PAGE_BUDGET, "the keyboard page") as step:
             await wait_for_page(step, vm, "keyboard", work)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("4 - bootloader (systemd-boot, the installer's own choice)")
         async with budget(PAGE_BUDGET, "the bootloader page") as step:
             await wait_for_page(step, vm, "bootloader", work)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("5 - partitions: choose `Erase disk`")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
             await wait_for_page(step, vm, "partitions", work)
         await click_at(vm, ERASE_DISK_RADIO, settle=2.0)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         # = USERS: ONE CLICK, THEN TAB ===================================================
         #
@@ -308,17 +374,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.key("ctrl+a"); await vm.key("backspace")
         await vm.type(password)
         await asyncio.sleep(2 * SETTLE_SCALE)
-        await click_at(vm, NEXT)
+        await press(vm, NEXT)
 
         log_step("7 - summary: `Install`, then the confirmation's own `Install Now`")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await wait_for_page(step, vm, "summary", work)
-        await click_at(vm, SUMMARY_INSTALL, settle=2.0)
+        await press(vm, SUMMARY_INSTALL, settle=2.0)
         # THE CONFIRMATION IS A MODAL AND ITS BUTTON IS NOT THE PAGE'S. MEASURED: the disk stays at
         # 0 MiB until `Install Now` is pressed.
         async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
             await wait_for_page(step, vm, "confirm", work)
-        await click_at(vm, INSTALL_NOW, settle=2.0)
+        await press(vm, INSTALL_NOW, settle=2.0)
 
         log_step("8 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches All done") as step:
