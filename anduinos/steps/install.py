@@ -137,6 +137,26 @@ async def save_frame(vm, work: pathlib.Path, tag: str) -> str:
     return " ".join(text.split())[:240]
 
 
+
+async def click_next(vm, step, fallback: tuple[int, int]) -> None:
+    """CLICK THE PAGE'S OWN Next, located on the page, and SAY where it went instead of assuming.
+
+    THE WALK WRITES THE SAME `(1338, 815)` AFTER EVERY PAGE, and MEASURED on anduinos' partitions page
+    that point is not always the button the page is showing: the leg clicked it, the frame changed,
+    and the heading still read `btrfs ... target`. A button whose position is measured on one layout
+    and reused on another is the same class of mistake as the ext4 radio.
+    """
+    frame = await vm.screenshot()
+    at = await asyncio.to_thread(frame.locate, "next", (900, 740, 1720, 940))
+    if at is None:
+        at = fallback
+        step.note("no `Next` label found; using the walk's %r" % (fallback,))
+    else:
+        step.note("`Next` is at %r (the walk says %r)" % (at, fallback))
+    await vm.click(*at)
+    await asyncio.sleep(12)
+
+
 async def page_headline(vm) -> str:
     """THE INSTALLER'S HEADING, WHICH IS THE ONE THING THAT SAYS WHERE A CLICK LANDED.
 
@@ -278,38 +298,56 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # btrfs selected and is otherwise static; a click that switches the radio CHANGES THE FRAME,
         # and a click that lands on nothing leaves it byte-identical. That is a measurement about the
         # machine rather than about tesseract's reading of a dash.
+        # EXT4, NEVER BTRFS - AND THE ROW IS FOUND, NOT ASSUMED.
+        #
+        # MEASURED on run 46215901995, with the page's own OCR printed:
+        #
+        #     Btrfs — recommended   Erase every partition ... Enables shared-space subvolumes ...
+        #     ext4 — classic
+        #
+        # THE WALK CLICKS `(960, 545)` FOR THAT ROW AND IT IS NOT ON IT. Six clicks at that point
+        # changed the frame six times - the click lands on the page - and btrfs stayed selected, so
+        # the disk was formatted btrfs and the install never wrote it. Four legs before this one died
+        # the same way, and the walk's single `input 960 545` had never once been proven.
+        #
+        # SO THE PAGE IS ASKED WHERE `ext4` IS (frame.locate, which keeps tesseract's boxes), and the
+        # click goes there. A layout that moves the row cannot break it, which is the difference
+        # between a measurement and a guess.
         log_step("page 5 - choose ext4, not btrfs")
         log_step("page 5 - before the ext4 click", await save_frame(vm, work, "5-before-ext4"))
-        async with budget(90, "choose ext4") as step:
-            before = (await vm.screenshot()).png
+        async with budget(120, "choose ext4") as step:
             for attempt in range(1, 7):
-                await vm.click(960, 545)
+                frame = await vm.screenshot()
+                at = await asyncio.to_thread(frame.locate, "ext4", (200, 300, 1720, 700))
+                if at is None:
+                    step.note("attempt %d: no `ext4` on the page; clicking the walk's (960,545)"
+                              % attempt)
+                    at = (960, 545)
+                else:
+                    step.note("attempt %d: `ext4` is at %r, not the walk's (960,545)" % (attempt, at))
+                before = frame.png
+                await vm.click(*at)
                 await asyncio.sleep(6)
                 after_frame = await vm.screenshot()
-                after = after_frame.png
-                # THE FRAME CHANGED **AND** THE PAGE NO LONGER CALLS btrfs THE RECOMMENDED ONE. The
-                # OCR is normalised first: the installer writes `btrfs — recommended` with an EM DASH,
-                # and a space-matching test against it is what let an earlier run report success
-                # without clicking. `-` and the dash characters all become a space here.
+                # THE PROOF IS THAT btrfs IS NO LONGER THE RECOMMENDED ONE. The OCR is normalised
+                # because the installer writes an EM DASH, and a space-matching test against
+                # `btrfs recommended` is what let an earlier run report success WITHOUT CLICKING.
                 words = " ".join((await asyncio.to_thread(after_frame.read_text, (200, 300, 1720, 700)))
                                  .lower().replace("\u2014", " ").replace("\u2013", " ")
                                  .replace("-", " ").split())
-                btrfs_still = "btrfs" in words and "recommended" in words
-                if after != before and not btrfs_still:
-                    step.note("the ext4 radio took the click (attempt %d): the page changed and no "
-                              "longer recommends btrfs" % attempt)
+                if not ("btrfs" in words and "recommended" in words):
+                    step.note("ext4 is chosen (attempt %d): the page no longer recommends btrfs"
+                              % attempt)
                     break
-                step.note("attempt %d: %s" % (
-                    attempt, "frame changed but the page still recommends btrfs" if after != before
-                    else "the frame did NOT change"))
-                before = after
+                step.note("attempt %d: the page STILL recommends btrfs; trying again" % attempt)
             else:
-                raise SystemExit("the filesystem page did not change after six clicks at (960,545) "
-                                 "- the radio was never switched, so the disk would be btrfs. The "
-                                 "walk and this script both expect `ext4 - classic` here.")
+                raise SystemExit("the filesystem page still recommends btrfs after six clicks; the "
+                                 "`ext4` row could not be located. The page said %r"
+                                 % " ".join(words.split())[:300])
         log_step("page 5 - after the ext4 click", await save_frame(vm, work, "5-after-ext4"))
         log_step("page 5 - next")
-        await click_settle(vm, 1338, 815, 12)
+        async with budget(60, "the filesystem page's Next") as step:
+            await click_next(vm, step, (1338, 815))
         log_step("page 5 -> next - where it landed", await save_frame(vm, work, "5b-after-next"))
         # WHERE DID THAT CLICK LAND? MEASURED on three runs: the leg went on to type page 7's account
         # fields, and the page it was on still said `btrfs shrinking supported target: /dev/vda`, so
