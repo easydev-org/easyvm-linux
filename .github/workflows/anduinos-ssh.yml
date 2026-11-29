@@ -32,6 +32,10 @@ on:
         description: >-
           the PUBLISHED disk this stage continues from (default linux-anduinos)
         default: "linux-anduinos"
+      python_stage:
+        description: "true runs the python walkthrough; false runs the old .walk"
+        type: boolean
+        default: true
 
 concurrency:
   group: anduinos-ssh
@@ -43,7 +47,40 @@ permissions:
   checks: write
 
 jobs:
+  # = PYTHON ============================================================================
+  #
+  # THE SAME STAGE AS COROUTINES: `anduinos/steps/ssh.py`, translated from `ssh.walk` and ending the
+  # cachyos way - ask the guest to power off, wait for the machine to stop, then save - because a
+  # `stop kill` publishes nothing and a qcow2 that was not closed cleanly is the worst input to
+  # compress. MEASURED: run 45772653186 reported success with `push the disk` SKIPPED, and the leg
+  # dispatched on its tag answered `404 (no linux-anduinos-ssh in the package)`.
+  ssh-python:
+    if: inputs.python_stage
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: anduinos-ssh
+      disks_repository: ${{ inputs.disks_repository }}
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "linux-anduinos-ssh",
+            "script": "anduinos/steps/ssh.py",
+            "pull": "${{ inputs.from_tag }}",
+            "out": "linux-anduinos-ssh.qcow2",
+            "publish": "linux-anduinos-ssh",
+            "seed": "true",
+            "seed-family": "apt",
+            "timeout": 60
+          }
+        ]
+
   ssh:
+    if: ${{ !inputs.python_stage }}
     uses: easydev-org/easyvm/.github/workflows/stage.yml@v0.0.4
     secrets: inherit
     with:
