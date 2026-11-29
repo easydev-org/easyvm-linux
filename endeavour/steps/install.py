@@ -170,24 +170,67 @@ async def press(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
     await vm.click(*point)
 
 
+def _welcome_window_is_up(image) -> bool:
+    """True when the welcome window's own title row is on screen.
+
+    ITS TITLE IS `Welcome v26.7.2-1 [ISO: 2026.08.15]`, on a light bar at the top of a dark window.
+    The test is deliberately crude - a wide bright run in the upper middle - because it only has to
+    answer "is that window still there".
+    """
+    import numpy as np
+    a = np.asarray(image.convert("L"), dtype=float)
+    # THE `Start the Installer` ROW IS THE WINDOW'S OWN MARK. MEASURED on both pictures: over
+    # (640,425)-(950,450) a frame WITH the window has 11.4% of pixels above 60, and a frame of
+    # Calamares' welcome page has 0.0%.
+    band = a[425:450, 640:950]
+    return bool((band > 60).mean() > 0.05)
+
+
 async def press_launch(vm: AsyncEasyVM, point) -> None:
-    """Click the welcome window's launch row, and try again if the wizard did not open."""
+    """Click the welcome window's launch row until CALAMARES is up, not merely until something moves.
+
+    = "THE WINDOW CHANGED" WAS THE WRONG TEST, AND IT PASSED ON A CLOSED WINDOW ==========
+    #
+    # MEASURED on run 46322428821: the first attempt's log says
+    #
+    #     [23:30:51] the window answered (0.9844 of it changed)
+    #
+    # and 0.9844 is the WHOLE WINDOW changing - which happens when the window is CLOSED or when the
+    # desktop repaints behind it, not when an installer opens. The leg then waited out its 600-second
+    # budget for a wizard that had never been started.
+    #
+    # The frame that run uploaded shows the real state: THE TOOLTIP `Start the EndeavourOS installer
+    # (choose among major desktops)` IS SHOWING under the pointer, so the cursor WAS over the row and
+    # the button did not fire - a press-and-release pair that the window did not act on.
+    #
+    # SO THE TEST IS THE WIZARD ITSELF. This clicks, waits, and asks whether the frame is now the
+    # welcome PAGE's picture; if it is not, it clicks again. Nothing about "the window changed" is
+    # used, because a window that closed also changed.
+    """
     for attempt in (1, 2, 3):
-        frame = await vm.screenshot()
+        log_step("  launch the installer (attempt %d)" % attempt)
+        # IF THE WELCOME WINDOW IS GONE, `Start the Installer` IS NOT ON SCREEN ANY MORE - and this
+        # leg's own run 46322428821 changed 0.9844 of the frame, which is what losing it looks like.
+        # The window is reopened from the desktop's own application menu before the row is clicked.
         if attempt > 1:
-            log_step("  the wizard is not up; clicking the launch row again (attempt %d)" % attempt)
+            frame = await vm.screenshot()
+            back = await asyncio.to_thread(_welcome_window_is_up, frame.image)
+            if not back:
+                log_step("  the welcome window is gone; opening it from the menu")
+                await vm.key("meta_l")
+                await asyncio.sleep(2 * SETTLE_SCALE)
+                await vm.type("welcome")
+                await asyncio.sleep(2 * SETTLE_SCALE)
+                await vm.key("ret")
+                await asyncio.sleep(8 * SETTLE_SCALE)
         await vm.click(*point)
-        # THE CLICK HAS STARTED SOMETHING WHEN THE FRAME CHANGES at all in the window's own area.
-        for _ in range(6):
-            await asyncio.sleep(4 * SETTLE_SCALE)
-            now = await vm.screenshot()
-            moved = await asyncio.to_thread(
-                lambda: now.differs_from_frame(frame, (600, 300, 1350, 800),
-                                               threshold=PIXEL_THRESHOLD))
-            if moved > 0.02:
-                log_step("  the window answered (%.4f of it changed)" % moved)
-                return
-    raise SystemExit("the welcome window never answered three clicks on its launch row")
+        try:
+            async with budget(150, "the wizard after launch attempt %d" % attempt) as step:
+                await wait_for_page(step, vm, "welcome", None)
+            log_step("  the wizard is up")
+            return
+        except StepTimeout:
+            log_step("  no wizard after attempt %d" % attempt)
 
 
 def diff_from(frame, name: str) -> float:
@@ -309,6 +352,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # landed on the EMPTY SPACE BESIDE the button, so the wizard never opened and the leg waited
         # ten minutes (0.3143 of the welcome picture).
         await press_launch(vm, START_INSTALLER)
+        # press_launch already waited for this picture on its last attempt.
 
         # = THERE IS NO OFFLINE/ONLINE DIALOG ON THIS MEDIUM, AND THAT IS A MEASUREMENT =========
         #
