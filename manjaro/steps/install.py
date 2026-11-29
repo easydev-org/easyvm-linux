@@ -221,7 +221,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 if frame.width == 1920 and lit > 0.06:
                     step.note("the desktop is up (%.4f lit)" % lit)
                     break
-                step.note("waiting (%.4f lit)" % lit)
+                # = THIS MEDIUM BLANKS ITS OWN DISPLAY, AND THAT IS MEASURED ==================
+                #
+                # MEASURED on run 46319864759: the frame that leg uploaded says
+                # `Display output is not active.` in the middle of a black screen - the live
+                # session's screen blanking had fired. A brightness gate can only wait forever on
+                # that, because the number it wants will never arrive while the output is off.
+                #
+                # SO A DARK FRAME IS WOKEN rather than merely watched: a key and a click are what a
+                # person does, and they cost nothing when the screen was already up.
+                if lit <= 0.06:
+                    step.note("the screen is dark (%.4f); waking it" % lit)
+                    await vm.key("space")
+                    await asyncio.sleep(1 * SETTLE_SCALE)
+                    await vm.click(960, 540)
+                else:
+                    step.note("waiting (%.4f lit)" % lit)
                 await step.sleep(3)
 
         log_step("open the installer from the welcome window")

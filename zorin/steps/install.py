@@ -61,6 +61,17 @@ DISK_GB = 128
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
 PAGE_RECT = (500, 240, 1440, 960)
+# THE TIME-ZONE PAGE IS JUDGED BY ITS TITLE, NOT BY ITS MAP.
+#
+# MEASURED on run 46319886663: the page was reached and compared at 0.0104 - just over the
+# threshold - and the uploaded frame says why: THE INSTALLER PICKED LOS ANGELES, because that is where
+# a runner's IP says it is, while this leg's reference was cut from a hand run that had picked
+# TOKYO. The highlighted region of the map is what differed, and it will differ on every runner.
+#
+# THE POLICY HERE IS TO ACCEPT THE INSTALLER'S OWN ZONE and not touch the map, so the map cannot be
+# part of the test. Over the title band (500,240)-(1440,380) the time-zone page differs from every
+# other page by 0.147 or more.
+TIMEZONE_RECT = (500, 240, 1440, 380)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -119,8 +130,9 @@ def install_args(disk: str, iso: str) -> list[str]:
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
+    rect = TIMEZONE_RECT if name == "timezone" else PAGE_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+                              rect, threshold=PIXEL_THRESHOLD)
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
