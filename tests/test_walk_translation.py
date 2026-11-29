@@ -259,6 +259,38 @@ def test_the_disk_is_the_size_the_walk_names():
             assert wf_gb == want, "%s: workflow says %d GiB, walk says %d" % (d, wf_gb, want)
 
 
+def test_no_install_opens_a_terminal():
+    """AN INSTALL IS DRIVEN THROUGH THE INSTALLER, AND A TERMINAL IS NOT PART OF IT.
+
+    MEASURED, and this is why the rule is a test rather than a note: mint's and zorin's migrated
+    scripts disabled the screen saver with `vm.key('ctrl+alt+t')` followed by `vm.type(...)`, because
+    the walk they came from wrote `run:` plus `terminal_wait: 8` - and `terminal_wait` IS Ctrl+Alt+T
+    (the engine's `doRun` strokes it before typing). So the old walks opened a terminal too, and a
+    faithful migration carried it over.
+
+    A LEG THAT OPENS A TERMINAL IS NO LONGER AN INSTALL TEST. The screen mid-run is a terminal with a
+    command in it, the page pictures are of a desktop nobody asked for, and the machine is being
+    configured by a shell rather than by the wizard a user would actually see.
+
+    SO: no `ctrl+alt+t`, no `ctrl+shift+t`, no `super+Return`, in any install.py.
+    """
+    forbidden = ("ctrl+alt+t", "ctrl+shift+t", "ctrl+alt+T", "super+ret", "super+Return")
+    offenders = []
+    for path in sorted(HERE.glob("*/steps/install.py")):
+        src = path.read_text()
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr != "key" or not node.args:
+                continue
+            arg = node.args[0]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                if arg.value.lower() in forbidden:
+                    offenders.append("%s:%d key(%r)" % (path, node.lineno, arg.value))
+    assert not offenders, "an install opens a terminal: " + ", ".join(offenders)
+
+
 def test_the_hand_written_legs_are_still_there():
     """This translator must never overwrite a leg whose own run taught it something."""
     for d in HAND_WRITTEN:

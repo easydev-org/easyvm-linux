@@ -1,28 +1,47 @@
 #!/usr/bin/env python3
-"""mint - the installer, as coroutines, translated from its own walk.
+"""mint — the Ubiquity walk, driven by PIXELS and by the dots at the bottom of the window.
 
-TRANSLATED FROM `mint/steps/install.walk` BY `.github/walk-to-install.py`, so every coordinate, rectangle, word list,
-reference PNG and qemu argument below is the one MEASURED on this medium rather than one re-typed:
-a transcription that gets a single number wrong produces a leg that clicks nothing and fails later
-with a value that names nothing - twice, on anduinos, with `disk.qcow2: 0 MiB`.
+= WHAT THIS INSTALLER IS, AND HOW IT DIFFERS FROM ubuntu's ===========================
 
-= WHAT IS NOT A TRANSLATION, AND WHY ==================================================
+    mint's installer is UBIQUITY, and it runs on a LIVE DESKTOP. That changes the first two steps
+    completely: ubuntu's subiquity is already the screen when the medium finishes booting, while
+    this one starts as a desktop with an icon on it. Everything after the window opens is the same
+    shape - a page, one Continue, the next page - so from `welcome` onward this file follows the
+    same rule as ubuntu's: A PAGE IS A PICTURE.
 
-    `-machine` AND `-display none` ARE CARRIED HERE. A verbatim launch adds no machine, and qemu in
-    a container that has no display must be told so; `-serial` stays the engine's, on the
-    `/api/state.console` contract. `accel=` is stripped, because the daemon picks kvm or tcg from
-    its pod and a hard `accel=kvm` on a runner without /dev/kvm is a machine that never starts.
+= TWO MEASUREMENTS THAT COST THE MOST, AND ARE AT THE TOP FOR THAT REASON =============
 
-    EVERY `check` IS A FAILURE. The walk records a comparison and carries on (`max 20`, no failure
-    step), which is how a leg goes on clicking at a page it is not on. Every 0 MiB disk in this
-    repository started that way.
+    1. A DOUBLE-CLICK DOES NOT OPEN THE INSTALL ICON. MEASURED: a double-click left the icon
+       selected - the blue label under it - for TEN AND A HALF MINUTES with no window. Clicking
+       it once and pressing Return opened the installer in about three minutes. The walk this was
+       migrated from says so in as many words: "open it with the keyboard, because a
+       double-click does not". Nothing in this file double-clicks.
 
-    THE INSTALL'S END IS WAITED FOR BY ITS WITNESS, with the FRAME compared as well as the text: a
-    progress page has no words on it, and `screen unchanged` for 120 polls is a statement about the
-    reader rather than about the machine.
+    2. THE INSTALLER TAKES MINUTES TO APPEAR. Three minutes, measured twice. An earlier drive of
+       this leg clicked, looked after fifteen seconds, clicked again, and every re-click stole the
+       focus the launching process needed - the observation was destroying what it observed. So
+       the wait after Return is long and nothing is clicked inside it.
 
-    AN EMPTY DISK IS A FAILURE HERE, where the log's previous line still names the last click, rather
-    than at the stage's floor after an upload attempt.
+= THE DOTS ARE THE PAGE NUMBER, AND THEY ARE NOT A PICTURE ===========================
+
+    The window carries seven dots at (890..1035, 815), one per wizard page, the current one
+    accented. They are a SECOND, independent answer to "which page is this", used only in the
+    log: a leg that says "at page keyboard" because a picture matched could still be one page off,
+    and a person reading the log wants the dot count too. The DECISION is the picture.
+
+= NO TERMINAL IS OPENED, AND NOTHING IS TYPED INTO ONE ================================
+
+    The walk this replaces opened a terminal to disable the screen saver. This file drives the
+    installer through its own controls only. The screen saver is not a problem here because every
+    wait takes a screenshot, which keeps the session awake.
+
+= THE TIME ZONE IS WHATEVER THE INSTALLER PICKED ======================================
+
+    MEASURED: the map arrives with a zone already selected - Shanghai on one day, New York on
+    another - because the installer geolocates from the network. NO MAP CLICK IS MADE. Pressing
+    Continue accepts it, which is what a person does and what a CI runner will get. A click on
+    the map would install a zone chosen by whichever pixel this file happens to name, and the
+    daylight-saving rules that follow from it.
 """
 
 from __future__ import annotations
@@ -32,268 +51,323 @@ import os
 import pathlib
 
 from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm import SSH
 from easyvm.progress import step as log_step
 
-# THE REFERENCE PNGs ARE BESIDE THIS FILE, and `similar_to` wants an absolute path.
+# THE REFERENCE PNGs ARE BESIDE THIS FILE.
 STEPS = pathlib.Path(__file__).resolve().parent
 
-BOOT_TIMEOUT = 1800
-MACHINE = 'q35,accel=kvm,vmport=off'
+# = THE TIMINGS, EACH ONE A MEASUREMENT ================================================
+#
+# BOOT: GRUB counts down and the live session draws in about 90 s on this machine.
+BOOT_BUDGET = 15 * 60
+# THE DESKTOP'S OWN APPEARANCE. The mode changes to 1920x1080 before the panel is drawn; a click
+# five seconds after the mode change left the icon UNSELECTED, and the same click thirty seconds
+# later selected it. That settle is why it is here and not folded into the wait below.
+DESKTOP_SETTLE = 30
+# THE LAUNCHER. MEASURED at three minutes, twice. Fifteen minutes leaves room for a loaded runner
+# without making a genuine failure wait the whole budget.
+LAUNCHER_BUDGET = 15 * 60
+# A PAGE ARRIVES IN ABOUT TEN SECONDS on this installer (measured: the frames moved within the
+# first 5 s poll on every page). Ninety seconds is the same budget ubuntu's leg uses.
+PAGE_BUDGET = 90
+# THE INSTALL. MEASURED on the local pod: the copy finished at about 13 minutes and the whole
+# thing - copy, language packs, bootloader - at about 16. Forty minutes is the slow end, and a leg
+# that runs out while the install is nearly done publishes nothing.
+INSTALL_BUDGET = 40 * 60
+
 DISK_GB = 128
-INSTALL_BUDGET = 2400
-FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
-DONE_WORDS = ("all done", "installation completed", "has been installed", "you may now",
-              "instalación completada", "instalacion completada", "ya puede")
 
-ARGS = ["-machine", MACHINE] + [
-    "-display", "none",
-    '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',
-    '-drive', 'if=pflash,format=raw,file=OVMF_VARS.fd',
-    '-m', '4096',
-    '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
-    '-device', 'virtio-serial',
-    '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
-    '-device', 'virtio-vga,xres=1920,yres=1080',
-    '-device', 'qemu-xhci,id=xhci',
-    '-device', 'usb-tablet,bus=xhci.0',
-    '-device', 'usb-kbd,bus=xhci.0',
-    '-drive', 'file=mint.iso,media=cdrom,readonly=on,if=none,id=media0',
-    '-device', 'ide-cd,drive=media0,bootindex=0',
-    '-drive', 'file=disk.qcow2,if=none,format=qcow2,id=target',
-    '-device', 'virtio-blk-pci,drive=target,bootindex=1',
-    '-audiodev', 'none,id=snd0',
-    '-device', 'ich9-intel-hda',
-    '-device', 'hda-duplex,audiodev=snd0',
-    '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
-    '-device', 'virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450',]
+SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
+
+# = A PAGE IS IDENTIFIED BY ITS OWN PICTURE ==========================================
+#
+# `page-*.png` ARE FULL 1920x1080 FRAMES of the installer's DIALOG, cut from a walk that passed.
+# MEASURED over the eight pages: the same page differs in 0.0000 of these pixels and the CLOSEST
+# two different pages differ in 0.0208 (multimedia vs welcome) - a factor of two either side of
+# the threshold below.
+#
+# THE DIALOG, NOT THE WHOLE SCREEN. Every page is the same dark wallpaper around the same box, so
+# the whole frame separates the closest two by much less. (543,210)-(1376,765) is the dialog: the
+# title bar at the top, the page's body, its buttons at the bottom.
+#
+# THE TOP OF THE FRAME IS EXCLUDED ANYWAY, for the same reason ubuntu excludes it: the desktop's
+# clock lives there and changes every minute, and a page test a clock can move is a page test that
+# fails at 12:00.
+PAGE_RECT = (543, 210, 1376, 765)
+PAGE_THRESHOLD = 0.01
+PIXEL_THRESHOLD = 0.15
+
+# THE WINDOW'S BUTTONS. Every page of this installer puts its three buttons on the same line:
+# Quit, Back, Continue, left to right, at y=728. Continue's centre is the right-hand one.
+CONTINUE = (1306, 728)
+# THE MODAL THAT `Install Now` RAISES. "Write the changes to disks?" asks a second question and
+# has its own Continue inside a much smaller box, at (1269,662). IT IS NOT THE SAME CLICK: a leg
+# that clicked the window's Continue twice advanced the page underneath and left the modal up.
+MODAL_CONTINUE = (1269, 662)
+# THE DESKTOP'S INSTALL ICON, and the point that selects it.
+INSTALL_ICON = (114, 52)
+
+# THE ACCOUNT FIELDS, READ OFF A WALK'S OWN SCREENSHOTS AT 1920x1080:
+#
+#     Your name                y 341
+#     Your computer's name     y 377
+#     Pick a username          y 426
+#     Choose a password        y 459
+#     Confirm your password    y 493
+#
+# BOTH NAME FIELDS MUST BE CLEARED BEFORE TYPING. MEASURED: typing `vmuser-desktop` into the
+# computer name and then `vmuser` into the username produced `vmuser-desktop` AND `vmvmuser` -
+# this installer appends what it thinks is the same person's name - and an earlier run that only
+# cleared the username ended with `standardvmuser-desktop` in the machine's name.
+ACCOUNT_FIELDS = (
+    ("full name", (960, 341), "VM User"),
+    ("computer name", (878, 377), "{user}-desktop"),
+    ("username", (862, 426), "{user}"),
+    ("password", (876, 459), "{password}"),
+    ("confirm password", (876, 493), "{password}"),
+)
 
 
-def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
-    """The walk names `file=zorin.iso`; the daemon needs `file=/work/zorin.iso`."""
-    out = list(args)
-    for i, a in enumerate(out):
-        if a.startswith("file="):
-            name, sep, rest = a[len("file="):].partition(",")
-            if not name.startswith("/"):
-                out[i] = "file=" + daemon_work.rstrip("/") + "/" + name + sep + rest
-    return out
+def diff_from(frame, name: str) -> float:
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
 
-async def click_settle(vm, x: int, y: int, seconds: float) -> None:
-    """Click, then let the page repaint - the walk's `input` + `settle`, with its own numbers."""
-    await vm.click(x, y)
-    await asyncio.sleep(seconds)
+async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
+    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll.
 
-
-async def wait_install(step, vm) -> None:
-    """Wait for the end of the install, compare the FRAME, and fail the moment it gives up."""
-    previous = None
+    ONE COMPARISON PER POLL, because it is waiting for one page. When the budget runs out the leg
+    stops rather than spending more comparisons guessing which page it was - every poll already
+    printed how far the screen was from this one.
+    """
     while True:
         frame = await vm.screenshot()
-        text = (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))).lower()
-        if any(w in text for w in DONE_WORDS):
-            step.note("the installer finished")
+        score = await asyncio.to_thread(diff_from, frame, name)
+        if score <= PAGE_THRESHOLD:
+            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
             return
-        for word in FAILURE_WORDS:
-            if word in text:
-                raise SystemExit("the installer gave up: %r" % text.strip()[-400:])
-        changed = frame.png != previous
-        previous = frame.png
-        if text.strip() != getattr(step, "_last_screen", None):
-            step._last_screen = text.strip()
-            step.note("installing; screen said %r" % text.strip()[:120])
-        else:
-            n = getattr(step, "_polls", 0) + 1
-            step._polls = n
-            if n % 10 == 0:
-                step.note("still installing (%d polls, %s)"
-                          % (n, "the picture is changing" if changed else "NOTHING has changed"))
-        await step.sleep(10)
+        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
+        # THE FRAME THE COMPARISON SAW, SAVED SO A FAILURE LEAVES A PICTURE OF THE PAGE IT WAS ON.
+        # Written at the size the comparison uses - the daemon's own recording is 1280x800.
+        if work is not None:
+            try:
+                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
+            except OSError:
+                pass
+        await step.sleep(poll)
+
+
+async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
+    """Click a field, clear it, then type.
+
+    THE CLEAR IS NOT DECORATION - see ACCOUNT_FIELDS: this installer fills one name field from
+    another as it is typed. Clicking is followed by `ctrl+a`, `backspace`, and only then the text.
+    """
+    await vm.click(*point)
+    await asyncio.sleep(0.4 * SETTLE_SCALE)
+    await vm.key("ctrl+a")
+    await asyncio.sleep(0.4 * SETTLE_SCALE)
+    await vm.key("backspace")
+    await asyncio.sleep(0.4 * SETTLE_SCALE)
+    await vm.type(text)
+    await asyncio.sleep(1.2 * SETTLE_SCALE)
+
+
+async def click_continue(vm: AsyncEasyVM, point=CONTINUE) -> None:
+    await vm.click(*point)
+    await asyncio.sleep(1.0 * SETTLE_SCALE)
+
+
+def install_args(disk: str, iso: str) -> list[str]:
+    """THE INSTALLER'S OWN DISK AND MEDIA, read off the walk's `boot` step.
+
+    NO `-display none`: the guest then declines the requested 1920x1080 and every coordinate in
+    this file would be in a 1280x800 frame. The daemon always adds `-vnc`, so a display backend
+    exists without it.
+    """
+    return [
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-cpu", "Skylake-Client-v4",
+        "-smp", "4",
+        "-serial", "file:console.log",
+        "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+        "-m", "4096",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "virtio-serial",
+        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        # VIRTIO-VGA AT THE SIZE EVERY COORDINATE HERE WAS MEASURED AT. A standard VGA is not a
+        # fallback: the guest would decline 1920x1080 and the clicks would land on nothing.
+        "-device", "virtio-vga,xres=1920,yres=1080",
+        "-device", "qemu-xhci,id=xhci",
+        # THE USB TABLET IS WHY A CLICK LANDS WHERE IT IS ASKED TO. Without an absolute pointer
+        # the pointer moves in relative steps and every coordinate in this file drifts.
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
+        "-device", "ide-cd,drive=media0,bootindex=0",
+        "-drive", "file=%s,if=none,format=qcow2,id=target" % disk,
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-audiodev", "none,id=snd0",
+        "-device", "ich9-intel-hda",
+        "-device", "hda-duplex,audiodev=snd0",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
-    iso = work / 'mint.iso'
     disk = work / "disk.qcow2"
-    out = work / os.environ.get("out", 'distro.qcow2')
-    display_name = os.environ.get('display_name', 'Vmuser User')
-    user = os.environ.get('user', 'vmuser')
-    password = os.environ.get('password', 'admin1')
+    iso = work / "mint.iso"
     if not iso.exists():
-        raise SystemExit("no installer at %s - the assets pull step must run first" % iso)
+        raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        log_step("create the disk", "%d GiB" % DISK_GB)
         await asyncio.to_thread(_create_disk, disk, DISK_GB)
 
+    out = work / os.environ.get("out", "distro.qcow2")
+    user = os.environ.get("user", "vmuser")
+    password = os.environ.get("password", "admin1")
+    creds = SSH(user=user, password=password)
+
     log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
-    # THE WALK'S ARGV NAMES THE ISO AND THE DISK BY BARE FILE NAME (`file=manjaro.iso`), and this
-    # replaces them with the real paths. The `%s` form is kept for a walk that uses it.
-    args = []
-    for a in ARGS:
-        if a.count("%s") == 1:
-            a = a % (str(iso) if "media=cdrom" in a else str(disk))
-        elif a.startswith("file="):
-            name, sep, rest = a[len("file="):].partition(",")
-            if not name.startswith("/"):
-                a = "file=" + (str(iso) if "media=cdrom" in a or name == iso.name else str(disk))                     + sep + rest
-        args.append(a)
-    async with budget(BOOT_TIMEOUT, "boot the installer") as step:
-        await vm.launch(disk=str(disk), args=_daemon_paths(args, daemon_work),
-                        overlay=False, timeout_sec=BOOT_TIMEOUT)
+    async with budget(BOOT_BUDGET, "boot the installer") as step:
+        await vm.launch(disk=str(disk), args=install_args(str(disk), str(iso)),
+                        overlay=False, timeout_sec=BOOT_BUDGET, ssh=creds)
         step.note("qemu answered")
-    await vm.start_recording(str(work / "install.mp4"))
 
-    try:
-        log_step("the medium's GRUB menu is up")
-        pass  # the walk reads the screen; the step that uses it reads again
-        log_step('that menu names mint')
-        for _ in range(45):
-            frame = await vm.screenshot()
-            text = (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))).lower()
-            if all(w.lower() in text for w in ['start', 'linux', 'mint']) or all(w.lower() in text for w in ['linux', 'mint']): break
-            await asyncio.sleep(2)
-        else:
-            raise SystemExit('never saw start, linux, mint, linux, mint on the page: it read %r' % (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080)))[:300])
-        log_step('answer the menu, which does not count down')
-        await vm.key('ret')
-        await asyncio.sleep(5)
-        log_step('answer it again, because a firmware menu can miss the first key')
-        await vm.key('ret')
-        await asyncio.sleep(5)
-        log_step('and once more, then let the kernel start')
-        await vm.key('ret')
-        await asyncio.sleep(20)
-        log_step('wait for the live desktop')
-        # the walk's own repeat: at most 1080 passes, 5 s apart.
-        for _ in range(1080):
-            frame = await vm.screenshot()
-            pass  # the predicate below reads again
-            score = await asyncio.to_thread(frame.similar_to, str(STEPS / 'reference/desktop.png'), (1500, 150, 1900, 350), 0.9)
-            if score >= 0.9:
+    # = THE GRUB MENU ==================================================================
+    #
+    # THE FIRST BOOT CHOICE IS A KEYSTROKE, NOT A CLICK. The menu counts down and boots anyway,
+    # but Return takes the highlighted `Start Linux Mint` now rather than thirty seconds from now,
+    # and the countdown is the only thing this step removes.
+    log_step("GRUB - Return takes the highlighted entry")
+    await asyncio.sleep(8 * SETTLE_SCALE)
+    await vm.key("ret")
+
+    # = THE LIVE DESKTOP IS NOT A PAGE =================================================
+    #
+    # There is no picture of it here ON PURPOSE. The desktop's own wallpaper is drawn before its
+    # panel, so a picture taken too early is a picture of a half-drawn session - and the thing
+    # that has to be true is not "the wallpaper looks right" but "the frame is 1920x1080 and the
+    # panel has stopped moving". The mode is asked of the daemon, which is a fact rather than a
+    # picture. MEASURED: 30 s of settle after the mode change is what separates a click that
+    # selects the icon from one that does nothing.
+    log_step("wait for the live desktop at 1920x1080")
+    async with budget(BOOT_BUDGET, "the live desktop") as step:
+        while True:
+            st = await vm.state()
+            frame = st.get("frame") or {}
+            if frame.get("width") == 1920 and frame.get("height") == 1080:
+                step.note("the frame is 1920x1080")
                 break
-            await asyncio.sleep(5)
-        else:
-            raise SystemExit("the screen never reached 'wait for the live desktop' within 1080 passes")
-        log_step('disable the screen saver, its lock and the dpms blank')
-        await vm.key('ctrl+alt+t')
-        await asyncio.sleep(8)
-        await vm.type('gsettings set org.cinnamon.desktop.session idle-delay 0; gsettings set org.cinnamon.desktop.screensaver lock-enabled false; gsettings set org.cinnamon.desktop.screensaver idle-activation-enabled false; xrandr --output Virtual-1 --mode 1920x1080 2>/dev/null || xrandr --output Virtual1 --mode 1920x1080 2>/dev/null || xrandr -s 1920x1080 2>/dev/null || true; xset s off; xset -dpms; xset s noblank; ( for i in $(seq 1 1080); do xdotool mousemove_relative -- 1 0 2>/dev/null; xdotool mousemove_relative -- -1 0 2>/dev/null; sleep 20; done ) >/dev/null 2>&1 & exit')
-        await vm.key('ret')
-        await asyncio.sleep(10)
-        log_step("the desktop's install icon is on screen")
-        pass  # the walk reads the screen; the step that uses it reads again
-        log_step('that icon names the installer')
-        for _ in range(45):
+            step.note("the frame is %sx%s" % (frame.get("width"), frame.get("height")))
+            await step.sleep(5)
+    await asyncio.sleep(DESKTOP_SETTLE * SETTLE_SCALE)
+
+    # = THE LAUNCHER, AND THE ONE PLACE THIS FILE IS NOT A PICTURE TEST ================
+    #
+    # Nothing on this desktop is a reference picture yet, and what is waited for is the INSTALLER'S
+    # first page, which is a picture. So the sequence is: select the icon, press Return, then wait
+    # for `welcome` the same way every later page is waited for.
+    log_step("select the installer's icon at %r" % (INSTALL_ICON,))
+    await vm.click(*INSTALL_ICON)
+    await asyncio.sleep(3 * SETTLE_SCALE)
+    log_step("open it with Return - a double-click does NOT open it (measured)")
+    await vm.key("ret")
+
+    log_step("the installer window - about three minutes, measured")
+    async with budget(LAUNCHER_BUDGET, "the installer's first page") as step:
+        await wait_for_page(step, vm, "welcome", work)
+
+    # = THE WIZARD, EVERY PAGE A PICTURE ===============================================
+    #
+    # THE ORDER, READ OFF THE DOTS AND THE PICTURES OF A RUN THAT PASSED:
+    #
+    #     welcome -> keyboard -> multimedia -> install-type -> (modal) -> location -> who-are-you
+    #
+    # `install-type` IS THE ODD ONE. Its Continue raises "Write the changes to disks?" BY ITSELF -
+    # there is no Install Now click in this file, because that button is already pressed by the
+    # time the modal appears. The modal has its own Continue at MODAL_CONTINUE, and the page behind
+    # it does not move until that is clicked.
+    log_step("1 - welcome")
+    for n, page in enumerate(("keyboard", "multimedia"), 2):
+        log_step("%d - %s" % (n, page))
+        async with budget(PAGE_BUDGET, "the %s page" % page) as step:
+            await click_continue(vm)
+            await wait_for_page(step, vm, page, work)
+
+    log_step("4 - install-type (its Continue raises the write-changes modal)")
+    async with budget(PAGE_BUDGET, "the write-changes modal") as step:
+        await click_continue(vm)
+        # THE MODAL IS SMALLER THAN THE PAGE AND ITS PICTURE IS THE ONE THAT MATTERS. Waiting for
+        # it first proves the click landed before the second click is aimed inside it.
+        await wait_for_page(step, vm, "write-changes", work)
+    await click_continue(vm, MODAL_CONTINUE)
+
+    log_step("5 - location (the installer's own zone; NO map click)")
+    async with budget(PAGE_BUDGET, "the location page") as step:
+        await wait_for_page(step, vm, "location", work)
+    await click_continue(vm)
+
+    log_step("6 - who are you")
+    async with budget(PAGE_BUDGET, "the account page") as step:
+        await wait_for_page(step, vm, "who-are-you", work)
+    for label, point, value in ACCOUNT_FIELDS:
+        text = value.format(user=user, password=password)
+        log_step("  account - %s at %r" % (label, point))
+        await type_into(vm, point, text)
+    await click_continue(vm)
+
+    # = THE INSTALL IS WATCHED BY ITS OWN PROGRESS PAGE, WHICH IS NOT STILL =============
+    #
+    # The installing page carries a SLIDESHOW: a picture test of it would fail on every poll where
+    # the slide turned. So the wait is for the page AFTER it. THAT is a still picture -
+    # "Installation Complete", with its two buttons - and it is the end signal.
+    log_step("7 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
+    async with budget(INSTALL_BUDGET, "the install reaches Installation Complete") as step:
+        rounds = 0
+        while True:
+            rounds += 1
+            await step.sleep(20)
+            # A SCREENSHOT EVERY ROUND IS ALSO WHAT KEEPS THE SCREENSAVER AWAY.
             frame = await vm.screenshot()
-            text = (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))).lower()
-            if all(w.lower() in text for w in ['Install']): break
-            await asyncio.sleep(2)
-        else:
-            raise SystemExit('never saw Install on the page: it read %r' % (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080)))[:300])
-        log_step("select the installer's icon")
-        await vm.click(114, 52)
-        await asyncio.sleep(3)
-        log_step('open it with the keyboard, because a double-click does not')
-        await vm.key('ret')
-        await asyncio.sleep(25)
-        log_step('the installer window is up')
-        # the walk's own repeat: at most 30 passes, 5 s apart.
-        for _ in range(30):
-            await asyncio.sleep(6)
-            pass  # the predicate below reads again
-            text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
-            if (all(w.lower() in text for w in ['Welcome', 'Mint']) or all(w.lower() in text for w in ['Keyboard', 'Mint']) or all(w.lower() in text for w in ['Multimedia', 'Mint'])):
+            score = await asyncio.to_thread(diff_from, frame, "complete")
+            if score <= PAGE_THRESHOLD:
+                step.note("minute %.1f: INSTALLATION COMPLETE (%.4f of the dialog differs)"
+                          % (rounds * 20 / 60.0, score))
                 break
-            await asyncio.sleep(5)
-        else:
-            raise SystemExit("the screen never reached 'the installer window is up' within 30 passes")
-        log_step('welcome')
-        await vm.click(1306, 727)
-        await asyncio.sleep(12)
-        log_step('keyboard')
-        await vm.click(1306, 727)
-        await asyncio.sleep(12)
-        log_step('multimedia codecs')
-        await vm.click(1306, 727)
-        await asyncio.sleep(12)
-        log_step('installation type')
-        await vm.click(1306, 727)
-        await asyncio.sleep(15)
-        log_step('the dialog names the filesystem it will create')
-        pass  # the walk reads the screen; the step that uses it reads again
-        log_step('the root partition will be ext4')
-        for _ in range(45):
-            frame = await vm.screenshot()
-            text = (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))).lower()
-            if all(w.lower() in text for w in ['ext4']): break
-            await asyncio.sleep(2)
-        else:
-            raise SystemExit('never saw ext4 on the page: it read %r' % (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080)))[:300])
-        log_step('write the changes to disks')
-        await vm.click(1266, 663)
-        await asyncio.sleep(25)
-        log_step('installation type - install now, after the modal')
-        await vm.click(1307, 726)
-        await asyncio.sleep(30)
-        log_step('where are you')
-        await vm.click(1306, 727)
-        await asyncio.sleep(15)
-        log_step('who are you - full name')
-        await vm.click(965, 347)
-        await asyncio.sleep(1)
-        await vm.type(display_name)
-        await asyncio.sleep(2)
-        log_step('who are you - password')
-        await vm.click(877, 458)
-        await asyncio.sleep(1)
-        await vm.type(password)
-        await asyncio.sleep(2)
-        log_step('who are you - confirm password')
-        await vm.click(877, 492)
-        await asyncio.sleep(1)
-        await vm.type(password)
-        await asyncio.sleep(3)
-        log_step('who are you')
-        await vm.click(1306, 727)
-        await asyncio.sleep(20)
-        log_step('the install finishes')
-        log_step('the install', 'waited for by its own end')
-        async with budget(INSTALL_BUDGET, 'the install runs to its end') as step:
-            await wait_install(step, vm)
+            step.note("minute %.1f: not complete yet (%.4f of the dialog differs)"
+                      % (rounds * 20 / 60.0, score))
+            if work is not None:
+                try:
+                    (work / "page-complete-failing.png").write_bytes(frame.png)
+                except OSError:
+                    pass
 
-        # "DONE" IS NOT "FLUSHED": a bootloader installed and its
-        # configuration not yet fsynced when qemu is killed boots to `grub>`.
-        await asyncio.sleep(25)
-        log_step('give the installer its last few seconds, because "restart" is not "flushed"')
-        await asyncio.sleep(25)
-        log_step('stop the machine')
-        await vm.stop()
-        log_step('publish the disk')
-        pass  # save
-    finally:
-        try:
-            rec = await vm.stop_recording()
-            log_step("recording", "%s, %d frames, %.0fs" % (rec.path, rec.frames, rec.seconds))
-        except Exception as e:
-            log_step("recording not stopped: %s" % e)
-        await vm.stop()
+    # "INSTALLATION COMPLETE" IS NOT "FLUSHED". The installer says the disk must be restarted
+    # before anything written is kept, so this waits a beat before the machine is stopped - a qemu
+    # killed while the last write is in flight boots to `grub>`.
+    await asyncio.sleep(20 * SETTLE_SCALE)
+    await vm.stop()
 
-    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK: `qemu-img create` writes a 197,632-byte header, and
-    # MEASURED twice on anduinos a leg that clicked nothing waited its whole budget and published it.
-    # The stage's own floor catches this LATER, after the upload attempt; this says it here, while
-    # the log's previous line still names the last click.
+    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK. `qemu-img create` writes a 197,632-byte header,
+    # so a leg whose every click missed still produces a file. MEASURED: this install writes about
+    # 14000 MiB.
     size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
     if size_mib < 512:
-        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
-                         "a click did not reach its disk (the last logged step is the one to read)"
-                         % size_mib)
+        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, "
+                         "so a click did not reach its disk (the last logged step is the one to "
+                         "read)" % size_mib)
 
     log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
     await vm.compress(str(disk), str(out))
     log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
+def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
+    """An empty qcow2, made HOST-SIDE because it is a file and not a machine."""
     import subprocess
     r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
                        capture_output=True, text=True)

@@ -126,29 +126,54 @@ def is_ext4(first_byte):
     return len(sb) == 2 and struct.unpack("<H", sb)[0] == 0xEF53
 
 
+def is_xfs(first_byte):
+    """The first four bytes of an XFS filesystem are the magic `XFSB`.
+
+    MEASURED on ubuntu 24.04's own installer: it offers xfs as the default when no filesystem is
+    chosen, and a disk installed that way answered `ERR no ext4 partition` here. The root was
+    there, the script simply only knew one filesystem's signature.
+    """
+    head = read(first_byte, 4)
+    return head == b"XFSB"
+
+
+def filesystem(first_byte):
+    """The filesystem this partition holds, or None - named, so the log can say what it saw."""
+    if is_ext4(first_byte):
+        return "ext4"
+    if is_xfs(first_byte):
+        return "xfs"
+    return None
+
+
 # THE ROOT IS FOUND BY ITS FILESYSTEM, NOT BY ITS PARTITION-TYPE GUID.
 #
 # MEASURED on the first seeded batch: ubuntu, kubuntu, popos and endeavour answered to the
 # Linux-filesystem GUID and passed; cachyos and mint did not, and their `read` produced nothing,
 # so `DISK_BYTES` came out 0 and the log said `disk 0 MiB, root sectors ..`. A Calamares
 # install and an Ubiquity install do not have to agree on the GUID, and neither is wrong - the
-# thing this script actually needs is "the partition that holds ext4".
+# thing this script actually needs is "the partition that holds the root filesystem".
+#
+# AND IT IS NOT ALWAYS ext4. MEASURED on ubuntu 24.04: its installer defaults to xfs, so a
+# disk this repository had just installed answered `ERR no ext4 partition`. ext4 and xfs are
+# both read here, ext4 first because it is what every other leg has.
 #
 # So the candidates are the partitions that ARE ext4, and the largest of them is the root. The
 # GUID is still reported, so a disk where no partition is ext4 says which types it had.
 found = []
 for idx, first, last, typ in parts:
-    if is_ext4(first * SECTOR):
-        found.append((idx, first, last, typ))
+    fs = filesystem(first * SECTOR)
+    if fs:
+        found.append((idx, first, last, typ, fs))
 
 if not found:
     kinds = ", ".join("p%d:%s" % (i, t.hex()[:8]) for i, _, _, t in parts)
-    print("ERR no ext4 partition among %d: %s" % (len(parts), kinds))
+    print("ERR no ext4 or xfs partition among %d: %s" % (len(parts), kinds))
     raise SystemExit(1)
 
-idx, first, last, typ = max(found, key=lambda t: t[2] - t[1])
+idx, first, last, typ, fs = max(found, key=lambda t: t[2] - t[1])
 note = "linux-fs" if typ == LINUX_FS else "type %s (not the Linux-fs GUID)" % typ.hex()[:8]
-print(size, first, last, "ext4 p%d %s" % (idx, note))
+print(size, first, last, "%s p%d %s" % (fs, idx, note))
 PY
 )
 
