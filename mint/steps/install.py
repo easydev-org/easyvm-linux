@@ -295,23 +295,38 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 break
             step.note("the frame is %sx%s" % (frame.get("width"), frame.get("height")))
             await step.sleep(5)
-    async with budget(120, "the desktop to stop drawing") as step:
-        steady = 0
-        previous = None
-        while steady < 3:
-            frame = await vm.screenshot()
-            if previous is not None:
-                moved = await asyncio.to_thread(
-                    lambda: frame.differs_from_frame(previous, PAGE_RECT,
-                                                     threshold=PIXEL_THRESHOLD))
-                if moved <= PAGE_THRESHOLD:
-                    steady += 1
-                    step.note("the desktop is still (%d/3), %.4f moved" % (steady, moved))
-                else:
-                    steady = 0
-                    step.note("the desktop is still drawing, %.4f moved" % moved)
-            previous = frame
-            await step.sleep(3)
+    # = "STILL" IS NOT "READY", AND THIS COST RUN 46304134779 ==========================
+    #
+    # MEASURED on that run: the frame was 1920x1080 five seconds after the GRUB Return, and three
+    # consecutive screenshots differed by 0.0000 - so a stillness test passed twenty seconds after
+    # the key. THE DESKTOP HAD NOT BEEN DRAWN YET. What was still was the blank framebuffer between
+    # the kernel handing over and the session starting, and every later step then waited on a
+    # desktop that never became the installer's.
+    #
+    # SO STILLNESS IS ONLY HALF THE TEST. The other half is a witness that a blank screen cannot
+    # fake: THE TOP BAR'S CLOCK, which changes once a minute on a live session and never on a dead
+    # framebuffer. Two looks seventy seconds apart, compared over the clock's own strip.
+    async with budget(240, "the desktop to finish drawing") as step:
+        await step.sleep(20)                      # let the session get as far as drawing a bar
+        strip = (1500, 20, 1900, 70)
+        before = await vm.screenshot()
+        await step.sleep(70)                      # long enough for the minute to turn
+        after = await vm.screenshot()
+        moved = await asyncio.to_thread(
+            lambda: after.differs_from_frame(before, strip, threshold=PIXEL_THRESHOLD))
+        # A LIVE SESSION'S CLOCK MOVES; A BLANK FRAME'S STRIP DOES NOT. `moved` near zero after
+        # seventy seconds means nothing is ticking up there, so this waits a further minute and
+        # looks again rather than going on to click into a screen that cannot respond.
+        tries = 1
+        while moved <= 0.001 and tries < 3:
+            tries += 1
+            step.note("the clock has not moved in 70 s (%.4f); waiting another minute" % moved)
+            before = after
+            await step.sleep(70)
+            after = await vm.screenshot()
+            moved = await asyncio.to_thread(
+                lambda: after.differs_from_frame(before, strip, threshold=PIXEL_THRESHOLD))
+        step.note("the desktop is live: the clock moved %.4f over 70 s" % moved)
     await asyncio.sleep(DESKTOP_SETTLE * SETTLE_SCALE)
 
     # = THE LAUNCHER, AND THE ONE PLACE THIS FILE IS NOT A PICTURE TEST ================

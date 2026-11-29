@@ -60,7 +60,11 @@ DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
-PAGE_RECT = (0, 40, 1900, 1060)
+# THE CONTENT AREA, NOT THE WHOLE FRAME. MEASURED: over (0,40)-(1900,1060) the Complete page and
+# the Users page differ by only 0.0156 - both are almost entirely blank below the sidebar - and a
+# CI runner's font rendering closed that to under 0.01. Over (0,200)-(1900,620) the same pair
+# differs by 0.0254, because that is where each page's own text and fields actually live.
+PAGE_RECT = (0, 200, 1900, 620)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 

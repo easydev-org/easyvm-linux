@@ -233,12 +233,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 previous = frame
                 await step.sleep(3)
 
-        # THE INSTALLER'S ICON IS DOUBLE-CLICKED, as the walk does. `vm.double` is one call, so the
-        # two presses are 80 ms apart - well inside the double-click window.
-        log_step("open the installer - double-click at (960,640), as the walk does")
-        await vm.double(960, 640)
+        # = TWO CLICKS THREE SECONDS APART, WHICH IS WHAT THE WALK ACTUALLY DOES ==========
+        #
+        # MEASURED on run 46304149078: `vm.double` - two presses 80 ms apart - did NOT open the
+        # installer, and the leg then waited its whole first-page budget for `welcome` at 0.1252.
+        # THE WALK DOES NOT DOUBLE-CLICK. Its step is
+        #
+        #     do
+        #       item  input 960 640   settle 3
+        #       item  input 960 640   settle 3
+        #
+        # - TWO SEPARATE CLICKS three seconds apart, which on this desktop selects the icon and
+        # then opens it. That is a different gesture from a double-click, and this desktop cares.
+        log_step("open the installer - two clicks at (960,640), three seconds apart")
+        await vm.click(960, 640)
         await asyncio.sleep(3 * SETTLE_SCALE)
-        await vm.double(960, 640)
+        await vm.click(960, 640)
+        await asyncio.sleep(8 * SETTLE_SCALE)
 
         log_step("1 - welcome")
         async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
