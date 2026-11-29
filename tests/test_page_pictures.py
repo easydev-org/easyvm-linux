@@ -42,8 +42,9 @@ PIXEL_THRESHOLD = 0.15                 # a pixel "differs" when it moves by 15% 
 # AFTER the fields were typed and the password was refused ("Your passwords do not match"). A picture
 # of a page mid-operation is not a picture of the page.
 PAGES = {
+    "language": 121, "accessibility": 137, "keyboard": 157, "internet": 173, "update": 191,
     "welcome": 203, "type": 217, "apps": 234, "software": 252, "disk": 276,
-    "account": 304, "timezone": 370, "summary": 375, "installing": 391, "complete": 1396,
+    "account": 304, "timezone": 353, "summary": 375, "installing": 391, "complete": 1396,
 }
 
 

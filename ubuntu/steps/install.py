@@ -142,7 +142,17 @@ def at_page(frame, name: str) -> bool:
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, *, poll: float = 2.0) -> None:
-    """WAIT UNTIL THE PICTURE IS THE PAGE WE ASKED FOR - not "a page that says X"."""
+    """WAIT UNTIL THE PICTURE IS THE PAGE WE ASKED FOR - not "a page that says X".
+
+    A PICTURE DECIDES, BUT A TIMEOUT MUST BE ABLE TO SAY WHAT WAS ON SCREEN. If the picture is never
+    the one asked for, the leg would fail saying only "0.0726 of the dialog differs" - a number that
+    names nothing. So the closest reference is ALSO reported on every poll, and the frame's OCR is
+    printed ONCE when the wait has gone on too long. That way a failed run's log says which page it
+    actually was, without a picture file to open.
+    """
+    others = [p.stem.replace("page-", "") for p in (STEPS / "reference").glob("page-*.png")]
+    waited = 0.0
+    last_note = 0.0
     while True:
         frame = await vm.screenshot()
         off = await asyncio.to_thread(
@@ -151,8 +161,29 @@ async def wait_for_page(step, vm: AsyncEasyVM, name: str, *, poll: float = 2.0) 
         if off <= PAGE_THRESHOLD:
             step.note("at page %r (%.4f of its pixels differ)" % (name, off))
             return
-        step.note("not page %r yet (%.4f of the dialog differs)" % (name, off))
+        # WHICH PAGE IS IT, RATHER THAN WHY IT IS NOT THIS ONE. The closest reference by the same
+        # metric says what the screen probably is, and it is cheap for the dozen pictures here.
+        best = None
+        for other in others:
+            if other == name:
+                continue
+            d = await asyncio.to_thread(
+                lambda o=other: frame.differs_from(str(STEPS / ("reference/page-%s.png" % o)),
+                                                   PAGE_RECT, threshold=PIXEL_THRESHOLD))
+            if best is None or d < best[1]:
+                best = (other, d)
+        if waited >= 20 and waited - last_note >= 20:
+            # ONCE EVERY 20 SECONDS, AND NOT EVERY POLL: the OCR is here for a FAILURE, not to fill
+            # the log. It names the words on the screen the picture did not recognise.
+            text = await asyncio.to_thread(frame.read_text, PAGE_RECT)
+            step.note("still not %r (%.4f) - closest is %r (%.4f); the screen reads %r"
+                      % (name, off, best[0], best[1], " ".join(text.split())[:160]))
+            last_note = waited
+        else:
+            step.note("not page %r yet (%.4f; closest %r at %.4f)"
+                      % (name, off, best[0], best[1]))
         await step.sleep(poll)
+        waited += poll
 
 
 async def click_and_wait_for_page(vm: AsyncEasyVM, step, page: str, point, *,
@@ -244,65 +275,65 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await vm.start_recording(str(video))
 
     try:
-        # THE LIVE DESKTOP, AS A PICTURE (`desktop.png` is the top panel). It is answered before any
-        # click, so it is the one screen recognised without having clicked to get there.
+        # THE LIVE SESSION IS UP WHEN THE INSTALLER'S OWN FIRST PAGE IS DRAWING. `desktop.png` is the
+        # TOP BAR of that first page (the language chooser, "Welcome to Ubuntu"), and comparing the
+        # top 120 pixels says "the session painted and the window is up" without needing the window's
+        # body - which is what lets this wait come before any click.
         async with budget(DESKTOP_BUDGET, "wait for the live desktop") as step:
             await vm.wait_screen_like(step, str(STEPS / "reference/desktop.png"),
                                       rect=(0, 0, 1920, 120), threshold=0.90)
-
-        log_step("dismiss the live session's menu")
-        await vm.key("esc")
 
         # = THE WIZARD, EVERY PAGE IDENTIFIED BY ITS OWN PICTURE ===========================
         #
         # THE PAGES, IN ORDER, WITH THE ONE CLICK EACH NEEDS. The wait is not for a word - it is for
         # the page's OWN PICTURE, which is why a page cannot be confused with its neighbour.
-        log_step("1 - welcome (Try or Install Ubuntu)")
-        async with budget(PAGE_BUDGET, "the welcome page") as step:
-            await wait_for_page(step, vm, "welcome")
-        await next_until_page(vm, step, "type")
+        # = THE WIZARD, ALL FIFTEEN PAGES, EACH IDENTIFIED BY ITS OWN PICTURE ================
+        #
+        # THE ORDER IS THE RECORDING'S OWN, READ OFF ITS TITLES: language, accessibility, keyboard,
+        # internet, update, welcome (Try or Install), type, apps, software, disk, account, timezone,
+        # summary, installing, complete. An earlier version of this file SKIPPED THE FIRST FOUR and
+        # expected `welcome` on the language page - which is why run 46229278478 sat on 0.0726 (the
+        # update page) until its budget ran out.
+        #
+        # `update` IS CROSSED WITH NEXT, NOT `Update now`: this repository installs from the medium,
+        # and an installer that updates itself first would be testing a build nobody pinned.
+        # EACH PAGE: WAIT FOR ITS PICTURE, THEN ONE NEXT. The pairs are written out rather than
+        # zipped, because a mis-paired list is a silent skip and a written pair is read.
+        for n, (page, nxt) in enumerate((
+                ("language", "accessibility"),
+                ("accessibility", "keyboard"),
+                ("keyboard", "internet"),
+                ("internet", "update"),
+                ("update", "welcome"),
+                ("welcome", "type"),
+                ("type", "apps"),
+                ("apps", "software"),
+                ("software", "disk"),
+                ("disk", "account"),
+        ), 1):
+            log_step("%d - %s" % (n, page))
+            async with budget(PAGE_BUDGET, "the %s page" % page) as step:
+                await wait_for_page(step, vm, page)
+                await next_until_page(vm, step, nxt)
 
-        log_step("2 - type of installation")
-        async with budget(PAGE_BUDGET, "the type page") as step:
-            await wait_for_page(step, vm, "type")
-        await next_until_page(vm, step, "apps")
-
-        log_step("3 - applications")
-        async with budget(PAGE_BUDGET, "the applications page") as step:
-            await wait_for_page(step, vm, "apps")
-        await next_until_page(vm, step, "software")
-
-        log_step("4 - proprietary software")
-        async with budget(PAGE_BUDGET, "the software page") as step:
-            await wait_for_page(step, vm, "software")
-        await next_until_page(vm, step, "disk")
-
-        log_step("5 - disk setup (erase disk)")
-        async with budget(PAGE_BUDGET, "the disk page") as step:
-            await wait_for_page(step, vm, "disk")
-        # THE DEFAULT IS `Erase disk and install Ubuntu`, which is what this repository wants - so
-        # Next is the only click this page needs.
-        await next_until_page(vm, step, "account")
-
-        log_step("6 - create your account")
+        log_step("11 - create your account")
         async with budget(PAGE_BUDGET, "the account page") as step:
             await wait_for_page(step, vm, "account")
         await type_into(vm, (1139, 393), user)          # full name
         await type_into(vm, (1139, 501), user)          # username
         await type_into(vm, (1050, 563), password)      # password
         await type_into(vm, (1139, 616), password)      # confirm
-        # `require my password to log in` IS CLEARED: the disk is driven over ssh, and a keyring
-        # prompt on login is a dialog nothing answers.
+        # `require my password to log in` IS CLEARED: the disk is driven over ssh.
         await vm.click(923, 670)
         await asyncio.sleep(2)
         await next_until_page(vm, step, "timezone")
 
-        log_step("7 - time zone (already New York)")
+        log_step("12 - time zone (already New York)")
         async with budget(PAGE_BUDGET, "the time-zone page") as step:
             await wait_for_page(step, vm, "timezone")
         await next_until_page(vm, step, "summary")
 
-        log_step("8 - ready to install (summary)")
+        log_step("13 - ready to install (summary)")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await wait_for_page(step, vm, "summary")
         await click_and_wait_for_page(vm, step, "installing", NEXT, tries=3, poll=5)
@@ -312,7 +343,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # THE PROGRESS PAGE HAS SLIDES THAT CHANGE, so "wait for the picture to be the INSTALLING
         # page" is not a wait for stillness - it is a wait for the COMPLETE page. THAT is the end
         # signal, and it is a picture.
-        log_step("9 - the install runs", "up to %d minutes" % (INSTALL_BUDGET // 60))
+        log_step("14 - the install runs", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches its complete page") as step:
             while True:
                 await step.sleep(15)
