@@ -109,9 +109,16 @@ FIRST_PAGE_BUDGET = 5 * 60
 # by thirteen pages, a worst case that outlived the workflow's own 60-minute limit. 90 s is still 18x
 # the measured arrival and bounds the whole wizard at ~20 minutes even if every page is slow.
 PAGE_BUDGET = 90
-# MEASURED: 16 minutes from the Install click to the complete page (run 46231189859, 06:06:36 ->
-# 06:22:54). 25 minutes is that plus half again, and it is the largest single wait in the leg.
-INSTALL_BUDGET = 25 * 60
+# MEASURED TWICE, AND THE SECOND TIME IS WHY THIS IS 40 MINUTES.
+#
+#     run 46231189859 (CI)     16 minutes from the Install click to the complete page
+#     the local pod            22.5 minutes and STILL on "Setting up the system", with 10,255 MiB
+#                              already written - the disk was full and the page had not come
+#
+# A CI runner with more cores finished in sixteen; this machine, running eleven guests at once, was
+# still working at twenty-two and a half. The budget is sized for the SLOW END, because a leg that
+# runs out while the install is nearly done publishes nothing and has to start again.
+INSTALL_BUDGET = 40 * 60
 
 # THE DISK, AT THE WALK'S OWN SIZE. `ubuntu/steps/install.walk` says `size 128`.
 DISK_GB = 128
