@@ -133,10 +133,76 @@ def install_args(disk: str, iso: str) -> list[str]:
     ]
 
 
+# = A WINDOW THAT MOVES A FEW PIXELS IS STILL THE SAME PAGE ==========================
+#
+# MEASURED on run 46308521230: the installer was up - the failing frame was 88,906 bytes against the
+# reference's 89,152, the same window and not a blank screen - and it compared at 0.1252 forever.
+# THAT NUMBER IS A SHIFT: re-cropping this leg's own reference 10 px down and right gives 0.1235.
+# Qt centres this window in the desktop's work area, and the work area on a runner is a few pixels
+# different from the one the picture was taken on, so every glyph lands one to three pixels off its
+# neighbour and a strict per-pixel test calls the whole panel different.
+#
+# THE FIX IS A PROFILE, NOT A LOOSER THRESHOLD. Each page is reduced to one number per ROW: the
+# fraction of that row that is dark. Text and chrome are dark on this installer's pale panels, so the
+# profile says WHERE the lines are and how long, which is what identifies a page - and it is nearly
+# blind to a shift, because a line one pixel lower is still the same line at nearly the same row.
+#
+# MEASURED over this leg's nine references, with the profile allowed to slide up to 24 rows:
+#   same page, shifted 0/4/8/10/12/16/20 px -> 0.0000/0.0012/0.0017/0.0019/0.0020/0.0024/0.0027
+#   closest two DIFFERENT pages               -> 0.0301  (location vs users)
+# That is an eleven-fold gap, and 0.01 sits in it.
+PROFILE_SHIFT = 24
+PROFILE_THRESHOLD = 0.01
+
+
+def _row_profile(image) -> "object":
+    """One number per row: the fraction of that row darker than half of 255."""
+    import numpy as np
+    x = np.asarray(image.convert("L"), dtype=float)
+    x1, y1, x2, y2 = PAGE_RECT
+    return (x[y1:y2, x1:x2] < 128).mean(axis=1)
+
+
+_PROFILE_CACHE: dict = {}
+
+
+def _reference_profile(name: str):
+    """The reference's row profile, read once per process."""
+    if name not in _PROFILE_CACHE:
+        from PIL import Image
+        _PROFILE_CACHE[name] = _row_profile(
+            Image.open(str(STEPS / ("reference/page-%s.png" % name))))
+    return _PROFILE_CACHE[name]
+
+
+def _profile_distance(a, b, shift: int = PROFILE_SHIFT) -> float:
+    """The closest mean row difference between two profiles, allowing `b` to slide by `shift`."""
+    import numpy as np
+    best = float("inf")
+    n = len(a)
+    for s in range(-shift, shift + 1):
+        if s >= 0:
+            aa, bb = a[s:], b[:n - s] if s else b
+        else:
+            aa, bb = a[:n + s], b[-s:]
+        m = min(len(aa), len(bb))
+        if m < n // 2:
+            continue
+        d = float(np.abs(aa[:m] - bb[:m]).mean())
+        if d < best:
+            best = d
+    return best
+
+
 def diff_from(frame, name: str) -> float:
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
+
+    A row profile rather than a per-pixel count: see the note above for why, and for the measured
+    gap between a shifted page (0.0027 at 20 px) and the closest two different pages (0.0301).
+    """
+    here = _row_profile(frame.image)
+    there = _reference_profile(name)
+    return _profile_distance(here, there)
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
