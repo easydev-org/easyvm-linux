@@ -279,7 +279,13 @@ async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
     THE CLEAR IS NOT DECORATION: the login box arrives holding whatever the live session's user
     is, and a typed name appended to it produced `vmuserlive` on the first pass at this page.
     """
-    await vm.click(*point)
+    # THE FIELD IS PLACED RELATIVE TO THE WINDOW, like every other point in this file. MEASURED on
+    # run 46322393390, from the frame it uploaded: all five fields sat EXACTLY 16 PIXELS LOWER than
+    # in this leg's reference (355->371, 411->427, 473->489, 481->497, 585->601), which is the same
+    # 16 px the window had moved. A click at the reference coordinate therefore landed BETWEEN two
+    # fields, and the leg typed `admin1` into the full-name and login boxes and NOTHING into the two
+    # password boxes - which is why Next stayed grey and the desktop page was never reached.
+    await press(vm, point)
     await asyncio.sleep(0.4 * SETTLE_SCALE)
     await vm.key("ctrl+a")
     await asyncio.sleep(0.4 * SETTLE_SCALE)
