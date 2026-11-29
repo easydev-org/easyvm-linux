@@ -45,6 +45,10 @@ from easyvm.asyncvm import AsyncEasyVM, budget
 from easyvm import SSH
 from easyvm.progress import step as log_step
 
+# THE REFERENCE PNGs ARE BESIDE THIS FILE. `work` is the SHARED directory - the ISO, the disk and
+# the recording are there - and the frames this install compares against live next to the script.
+STEPS = pathlib.Path(__file__).resolve().parent
+
 # THE INSTALLER'S OWN DISK AND MEDIA, AND THE ONLY DIFFERENCE FROM THE SSH STAGE'S ARGV: a 128 GiB
 # empty target and Ubuntu's ISO as a CD-ROM that boots first.
 def install_args(disk: str, iso: str) -> list[str]:
@@ -97,6 +101,11 @@ DESKTOP_BUDGET = 9 * 60
 PAGE_BUDGET = 2 * 60
 INSTALL_BUDGET = 22 * 60
 SETTLE_AFTER_CLICK = 12
+
+# THE DISK, AT THE WALK'S OWN SIZE. `ubuntu/steps/install.walk` says `size 128`; a hand transcription
+# wrote 40 into this workflow's `disk_gb`, and the same 24 GiB-scale disagreement cost anduinos five
+# runs (see tests/test_walk_translation.py::test_the_disk_is_the_size_the_walk_names).
+DISK_GB = 128
 
 # THE SETTLES ARE REAL SECONDS AND THEY ADD UP: seventeen pages at twelve seconds is three and a
 # half minutes of waiting on top of the install. `EASYVM_SETTLE_SCALE` divides them, and it exists
@@ -159,7 +168,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # THE DISK IS CREATED HERE, NOT BY THE DAEMON. `qemu-img create` is a file operation, and the
     # daemon drives a machine; a 128 GiB qcow2 is an empty header either way.
     if not disk.exists():
-        await asyncio.to_thread(_create_disk, disk)
+        await asyncio.to_thread(_create_disk, disk, DISK_GB)
 
     out = work / os.environ.get("out", "distro.qcow2")
     video = work / "install.mp4"
@@ -179,7 +188,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # the panel, which is the part that is the same on every machine. A word list says the
         # desktop exists; the pixels say it FINISHED drawing.
         async with budget(DESKTOP_BUDGET, "wait for the live desktop") as step:
-            await vm.wait_screen_like(step, str(work / "reference/desktop.png"),
+            await vm.wait_screen_like(step, str(STEPS / "reference/desktop.png"),
                                       rect=(0, 0, 1920, 120), threshold=0.90)
 
         # THE LIVE SESSION LEAVES A RIGHT-CLICK MENU OPEN, and it covers the installer's window.
@@ -193,7 +202,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # the window fully drawn (0.6710). Three different screens under one word list - so the
         # window is waited for as a PICTURE, and the reference is the frame from a run that passed.
         async with budget(PAGE_BUDGET, "wait for the installer window") as step:
-            await vm.wait_screen_like(step, str(work / "reference/langpage.png"),
+            await vm.wait_screen_like(step, str(STEPS / "reference/langpage.png"),
                                       rect=(0, 0, 1920, 1080), threshold=0.92)
         await settle(3)
 

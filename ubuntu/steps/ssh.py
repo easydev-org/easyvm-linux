@@ -107,8 +107,24 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         assert who.ok and who.output.strip() == "vmuser", \
             "the session is not vmuser: %r" % who.output
 
+        # THE SSH SERVER IS THE SEED'S, NOT A DESKTOP'S: `apt` owns the binary and the password
+        # drop-in the seed wrote is in place. MEASURED elsewhere in this repository: a leg that
+        # "waited for sshd" could pass on a server the desktop started by hand. These two commands
+        # answer the question the chroot path exists to settle.
+        pkg = await vm.ssh("dpkg -S /usr/sbin/sshd 2>/dev/null || rpm -qf /usr/sbin/sshd 2>/dev/null",
+                           ssh=creds)
+        step.note("sshd belongs to: %r" % pkg.output.strip()[:120])
+        assert pkg.ok and pkg.output.strip(), \
+            "sshd is running but no package owns it - the seed did not install it: %r" % pkg.output
+
+        dropin = await vm.ssh("cat /etc/ssh/sshd_config.d/99-easyvm.conf 2>/dev/null", ssh=creds)
+        step.note("seed drop-in: %r" % dropin.output.strip()[:120])
+        assert "PasswordAuthentication yes" in dropin.output, \
+            "the seed's password drop-in is not there: %r" % dropin.output
+
         boot = await vm.ssh("hostname", ssh=creds)
-        say("guest: %s / %s" % (boot.output.strip(), kernel.output.split()[2]))
+        say("guest: %s / %s / sshd from %s" % (boot.output.strip(), kernel.output.split()[2],
+                                              pkg.output.strip().split(":")[0]))
 
     # POWER OFF OVER SSH AND WAIT FOR QEMU TO EXIT. A stage that stopped at `poweroff` and returned
     # would leave qemu holding /dev/kvm for the next leg.
