@@ -165,7 +165,7 @@ def diff_from(frame, name: str) -> float:
                               PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
 
-async def wait_for_page(step, vm: AsyncEasyVM, name: str, *, poll: float = 2.0) -> None:
+async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
     """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - ONE comparison per poll, printed every time.
 
     THE LOG MUST BE READABLE WHILE IT WAITS: each poll prints the difference from the page wanted,
@@ -173,6 +173,7 @@ async def wait_for_page(step, vm: AsyncEasyVM, name: str, *, poll: float = 2.0) 
     not. WHEN THE BUDGET RUNS OUT THE LEG STOPS: it does not spend fifteen more comparisons guessing
     which page it was, because every poll already printed how far the screen was from this one.
     """
+    waited = 0.0
     while True:
         frame = await vm.screenshot()
         score = await asyncio.to_thread(diff_from, frame, name)
@@ -180,7 +181,14 @@ async def wait_for_page(step, vm: AsyncEasyVM, name: str, *, poll: float = 2.0) 
             step.note("at page %r (%.4f of its pixels differ)" % (name, score))
             return
         step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
+        # EVERY 20 SECONDS THE FULL-RESOLUTION FRAME IS WRITTEN WHERE THE STAGE CAN UPLOAD IT. The
+        # recording is 1280x800 and the frames are 1920x1080, so a reference cut from the mp4 is a
+        # picture at the WRONG SIZE - MEASURED: an identical-looking page differed by 0.12. This file
+        # is the frame the script actually compares, at the size it compares it.
+        if work is not None and int(waited) % 20 == 0 and waited > 0:
+            (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
         await step.sleep(poll)
+        waited += poll
 
 
 async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
@@ -231,7 +239,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # language page ("Welcome to Ubuntu") is the installer's first page, so waiting for IT is the
         # same statement as every wait below: this exact picture, whole frame.
         async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
-            await wait_for_page(step, vm, "language")
+            await wait_for_page(step, vm, "language", work)
 
         # = THE WIZARD, EVERY PAGE IDENTIFIED BY ITS OWN PICTURE ===========================
         #
@@ -264,7 +272,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         for n, page in enumerate(pages, 1):
             log_step("%d - %s" % (n, page))
             async with budget(PAGE_BUDGET, "the %s page" % page) as step:
-                await wait_for_page(step, vm, page)
+                await wait_for_page(step, vm, page, work)
             if page == "account":
                 break                      # the account page is filled in below, not clicked past
             if page == "disk":
@@ -311,17 +319,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("12 - time zone (already New York)")
         async with budget(PAGE_BUDGET, "the time-zone page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "timezone")
+            await wait_for_page(step, vm, "timezone", work)
 
         log_step("13 - ready to install (summary)")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "summary")
+            await wait_for_page(step, vm, "summary", work)
 
         log_step("14 - the install begins")
         async with budget(PAGE_BUDGET, "the installing page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "installing")
+            await wait_for_page(step, vm, "installing", work)
 
         # = THE INSTALL, WATCHED BY ITS OWN PICTURE =========================================
         #
