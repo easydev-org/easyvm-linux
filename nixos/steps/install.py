@@ -169,24 +169,52 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await vm.start_recording(str(video))
 
     try:
-        log_step("wait for the live desktop")
-        async with budget(300 * 5, "the live desktop") as step:
-            await vm.wait_screen_text(step, ["nixos"], rect=(0, 0, 1920, 1080), poll=5)
-
-        # THE WALK'S OWN POINT, AND TWICE, BECAUSE IT IS A DESKTOP ICON.
+        # THE WALK'S OWN WITNESS, WHICH IS A PICTURE AND NOT A WORD.
         #
-        # MEASURED on run 546c784: this clicked `(1050, 736)` - a number carried from the language
-        # combo two steps BELOW - and the live desktop did not change for nine minutes while the next
-        # step waited for `welcome`. The walk says `(960, 640)`, twice, which is what opening an icon
-        # takes. A click at a point the walk never names is the one class of bug the translation of
-        # the other eight legs cannot have.
-        log_step("open the installer")
-        await click_settle(vm, 960, 640, 3)
-        await click_settle(vm, 960, 640, 8)
+        # MEASURED on run 46221573728: `wait_screen_text(["nixos"])` answers on the LOGIN screen - the
+        # word is there - so the leg went on to `open the installer` and double-clicked a desktop that
+        # had not finished starting; the screen did not change for nine minutes and `Calamares is up`
+        # timed out. THE WALK WAITS FOR `reference/desktop.png` AT 0.9 OVER `rect [1500,120,1900,280]`
+        # - the top-right corner of THIS desktop - which is a picture no login screen matches.
+        log_step("wait for the live desktop")
+        async with budget(1080 * 5, "the live desktop") as step:
+            await vm.wait_screen_like(step, str(pathlib.Path(__file__).resolve().parent /
+                                               "reference/desktop.png"),
+                                      rect=(1500, 120, 1900, 280), threshold=0.9, poll=5)
 
+        # THE INSTALLER IS ON THE DOCK, AND THE DESKTOP PICTURE SAYS SO.
+        #
+        # MEASURED twice: `(960, 640)` is the CENTRE OF THE DESKTOP, and on this GNOME the NixOS
+        # installer is a DOCK ICON at the bottom of the screen - `reference/desktop.png` shows the
+        # orange download arrow at (1127, 1022) with Calamares already open, which is the state the
+        # walk's `wait for the live desktop` waits for. A double-click at the centre of the desktop
+        # opens nothing, and run 46221573728 spent its nine-minute budget on an unchanged screen.
+        #
+        # SO: click the dock's installer. If the window is already up, the click lands on its own
+        # dock icon and brings it forward, which is harmless.
+        log_step("open the installer")
+        await click_settle(vm, 1127, 1022, 8)
+
+        # THE WALK CLICKS (420,300) ON EVERY POLL OF THIS WAIT, AND THAT IS NOT NOISE.
+        #
+        # MEASURED on the walk's own comment-free line: `do: input 420 300; settle 10` runs until the
+        # words appear. On this desktop the installer window can come up BEHIND the dock or without
+        # focus, and a click on the desktop area brings it forward. It also reads `(810,361,978,495)`,
+        # the window's own heading band, for `welcome` OR `language` OR `keyboard` - any of the three
+        # says Calamares is up, which is right for a page that is still painting its title.
         log_step("Calamares is up")
-        async with budget(120 * 5, "Calamares is up") as step:
-            await vm.wait_screen_text(step, ["welcome"], rect=(600, 60, 1330, 140), poll=4)
+        async with budget(30 * 25, "Calamares is up") as step:
+            for _ in range(30):
+                frame = await vm.screenshot()
+                text = (await asyncio.to_thread(frame.read_text, (810, 361, 978, 495))).lower()
+                if any(w in text for w in ("welcome", "language", "keyboard")):
+                    step.note("Calamares is up: %r" % " ".join(text.split())[:80])
+                    break
+                await vm.click(420, 300)
+                await asyncio.sleep(10)
+            else:
+                raise SystemExit("Calamares never drew its Welcome page; the last frame read %r"
+                                 % " ".join(text.split())[:200])
 
         # THE LANGUAGE COMBO: open it, take the current entry.
         log_step("the language combo, opened and taken")
