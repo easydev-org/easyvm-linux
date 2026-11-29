@@ -68,7 +68,16 @@ ARGS = ["-machine", MACHINE] + [
     "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
 ]
 
-DISK_GB = 40
+# 64, WHICH IS THE WALK'S OWN NUMBER - a hand transcription wrote 40 here and it cost five runs.
+#
+# MEASURED on run 46217981279, after the radio was finally clicked correctly: the installer answered
+#
+#     25 GiB minimum; 50 GiB ... Below the recommended capacity. Space may run out quickly. Continue?
+#
+# - a capacity warning dialog that then sat on the screen while this script typed six account fields
+# into it and waited forty minutes for a completion page. `anduinos/steps/install.walk` says
+# `size 64`, and 64 GiB never draws that dialog.
+DISK_GB = 64
 INSTALL_BUDGET = 40 * 60
 FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
 
@@ -342,6 +351,28 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(60, "the filesystem page's Next") as step:
             await click_next(vm, step, (1338, 815))
         log_step("page 5 -> next - where it landed", await save_frame(vm, work, "5b-after-next"))
+
+        # A CONFIRMATION DIALOG THE INSTALLER DRAWS OVER THE PAGE IS ITS OWN CLICK.
+        #
+        # MEASURED on run 46217981279 with a 40 GiB disk:
+        #
+        #     25 GiB minimum; 50 GiB ... Below the recommended capacity. Space may run out quickly.
+        #     Continue?
+        #
+        # - and this script went on typing six account fields INTO that dialog and then waited forty
+        # minutes for a completion page. The disk is the walk's 64 GiB now, which never draws it, and
+        # this handles the other dialogs a smaller disk or a different build may.
+        async with budget(30, "a capacity dialog, if one appears") as step:
+            text = await page_headline(vm)
+            if "continue?" in text.lower() and "capacity" in text.lower():
+                at = None
+                frame = await vm.screenshot()
+                at = await asyncio.to_thread(frame.locate, "continue", (200, 300, 1720, 900))
+                step.note("a capacity warning is up; its Continue is at %r" % (at,))
+                if at is not None:
+                    await vm.click(*at)
+                    await asyncio.sleep(8)
+                    step.note("after Continue: %r" % (await page_headline(vm))[:160])
         # WHERE DID THAT CLICK LAND? MEASURED on three runs: the leg went on to type page 7's account
         # fields, and the page it was on still said `btrfs shrinking supported target: /dev/vda`, so
         # every field was typed into a PARTITIONS page and the install never started. This line is what

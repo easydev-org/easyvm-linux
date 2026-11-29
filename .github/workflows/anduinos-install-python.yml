@@ -59,7 +59,7 @@ jobs:
       client_image_tag: v0.0.5
       group: anduinos-python
       disks_repository: ${{ inputs.disks_repository }}
-      disk_gb: "40"
+      disk_gb: "64"
       user: vmuser
       password: admin1
       stages: |
