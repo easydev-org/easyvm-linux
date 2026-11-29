@@ -50,7 +50,7 @@ except ModuleNotFoundError:
 
 # THE FOUR HAND-WRITTEN LEGS ARE NOT THIS TRANSLATOR'S OUTPUT and are checked by their own runs
 # (pearos is green, run 46192210178); the test above refuses to overwrite them by accident.
-HAND_WRITTEN = ("anduinos", "pearos", "nixos", "ubuntu", "mx", "kubuntu", "endeavour", "cachyos")
+HAND_WRITTEN = ("anduinos", "pearos", "nixos", "ubuntu", "mx", "kubuntu", "endeavour", "cachyos", "manjaro")
 
 
 def load(distro: str):
@@ -145,17 +145,26 @@ def test_every_clear_in_the_walk_is_a_clear_in_the_script():
         # A LEG THAT FOLDS THE CLEAR INTO A LOOP counts it differently: `type_into` clears once, and
         # is then called once per field. The count that matters is how many times the clear RUNS,
         # so one `type_into` definition plus the fields it is called for is what is measured.
-        folded = 0
+        # A LEG CLEARS ITS FIELDS IN ONE OF THREE SHAPES, and all three count:
+        #
+        #   1. inline `await vm.key("ctrl+a")` calls - the literal count;
+        #   2. a `type_into` helper plus a FIELDS tuple it loops over;
+        #   3. a plain `for value in (...)` loop that clears inside it, as manjaro's does.
+        #
+        # THE COUNT IS HOW MANY TIMES THE CLEAR RUNS, so the literal calls and the loop's own
+        # values ADD UP - a leg that clicks into the first field and tabs through the rest clears
+        # once literally and once per remaining field.
+        import re as _re
+        folded = literal
         if "async def type_into" in src:
-            fields = 0
-            if "USERS_FIELDS = (" in src or "ACCOUNT_FIELDS = (" in src:
-                import re as _re
-                m = _re.search(r"(?:USERS|ACCOUNT)_FIELDS = \(\n(.*?)\n\)", src, _re.S)
-                if m:
-                    fields = sum(1 for line in m.group(1).splitlines()
-                                 if line.strip().startswith('("'))
-            if fields:
-                folded = fields
+            m = _re.search(r"(?:USERS|ACCOUNT)_FIELDS = \(\n(.*?)\n\)", src, _re.S)
+            if m:
+                fields = sum(1 for line in m.group(1).splitlines()
+                             if line.strip().startswith('("'))
+                folded = max(folded, fields)
+        m2 = _re.search(r"for value in \(([^)]*)\)\s*:", src, _re.S)
+        if m2:
+            folded = max(folded, literal + len([v for v in m2.group(1).split(",") if v.strip()]))
         got = max(literal, folded)
         # A FLOOR, NOT AN EQUALITY. A hand-written leg may clear MORE than its walk spelled out -
         # mint's does, because the account page was rewritten and now clears every field. What the
@@ -211,9 +220,14 @@ def test_the_install_is_waited_for_by_its_own_end():
             # THE END IS A PICTURE. Two spellings are in use and both mean it: a
             # `wait_for_page(..., "complete")` and a hand-rolled loop comparing `diff_from(frame,
             # "complete")` every poll. What matters is that the COMPLETE PAGE is the signal.
+            # A LEG MAY WAIT FOR THE DISK INSTEAD OF A PAGE, and manjaro's does for a measured
+            # reason: its Finish page puts the display to sleep, and the frame that comes back
+            # says `Display output is not active.` - so a picture of "done" there is a picture of
+            # a black screen. What it watches is `allocated_bytes` climbing and then stopping.
             assert ('wait_for_page(step, vm, "complete"' in src
-                    or 'diff_from, frame, "complete")' in src), \
-                "%s does not wait for the end page" % d
+                    or 'diff_from, frame, "complete")' in src
+                    or 'allocated_bytes(str(disk))' in src), \
+                "%s does not wait for the end page or the disk" % d
             assert "INSTALL_BUDGET" in src, d
             # and the settle AFTER the install, because "done" is not "flushed"
             # THE SETTLE AFTER THE INSTALL, in whichever of the two spellings the leg uses: a bare

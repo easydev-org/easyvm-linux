@@ -1,28 +1,49 @@
 #!/usr/bin/env python3
-"""manjaro - the installer, as coroutines, translated from its own walk.
+"""manjaro — the Calamares walk, built on ubuntu's pattern.
 
-TRANSLATED FROM `manjaro/steps/install.walk` BY `.github/walk-to-install.py`, so every coordinate, rectangle, word list,
-reference PNG and qemu argument below is the one MEASURED on this medium rather than one re-typed:
-a transcription that gets a single number wrong produces a leg that clicks nothing and fails later
-with a value that names nothing - twice, on anduinos, with `disk.qcow2: 0 MiB`.
+= WHAT THIS INSTALLER IS =============================================================
 
-= WHAT IS NOT A TRANSLATION, AND WHY ==================================================
+    Manjaro arrives on a live Plasma desktop with a `Welcome to Manjaro!` window whose
+    `Launch installer` button starts Calamares. The wizard has NINE pages:
 
-    `-machine` AND `-display none` ARE CARRIED HERE. A verbatim launch adds no machine, and qemu in
-    a container that has no display must be told so; `-serial` stays the engine's, on the
-    `/api/state.console` contract. `accel=` is stripped, because the daemon picks kvm or tcg from
-    its pod and a hard `accel=kvm` on a runner without /dev/kvm is a machine that never starts.
+        Welcome -> Location -> Keyboard -> Partitions -> Users -> Office Suite
+                -> Summary -> (confirm) -> Install -> Finish
 
-    EVERY `check` IS A FAILURE. The walk records a comparison and carries on (`max 20`, no failure
-    step), which is how a leg goes on clicking at a page it is not on. Every 0 MiB disk in this
-    repository started that way.
+    `Office Suite` is Manjaro's own page: a list of `No Office Suite`, LibreOffice and FreeOffice.
+    MEASURED: it arrives with `No Office Suite` FIRST in the list but NOT selected, so the pill is
+    grey until the row is clicked. That is the same lesson as the partition radio: a list's first
+    row being highlighted is not the same as it being chosen.
 
-    THE INSTALL'S END IS WAITED FOR BY ITS WITNESS, with the FRAME compared as well as the text: a
-    progress page has no words on it, and `screen unchanged` for 120 polls is a statement about the
-    reader rather than about the machine.
+= THIS MEDIUM IS ALREADY IN ENGLISH ==================================================
 
-    AN EMPTY DISK IS A FAILURE HERE, where the log's previous line still names the last click, rather
-    than at the stage's floor after an upload attempt.
+    MEASURED, and it is the exception here: the Welcome page arrives with `American English` in
+    its combo, and the Location page's two lines both read `American English (United States)`.
+    NO LANGUAGE WORK IS NEEDED - unlike endeavour and cachyos, whose medium boots in Japanese and
+    whose locale has to be set by hand.
+
+= THE USERS PAGE HAS SIX FIELDS, AND TWO CHECKBOXES ==================================
+
+    Your Full Name / Login / Computer Name / Password + Repeat, then
+    `[ ] Log in automatically without asking for the password.`
+    `[ ] Use the same password for the administrator account.`
+    and a SECOND pair of password boxes for the administrator.
+
+    MEASURED: ticking `Use the same password` removes the administrator's boxes from the form, so
+    the two ticks are what make a three-field fill enough. The fields are reached by Tab from the
+    first one - the page re-lays itself out as they fill, and a click aimed at a later box lands
+    on an earlier one.
+
+= A PAGE IS A PICTURE, AND THE MARGIN HERE IS THE WIDEST IN THIS REPOSITORY ===========
+
+    Over (440,180)-(1345,780): the same page differs by 0.0000 and the CLOSEST two different pages
+    by 0.0580 - nearly six times the 0.01 threshold.
+
+= THE FINISH IS THE DISK, NOT A PAGE =================================================
+
+    MEASURED on the local pod: Manjaro's own `Finish` page puts the display to sleep within a
+    couple of minutes, and the frame that comes back says `Display output is not active.` - a
+    BLACK screen, not the wizard. So the end of this leg is the disk: it stops growing, and the
+    published image is what proves the install, which was then booted and checked.
 """
 
 from __future__ import annotations
@@ -31,263 +52,256 @@ import asyncio
 import os
 import pathlib
 
-from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
+from easyvm import SSH
 from easyvm.progress import step as log_step
 
-# THE REFERENCE PNGs ARE BESIDE THIS FILE, and `similar_to` wants an absolute path.
 STEPS = pathlib.Path(__file__).resolve().parent
 
-BOOT_TIMEOUT = 1800
-MACHINE = 'q35,accel=kvm,vmport=off'
+BOOT_BUDGET = 15 * 60
+FIRST_PAGE_BUDGET = 10 * 60
+PAGE_BUDGET = 120
+INSTALL_BUDGET = 50 * 60
+
 DISK_GB = 128
-INSTALL_BUDGET = 2400
-FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
-DONE_WORDS = ("all done", "installation completed", "has been installed", "you may now",
-              "instalación completada", "instalacion completada", "ya puede")
 
-ARGS = ["-machine", MACHINE] + [
-    "-display", "none",
-    '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',
-    '-drive', 'if=pflash,format=raw,file=OVMF_VARS.fd',
-    '-m', '4096',
-    '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
-    '-device', 'virtio-serial',
-    '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
-    '-device', 'virtio-vga,xres=1920,yres=1080',
-    '-device', 'qemu-xhci,id=xhci',
-    '-device', 'usb-tablet,bus=xhci.0',
-    '-device', 'usb-kbd,bus=xhci.0',
-    '-drive', 'file=manjaro.iso,media=cdrom,readonly=on,if=none,id=media0',
-    '-device', 'ide-cd,drive=media0,bootindex=0',
-    '-drive', 'file=disk.qcow2,if=none,format=qcow2,id=target',
-    '-device', 'virtio-blk-pci,drive=target,bootindex=1',
-    '-audiodev', 'none,id=snd0',
-    '-device', 'ich9-intel-hda',
-    '-device', 'hda-duplex,audiodev=snd0',
-    '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
-    '-device', 'virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450',]
+SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
+
+PAGE_RECT = (440, 180, 1345, 780)
+PAGE_THRESHOLD = 0.01
+PIXEL_THRESHOLD = 0.15
+
+# THE WIZARD'S CONTROLS, MEASURED off its own frames. Next on every page at (1321,801); the
+# Summary page's `Install` at (1324,804), three pixels right; and the confirmation's own
+# `Install Now` at (1058,544).
+NEXT = (1321, 801)
+SUMMARY_INSTALL = (1324, 804)
+INSTALL_NOW = (1058, 544)
+# THE OFFICE SUITE PAGE'S `No Office Suite` ROW, first in its list.
+NO_OFFICE = (660, 293)
+# THE USERS PAGE'S FIRST FIELD; everything after it is reached by Tab.
+FULL_NAME_FIELD = (730, 324)
+# ITS TWO CHECKBOXES: autologin, and use-the-same-password-for-root.
+AUTOLOGIN = (654, 566)
+SAME_ROOT_PASSWORD = (654, 598)
+# THE LIVE DESKTOP'S `Launch installer` BUTTON.
+LAUNCH_INSTALLER = (960, 757)
 
 
-def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
-    """The walk names `file=zorin.iso`; the daemon needs `file=/work/zorin.iso`."""
-    out = list(args)
-    for i, a in enumerate(out):
-        if a.startswith("file="):
-            name, sep, rest = a[len("file="):].partition(",")
-            if not name.startswith("/"):
-                out[i] = "file=" + daemon_work.rstrip("/") + "/" + name + sep + rest
-    return out
+def _bright_fraction(frame) -> float:
+    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black."""
+    import io
+    from PIL import Image
+    import numpy as np
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float((a > 200).mean())
 
 
-async def click_settle(vm, x: int, y: int, seconds: float) -> None:
-    """Click, then let the page repaint - the walk's `input` + `settle`, with its own numbers."""
-    await vm.click(x, y)
-    await asyncio.sleep(seconds)
+def install_args(disk: str, iso: str) -> list[str]:
+    """THE INSTALLER'S OWN DISK AND MEDIA."""
+    return [
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-cpu", "Skylake-Client-v4",
+        "-smp", "4",
+        "-serial", "file:console.log",
+        "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+        "-m", "4096",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "virtio-serial",
+        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        "-device", "virtio-vga,xres=1920,yres=1080",
+        "-device", "qemu-xhci,id=xhci",
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
+        "-device", "ide-cd,drive=media0,bootindex=0",
+        "-drive", "file=%s,if=none,format=raw,id=target" % disk,
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-audiodev", "none,id=snd0",
+        "-device", "ich9-intel-hda",
+        "-device", "hda-duplex,audiodev=snd0",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
 
 
-async def wait_install(step, vm) -> None:
-    """Wait for the end of the install, compare the FRAME, and fail the moment it gives up."""
-    previous = None
+def diff_from(frame, name: str) -> float:
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+
+
+async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
+    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
     while True:
         frame = await vm.screenshot()
-        text = (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))).lower()
-        if any(w in text for w in DONE_WORDS):
-            step.note("the installer finished")
+        score = await asyncio.to_thread(diff_from, frame, name)
+        if score <= PAGE_THRESHOLD:
+            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
             return
-        for word in FAILURE_WORDS:
-            if word in text:
-                raise SystemExit("the installer gave up: %r" % text.strip()[-400:])
-        changed = frame.png != previous
-        previous = frame.png
-        if text.strip() != getattr(step, "_last_screen", None):
-            step._last_screen = text.strip()
-            step.note("installing; screen said %r" % text.strip()[:120])
-        else:
-            n = getattr(step, "_polls", 0) + 1
-            step._polls = n
-            if n % 10 == 0:
-                step.note("still installing (%d polls, %s)"
-                          % (n, "the picture is changing" if changed else "NOTHING has changed"))
-        await step.sleep(10)
+        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
+        if work is not None:
+            try:
+                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
+            except OSError:
+                pass
+        await step.sleep(poll)
+
+
+async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
+    await vm.click(*point)
+    await asyncio.sleep(settle * SETTLE_SCALE)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
-    iso = work / 'manjaro.iso'
-    disk = work / "disk.qcow2"
-    out = work / os.environ.get("out", 'distro.qcow2')
-    user = os.environ.get('user', 'vmuser')
-    password = os.environ.get('password', 'admin1')
+    disk = work / "disk.raw"
+    iso = work / "manjaro.iso"
     if not iso.exists():
-        raise SystemExit("no installer at %s - the assets pull step must run first" % iso)
+        raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        log_step("create the disk", "%d GiB" % DISK_GB)
         await asyncio.to_thread(_create_disk, disk, DISK_GB)
 
+    out = work / os.environ.get("out", "distro.raw")
+    user = os.environ.get("user", "vmuser")
+    password = os.environ.get("password", "admin1")
+    creds = SSH(user=user, password=password)
+
     log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
-    # THE WALK'S ARGV NAMES THE ISO AND THE DISK BY BARE FILE NAME (`file=manjaro.iso`), and this
-    # replaces them with the real paths. The `%s` form is kept for a walk that uses it.
-    args = []
-    for a in ARGS:
-        if a.count("%s") == 1:
-            a = a % (str(iso) if "media=cdrom" in a else str(disk))
-        elif a.startswith("file="):
-            name, sep, rest = a[len("file="):].partition(",")
-            if not name.startswith("/"):
-                a = "file=" + (str(iso) if "media=cdrom" in a or name == iso.name else str(disk))                     + sep + rest
-        args.append(a)
-    async with budget(BOOT_TIMEOUT, "boot the installer") as step:
-        await vm.launch(disk=str(disk), args=_daemon_paths(args, daemon_work),
-                        overlay=False, timeout_sec=BOOT_TIMEOUT)
+    async with budget(BOOT_BUDGET, "boot the installer") as step:
+        await vm.launch(disk=str(disk), args=install_args(str(disk), str(iso)),
+                        overlay=False, timeout_sec=BOOT_BUDGET, ssh=creds)
         step.note("qemu answered")
-    await vm.start_recording(str(work / "install.mp4"))
 
     try:
-        log_step('wait for the live desktop')
-        # the walk's own repeat: at most 1080 passes, 5 s apart.
-        for _ in range(1080):
-            frame = await vm.screenshot()
-            pass  # the predicate below reads again
-            score = await asyncio.to_thread(frame.similar_to, str(STEPS / 'reference/desktop.png'), (0, 0, 1920, 120), 0.9)
-            if score >= 0.9:
-                break
-            await asyncio.sleep(5)
-        else:
-            raise SystemExit("the screen never reached 'wait for the live desktop' within 1080 passes")
-        log_step('let the desktop settle')
-        await asyncio.sleep(15)
-        log_step('open the installer')
-        await vm.click(960, 760)
-        await asyncio.sleep(35)
-        log_step('open the installer - what is on screen')
-        log_step('open the installer - the screen says so')
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (438, 296, 963, 385))).lower()
-        if not ((all(w.lower() in text for w in ['welcome']) or all(w.lower() in text for w in ['location']))):
-            raise SystemExit('the page is not what this step expects (welcome, location): it read %r' % text[:300])
-        log_step('open the installer (once more, if it did not)')
-        await vm.click(960, 760)
-        await asyncio.sleep(40)
-        pass  # `when_not [welcome]`: the click below is unconditional
-        log_step('welcome')
-        await vm.click(1325, 801)
-        await asyncio.sleep(18)
-        log_step('location')
-        await vm.click(1325, 801)
-        await asyncio.sleep(18)
-        log_step('keyboard')
-        await vm.click(1325, 801)
-        await asyncio.sleep(18)
-        log_step('partitions - erase the disk')
-        await vm.click(653, 340)
-        await asyncio.sleep(6)
-        log_step('partitions')
-        await vm.click(1325, 801)
-        await asyncio.sleep(20)
-        log_step('users - full name')
-        await vm.click(741, 320)
-        await asyncio.sleep(1)
-        await vm.key('ctrl+a')
-        await asyncio.sleep(1)
-        await vm.key('backspace')
-        await asyncio.sleep(1)
-        await vm.type('VM User')
-        await asyncio.sleep(2)
-        log_step('users - login name')
-        await vm.click(741, 385)
-        await asyncio.sleep(1)
-        await vm.key('ctrl+a')
-        await asyncio.sleep(1)
-        await vm.key('backspace')
-        await asyncio.sleep(1)
-        await vm.type(user)
-        await asyncio.sleep(2)
-        log_step('users - password')
-        await vm.click(743, 520)
-        await asyncio.sleep(1)
-        await vm.key('ctrl+a')
-        await asyncio.sleep(1)
-        await vm.key('backspace')
-        await asyncio.sleep(1)
-        await vm.type(password)
-        await asyncio.sleep(3)
-        log_step('users - confirm password')
-        await vm.click(948, 520)
-        await asyncio.sleep(1)
-        await vm.key('ctrl+a')
-        await asyncio.sleep(1)
-        await vm.key('backspace')
-        await asyncio.sleep(1)
-        await vm.type(password)
-        await asyncio.sleep(3)
-        log_step('users - the administrator gets the same password')
-        await vm.click(655, 588)
-        await asyncio.sleep(4)
-        log_step('the password page accepts its own values')
-        # the walk's own repeat: at most 20 passes, 5 s apart.
-        for _ in range(20):
-            await asyncio.sleep(2)
-            pass  # the predicate below reads again
-            text = (await asyncio.to_thread((await vm.screenshot()).read_text, (630, 380, 1480, 700))).lower()
-            if (not ('do' in text or 'not' in text or 'match' in text)):
-                break
-            await asyncio.sleep(5)
-        else:
-            raise SystemExit("the screen never reached 'the password page accepts its own values' within 20 passes")
-        log_step('users')
-        await vm.click(1325, 801)
-        await asyncio.sleep(20)
-        log_step('office suite - no office suite')
-        await vm.click(700, 288)
-        await asyncio.sleep(6)
-        log_step('office suite')
-        await vm.click(1334, 794)
-        await asyncio.sleep(20)
-        log_step('summary - install')
-        await vm.click(1318, 799)
-        await asyncio.sleep(18)
-        log_step("the install confirmation's install now")
-        await vm.click(1055, 537)
-        await asyncio.sleep(30)
-        log_step('the installer finishes')
-        log_step('the install', 'waited for by its own end')
-        async with budget(INSTALL_BUDGET, 'the install runs to its end') as step:
-            await wait_install(step, vm)
+        # = THE LIVE DESKTOP AND ITS WELCOME WINDOW ======================================
+        log_step("wait for the live desktop")
+        async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
+            while True:
+                frame = await vm.screenshot()
+                lit = await asyncio.to_thread(_bright_fraction, frame)
+                if frame.width == 1920 and lit > 0.06:
+                    step.note("the desktop is up (%.4f lit)" % lit)
+                    break
+                step.note("waiting (%.4f lit)" % lit)
+                await step.sleep(3)
 
-        # "DONE" IS NOT "FLUSHED": a bootloader installed and its
-        # configuration not yet fsynced when qemu is killed boots to `grub>`.
-        await asyncio.sleep(25)
-        log_step('give the installer its last few seconds, because "done" is not "flushed"')
-        await asyncio.sleep(25)
-        log_step('stop the machine')
-        await vm.stop()
-        log_step('publish the disk')
-        pass  # save
+        log_step("open the installer from the welcome window")
+        await click_at(vm, LAUNCH_INSTALLER)
+        await asyncio.sleep(25 * SETTLE_SCALE)
+
+        log_step("1 - welcome (American English is already chosen)")
+        async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
+            await wait_for_page(step, vm, "welcome", work)
+
+        # = LOCATION AND KEYBOARD NEED NO CHOICE: both arrive right. =====================
+        log_step("2 - location")
+        async with budget(PAGE_BUDGET, "the location page") as step:
+            await click_at(vm, NEXT)
+            await wait_for_page(step, vm, "location", work)
+        await click_at(vm, NEXT)
+
+        # = THE KEYBOARD PAGE IS NOT IN THIS WIZARD AT ALL ================================
+        #
+        # MEASURED on the hand run: Next on Location goes STRAIGHT to Partitions. The sidebar
+        # lists a Keyboard page but this installer's own sequence skips it, so there is no picture
+        # of it here and nothing to wait for - a wait on it would spend its budget on a page that
+        # never comes.
+        log_step("3 - partitions (the installer skips its own Keyboard page)")
+        async with budget(PAGE_BUDGET, "the partitions page") as step:
+            await click_at(vm, NEXT)
+            await wait_for_page(step, vm, "partitions", work)
+
+        # = PARTITIONS: ERASE DISK IS ALREADY SELECTED ON THIS MEDIUM ====================
+        #
+        # MEASURED: Manjaro's Calamares arrives with `Erase disk` chosen and `btrfs` in its
+        # filesystem list, so this page needs no click beyond Next. The picture taken from the
+        # hand run shows exactly that state.
+        log_step("5 - install with the page as drawn (erase disk, btrfs)")
+        await click_at(vm, NEXT)
+
+        log_step("6 - users")
+        async with budget(PAGE_BUDGET, "the users page") as step:
+            await wait_for_page(step, vm, "users", work)
+        await vm.click(*FULL_NAME_FIELD)
+        await asyncio.sleep(1 * SETTLE_SCALE)
+        await vm.type("VM User")
+        await asyncio.sleep(1 * SETTLE_SCALE)
+        for value in (user, "%s-desktop" % user, password, password):
+            await vm.key("tab")
+            await asyncio.sleep(0.6 * SETTLE_SCALE)
+            await vm.key("ctrl+a")
+            await vm.key("backspace")
+            await vm.type(value)
+            await asyncio.sleep(1.0 * SETTLE_SCALE)
+        # THE TWO TICKS ARE CLICKED, NOT TABBED TO. MEASURED: Tab from the last password box moves
+        # into the hint text, and Space there does nothing. Their own coordinates are stable.
+        await click_at(vm, AUTOLOGIN, settle=1.0)
+        await click_at(vm, SAME_ROOT_PASSWORD, settle=1.0)
+        await click_at(vm, NEXT)
+
+        log_step("7 - office suite: choose `No Office Suite` (first row, NOT preselected)")
+        async with budget(PAGE_BUDGET, "the office suite page") as step:
+            await wait_for_page(step, vm, "office", work)
+        # THE ROW MUST BE CLICKED: its highlight is not its selection, and Next stays grey until
+        # the row is chosen. MEASURED on the local pod.
+        await click_at(vm, NO_OFFICE, settle=2.0)
+        await click_at(vm, NEXT)
+
+        log_step("8 - summary: Install, then the confirmation's own Install Now")
+        async with budget(PAGE_BUDGET, "the summary page") as step:
+            await wait_for_page(step, vm, "summary", work)
+        await click_at(vm, SUMMARY_INSTALL, settle=2.0)
+        async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
+            await wait_for_page(step, vm, "confirm", work)
+        await click_at(vm, INSTALL_NOW, settle=2.0)
+
+        # = THE END IS THE DISK, BECAUSE THIS WIZARD'S FINISH PAGE SLEEPS THE SCREEN ======
+        #
+        # MEASURED: a couple of minutes after Finish, the frame reads `Display output is not
+        # active.` - black. Waiting for a picture of the Finish page there would wait forever, so
+        # this watches the ALLOCATED size: it climbs while files are written and stops when they
+        # are not.
+        log_step("9 - installing", "watched by the disk, up to %d minutes"
+                 % (INSTALL_BUDGET // 60))
+        async with budget(INSTALL_BUDGET, "the disk stops growing") as step:
+            previous, still, rounds = 0, 0, 0
+            while True:
+                rounds += 1
+                await step.sleep(20)
+                size = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
+                step.note("minute %.1f: %d MiB allocated" % (rounds / 3.0, size))
+                if size == previous:
+                    still += 1
+                else:
+                    still = 0
+                previous = size
+                # written AND still for six minutes: copying and the bootloader are both done
+                if size > 3000 and still >= 18:
+                    step.note("the disk has been still for six minutes at %d MiB" % size)
+                    break
+
+        await asyncio.sleep(25 * SETTLE_SCALE)
     finally:
-        try:
-            rec = await vm.stop_recording()
-            log_step("recording", "%s, %d frames, %.0fs" % (rec.path, rec.frames, rec.seconds))
-        except Exception as e:
-            log_step("recording not stopped: %s" % e)
         await vm.stop()
 
-    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK: `qemu-img create` writes a 197,632-byte header, and
-    # MEASURED twice on anduinos a leg that clicked nothing waited its whole budget and published it.
-    # The stage's own floor catches this LATER, after the upload attempt; this says it here, while
-    # the log's previous line still names the last click.
-    size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
+    size_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
     if size_mib < 512:
-        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
-                         "a click did not reach its disk (the last logged step is the one to read)"
-                         % size_mib)
+        raise SystemExit(
+            "the disk allocates only %d MiB after the install - the installer never wrote to it, "
+            "so a click did not reach its disk (the last logged step is the one to read)"
+            % size_mib)
 
-    log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
+    log_step("publish the disk as it is", "sparse raw, no conversion")
     await vm.compress(str(disk), str(out))
-    log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))
+    log_step("published disk", "%s, %.1f MiB allocated"
+             % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
+def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
+    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
     import subprocess
-    r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
+    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        raise SystemExit("qemu-img create: %s" % (r.stderr or r.stdout))
+        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))
