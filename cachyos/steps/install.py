@@ -68,6 +68,17 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 # it differ by 0.0097 - below the threshold, because the dialog covers most of what changed. Over
 # (380,210)-(1900,900) the closest pair of DIFFERENT pages is 0.0150.
 PAGE_RECT = (380, 210, 1900, 900)
+# AND THE ORDINARY PAGES ARE JUDGED BY THE INSTALLER'S OWN SIDEBAR.
+#
+# MEASURED on run 46323979713: the wizard DID open - the uploaded frame is `Welcome to the CachyOS
+# installer` with the language combo and the nine step tabs - and it compared at 0.0107, JUST over
+# the threshold, because THE WINDOW IS NOT AT THE SAME PLACE AS IN THE PICTURE (it spans x 408..1508
+# there, and the reference was cut from a frame where it did not).
+#
+# The sidebar names each step and highlights the current one; it does not scroll, and it is the one
+# part of this window whose content cannot vary with a locale. Over (400,300)-(540,800) the closest
+# two different pages are 0.0193 apart.
+SIDEBAR_RECT = (400, 300, 540, 800)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 # AND THE CONFIRMATION IS COMPARED OVER ITS OWN BOX, like endeavour's. Measured: the dialog spans
@@ -169,7 +180,7 @@ async def press(vm: AsyncEasyVM, point) -> None:
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    rect = CONFIRM_RECT if name == "confirm" else PAGE_RECT
+    rect = CONFIRM_RECT if name == "confirm" else SIDEBAR_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
                               rect, threshold=PIXEL_THRESHOLD)
 
@@ -287,7 +298,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 log_step("  the wizard is not up; clicking Launch installer again (attempt %d)"
                          % attempt)
             before = await vm.screenshot()
-            await click_at(vm, LAUNCH_INSTALLER)
+            await press(vm, LAUNCH_INSTALLER)
             try:
                 async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
                     await wait_for_page(step, vm, "welcome", work)
