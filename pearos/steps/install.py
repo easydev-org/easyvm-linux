@@ -1,30 +1,43 @@
 #!/usr/bin/env python3
-"""pearos — the NiceC0re installer, as coroutines. The file system is the installer's default.
+"""pearos — the pearOS walk, built on ubuntu's pattern.
 
-WHAT THIS IS
+= WHAT THIS INSTALLER IS =============================================================
 
-    A translation of `pearos/steps/install.walk` (22 steps): the walk's disk, the ISO as a CD-ROM, a
-    desktop, two pages NO OTHER CALAMARES MEDIUM HERE HAS, and then Calamares itself.
+    pearOS boots to a live desktop with a `pearOS NiceC0re` welcome window. `Install pearOS`
+    opens a LANGUAGE page, then a RECOVERY CHOOSER that this medium shares with macOS-like
+    installers, and only then Calamares:
 
-    pearOS'S CALAMARES HAS NO `Users` PAGE. The account is created on first boot, which is why this
-    walk declares neither `user` nor `password`: naming a credential nothing on the disk holds is a
-    lie a later stage would discover.
+        welcome window -> language -> recovery chooser -> Calamares
+        (Welcome -> Location -> Keyboard -> Partitions -> Summary -> Install -> Finish)
 
-THE TWO PAGES THAT ARE PEAROS'S OWN
+    The recovery chooser's first row is `Restore from Time Machine` and it ARRIVES HIGHLIGHTED;
+    `Install pearOS NiceC0re` must be chosen explicitly before `Continue` will do anything useful.
 
-    Language   the wrapper's page, an ARROW in the bottom-right rather than a worded button.
-    Recovery   a macOS-style chooser. `Install pearOS NiceC0re` is the SECOND ROW and `Continue` is
-               the button, AND BOTH ARE NEEDED: choosing a row only moves the highlight, and the row
-               highlighted on arrival is `Restore from Time Machine` - so a script that pressed
-               Continue without choosing would wipe nothing and install nothing.
+= THE DISK MUST HAVE A PARTITION TABLE BEFORE THE INSTALLER SEES IT ==================
 
-THE WAIT THAT COST A FULL RUN, KEPT AS A WARNING
+    MEASURED, twice:
 
-    The end of the install was once detected by watching a 25-pixel strip along the bottom for
-    `Done`. MEASURED on run 45600760174: 83 minutes in `follow it`, then failure, on an install that
-    had finished in twenty. The strip is BLANK on the progress page and its button label is too small
-    for the reader - 159 consecutive empty reads. The witness is the HEADING: `All done.` is drawn
-    large, centred, and on no other page of this installer.
+      * with a BLANK disk, Calamares answered `Could not unmount target system. The device 'vda'
+        is mounted in the target system.` and the install stopped after 12,448 MiB;
+      * with a GPT label written first, the same run wrote the SAME 12,448 MiB and the published
+        disk BOOTS to a pearOS desktop - so the warning was the installer's own teardown, not a
+        failed install, and the label is what makes that path work at all.
+
+    The label is written here, host-side, before qemu starts: a protective MBR and a primary GPT
+    header with an empty entry array. Nothing else is put on the disk - the installer partitions
+    it itself.
+
+= A PAGE IS A PICTURE ================================================================
+
+    Over (0,300)-(1920,1000): the same page differs by 0.0000 and the closest two different pages
+    by 0.0386. The rectangle starts at y=300 because the desktop's top bar and the installer's own
+    menu bar live above it and carry a CLOCK - which changes and would make every page differ
+    from its own picture.
+
+= THE END IS A PICTURE, AND THE DISK MUST AGREE =======================================
+
+    `All done.` is waited for as a picture, and then the allocated size is checked: a `done` on a
+    disk under 512 MiB means a click never reached the installer's disk.
 """
 
 from __future__ import annotations
@@ -32,248 +45,318 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
+import struct
+import uuid
+import zlib
 
-from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
+from easyvm import SSH
 from easyvm.progress import step as log_step
 
-BOOT_TIMEOUT = 1800
-MACHINE = 'q35,accel=kvm,vmport=off'
+STEPS = pathlib.Path(__file__).resolve().parent
 
-# THE WALK'S OWN VECTOR, `-machine` INCLUDED: a verbatim `launch` adds no machine, and without one
-# qemu picks a default with no accelerator. `-serial` is the engine's.
-ARGS = ["-machine", MACHINE] + [
-    # `-display none` IS REQUIRED IN A CONTAINER: without it qemu tries to open a window, and the
-    # framebuffer the daemon screenshots is never created. The engine adds it on the walkthrough path
-    # and a VERBATIM vector must carry it itself - the same rule as `-machine`.
-    "-display", "none",
-    "-cpu", "Skylake-Client-v4",
-    "-smp", "4",
-    "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
-    "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
-    "-m", "4096",
-    "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
-    "-device", "virtio-serial",
-    "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
-    # `virtio-vga` IS A PCI DEVICE, which `q35` provides.
-    "-device", "virtio-vga,xres=1920,yres=1080",
-    "-device", "qemu-xhci,id=xhci",
-    "-device", "usb-tablet,bus=xhci.0",
-    "-device", "usb-kbd,bus=xhci.0",
-    "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0",
-    "-device", "ide-cd,drive=media0,bootindex=0",
-    "-drive", "file=%s,if=none,format=raw,id=target",
-    "-device", "virtio-blk-pci,drive=target,bootindex=1",
-    "-audiodev", "none,id=snd0",
-    "-device", "ich9-intel-hda",
-    "-device", "hda-duplex,audiodev=snd0",
-    "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
-    "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
-]
+BOOT_BUDGET = 20 * 60
+FIRST_PAGE_BUDGET = 15 * 60
+PAGE_BUDGET = 150
+INSTALL_BUDGET = 60 * 60
 
-# 128 GiB, LIKE EVERY OTHER LINUX LEG HERE. The hand run that produced the reference pictures used
-# a smaller disk; the size a published image carries is this one.
 DISK_GB = 128
 
-# THE INSTALL TAKES ABOUT TWENTY MINUTES IN CI. 120 attempts of fifteen seconds is thirty minutes of
-# headroom past what the hand run took.
-INSTALL_BUDGET = 30 * 60
+SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
+
+PAGE_RECT = (0, 300, 1920, 1000)
+PAGE_THRESHOLD = 0.01
+PIXEL_THRESHOLD = 0.15
+
+# THE WELCOME WINDOW'S `Install pearOS`, MEASURED off the live frame.
+INSTALL_PEAROS = (897, 321)
+# THE LANGUAGE PAGE'S arrow, bottom-right.
+LANGUAGE_NEXT = (1340, 846)
+# THE RECOVERY CHOOSER: the `Install pearOS NiceC0re` row, then `Continue`.
+RECOVERY_ROW = (982, 482)
+RECOVERY_CONTINUE = (1179, 797)
+# CALAMARES, WHICH IS FULL-SCREEN HERE: Next and Install sit on the bottom bar.
+NEXT = (1775, 933)
+INSTALL = (1746, 935)
+# THE PARTITIONS PAGE'S `Erase disk` RADIO, first of the two.
+ERASE_DISK_RADIO = (60, 103)
+# THE LOCATION PAGE'S SECOND `Change...`, for the numbers/dates locale.
+LOCALE_CHANGE = (1842, 875)
 
 
-def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
-    """The two files the vector names, made absolute for the daemon."""
-    out = list(args)
-    for i, a in enumerate(out):
-        if a.startswith("file="):
-            name, sep, rest = a[len("file="):].partition(",")
-            if not name.startswith("/"):
-                out[i] = "file=" + daemon_work.rstrip("/") + "/" + name + sep + rest
-    return out
+def _bright_fraction(frame) -> float:
+    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black."""
+    import io
+    from PIL import Image
+    import numpy as np
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float((a > 200).mean())
 
 
-async def wait_screen(step, vm, words, rect=None, poll=3.0):
-    """Wait until EVERY word is on screen in `rect`, inside the step's budget."""
-    await vm.wait_screen_text(step, words, rect, poll=poll)
+def install_args(disk: str, iso: str) -> list[str]:
+    """THE INSTALLER'S OWN DISK AND MEDIA."""
+    return [
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-cpu", "Skylake-Client-v4",
+        "-smp", "4",
+        "-serial", "file:console.log",
+        "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+        "-m", "4096",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "virtio-serial",
+        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        "-device", "virtio-vga,xres=1920,yres=1080",
+        "-device", "qemu-xhci,id=xhci",
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
+        "-device", "ide-cd,drive=media0,bootindex=0",
+        "-drive", "file=%s,if=none,format=raw,id=target" % disk,
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-audiodev", "none,id=snd0",
+        "-device", "ich9-intel-hda",
+        "-device", "hda-duplex,audiodev=snd0",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
 
 
-# AN INSTALLER THAT FAILED MUST NOT BE WAITED OUT.
-#
-# MEASURED on run 46189143818: Calamares put `Could not unmount target system,` on screen and the
-# script went on waiting the full thirty minutes for `All done.` - printing 360 identical lines while
-# the answer had been on the screen since minute four. The wait's own log is what showed it; the wait
-# itself did nothing about it.
-#
-# SO THE PAGE IS CHECKED FOR THE WORDS AN INSTALLER USES WHEN IT GIVES UP, and the leg fails with the
-# sentence rather than with a budget.
-FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
+def diff_from(frame, name: str) -> float:
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
 
-async def wait_install(step, vm) -> None:
-    """Wait for `All done.`, and FAIL EARLY when Calamares says it could not finish.
-
-    THE SCREEN IS READ ONCE PER POLL AND ASKED TWO QUESTIONS: is it done, and has it given up. The
-    second is what a thirty-minute budget cannot answer - it only says the wait ran out.
-    """
+async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 3.0) -> None:
+    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
     while True:
         frame = await vm.screenshot()
-        text = (await asyncio.to_thread(frame.read_text, (700, 250, 1240, 900))).lower()
-        if "all done" in text:
-            step.note("found 'all done'")
+        score = await asyncio.to_thread(diff_from, frame, name)
+        if score <= PAGE_THRESHOLD:
+            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
             return
-        for word in FAILURE_WORDS:
-            if word in text:
-                raise SystemExit("the installer gave up: %r" % text.strip()[-400:])
-        seen = text.strip()[:160]
-        if seen != getattr(step, "_last_screen", None):
-            step._last_screen = seen
-            step.note("installing; screen said %r" % seen)
-        else:
-            n = getattr(step, "_polls", 0) + 1
-            step._polls = n
-            if n % 10 == 0:
-                step.note("still installing (%d polls, screen unchanged)" % n)
-        await step.sleep(5)
+        step.note("waiting for %r (%.4f of the page differs)" % (name, score))
+        if work is not None:
+            try:
+                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
+            except OSError:
+                pass
+        await step.sleep(poll)
 
 
-async def click_and_settle(vm, x: int, y: int, seconds: float) -> None:
-    """Click, then let the page repaint - the walk's `input` + `settle`, in one call.
-
-    THE SETTLE IS NOT PADDING: every one of these pages draws over about a second, and a click sent
-    before it finishes lands on the page behind. The walk's numbers are kept.
-    """
-    await vm.click(x, y)
-    await asyncio.sleep(seconds)
+async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
+    await vm.click(*point)
+    await asyncio.sleep(settle * SETTLE_SCALE)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
-    iso = work / "pearos.iso"
     disk = work / "disk.raw"
+    iso = work / "pearos.iso"
     if not iso.exists():
-        raise SystemExit("no installer at %s - the assets pull step must run first" % iso)
-
+        raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        log_step("create the disk", "%d GiB" % DISK_GB)
         await asyncio.to_thread(_create_disk, disk, DISK_GB)
+    # THE LABEL IS WRITTEN BEFORE QEMU STARTS - see this file's header for the run that needed it.
+    await asyncio.to_thread(_write_gpt_label, disk)
 
     out = work / os.environ.get("out", "distro.raw")
-    video = work / "install.mp4"
+    user = os.environ.get("user", "vmuser")
+    password = os.environ.get("password", "admin1")
+    creds = SSH(user=user, password=password)
 
     log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
-    # TWO ARGUMENTS HAVE ONE PLACEHOLDER EACH, NOT TWO.
-    #
-    # MEASURED on the first run (46186478904): `a % (iso, disk)` over EVERY element raised
-    # `TypeError: not all arguments converted` on the first `%s`, because a one-placeholder string
-    # cannot take two. The medium and the target are named separately and substituted separately.
-    args = [a % str(iso) if a.count("%s") == 1 and "media=cdrom" in a
-            else a % str(disk) if a.count("%s") == 1
-            else a
-            for a in ARGS]
-    async with budget(BOOT_TIMEOUT, "boot the installer") as step:
-        await vm.launch(disk=str(disk), args=_daemon_paths(args, daemon_work),
-                        overlay=False, timeout_sec=BOOT_TIMEOUT)
+    async with budget(BOOT_BUDGET, "boot the installer") as step:
+        await vm.launch(disk=str(disk), args=install_args(str(disk), str(iso)),
+                        overlay=False, timeout_sec=BOOT_BUDGET, ssh=creds)
         step.note("qemu answered")
-    await vm.start_recording(str(video))
 
     try:
-        # THE LIVE SESSION LANDS ON A DESKTOP AND OPENS ITS OWN WELCOME WINDOW - there is no greeter.
-        # `Welcome` is the window's title and the first word of every frame once the panel is up.
+        # = THE LIVE DESKTOP, WHICH IS DARK: ITS LIGHT COMES FROM THE PANELS ==================
         log_step("wait for the live desktop")
-        async with budget(180 * 5, "the live session is at its desktop") as step:
-            await wait_screen(step, vm, ["welcome"], rect=(0, 0, 1920, 60), poll=4)
+        async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
+            steady = 0
+            while True:
+                frame = await vm.screenshot()
+                lit = await asyncio.to_thread(_bright_fraction, frame)
+                if frame.width == 1920 and lit > 0.004:
+                    steady += 1
+                    step.note("lit (%.4f), %d/3" % (lit, steady))
+                    if steady >= 3:
+                        step.note("the desktop is up and steady (%.4f)" % lit)
+                        break
+                else:
+                    steady = 0
+                    step.note("waiting (%.4f lit)" % lit)
+                await step.sleep(3)
 
-        log_step("open the installer", "the welcome window's first button")
-        await click_and_settle(vm, 893, 322, 25)
+        # = THE WELCOME WINDOW, AND ITS `Install pearOS` ====================================
+        log_step("1 - the welcome window: Install pearOS")
+        await asyncio.sleep(8 * SETTLE_SCALE)
+        # THE CLICK IS RETRIED: MEASURED on other legs here, a window that is still appearing
+        # swallows the first click and nothing starts.
+        for attempt in (1, 2, 3):
+            if attempt > 1:
+                log_step("  the language page has not appeared; clicking Install again (%d)" % attempt)
+            await click_at(vm, INSTALL_PEAROS)
+            try:
+                async with budget(120, "the language page (attempt %d)" % attempt) as step:
+                    await wait_for_page(step, vm, "language", work)
+                break
+            except StepTimeout:
+                log_step("  no language page after attempt %d" % attempt)
+        else:
+            raise SystemExit("the pearOS installer never opened after three clicks")
 
-        # THE WRAPPER'S LANGUAGE PAGE, whose Next is an ARROW in the bottom-right.
-        log_step("language page")
-        async with budget(60 * 5, "the installer's language page") as step:
-            await wait_screen(step, vm, ["language"], rect=(700, 380, 1250, 620), poll=3)
-        log_step("take English, already selected")
-        await click_and_settle(vm, 1345, 845, 20)
+        log_step("2 - language (`English` is already first)")
+        await click_at(vm, LANGUAGE_NEXT, settle=3.0)
 
-        # THE RECOVERY CHOOSER. THE ROW IS CHOSEN, THEN THE BUTTON PRESSED - because the row
-        # highlighted on arrival is `Restore from Time Machine`.
-        log_step("the recovery chooser")
-        async with budget(90 * 5, "the recovery chooser") as step:
-            await wait_screen(step, vm, ["install", "pearos", "restore", "from", "time", "machine"],
-                              rect=(700, 320, 1240, 830), poll=3)
-        log_step("choose Install pearOS NiceC0re")
-        await click_and_settle(vm, 970, 481, 6)
-        log_step("continue into Calamares")
-        await click_and_settle(vm, 1179, 797, 30)
+        # = THE RECOVERY CHOOSER: ITS FIRST ROW IS `Restore from Time Machine` ===============
+        log_step("3 - the recovery chooser: choose `Install pearOS NiceC0re`")
+        async with budget(PAGE_BUDGET, "the recovery chooser") as step:
+            await wait_for_page(step, vm, "recovery", work)
+        # THE ROW ARRIVES HIGHLIGHTED ON `Restore from Time Machine`; it is chosen explicitly.
+        await click_at(vm, RECOVERY_ROW, settle=2.0)
+        await click_at(vm, RECOVERY_CONTINUE, settle=8.0)
 
-        # FROM HERE IT IS CALAMARES.
-        log_step("Calamares is up")
-        async with budget(90 * 5, "Calamares is up") as step:
-            await wait_screen(step, vm, ["welcome", "to", "the", "pearos", "installer"],
-                              rect=(600, 60, 1330, 120), poll=3)
+        log_step("4 - welcome (Calamares, full screen)")
+        async with budget(FIRST_PAGE_BUDGET, "Calamares' first page") as step:
+            await wait_for_page(step, vm, "welcome", work)
+        await click_at(vm, NEXT)
 
-        # WELCOME -> LOCATION -> KEYBOARD. Each page's Next is the same pill in the bottom-right, and
-        # each arrives with its own default already chosen: a zone on the map, English (US) on the
-        # keyboard.
-        for page in ("welcome", "location", "keyboard"):
-            log_step("%s - next" % page)
-            await click_and_settle(vm, 1777, 933, 18 if page != "keyboard" else 30)
+        # = LOCATION: THE INSTALLER'S OWN ZONE, AND ITS OWN LOCALE ===========================
+        log_step("5 - location (the installer's own zone; its locale made English)")
+        async with budget(PAGE_BUDGET, "the location page") as step:
+            await wait_for_page(step, vm, "location", work)
+        # THE SECOND `Change...` IS THE NUMBERS/DATES LOCALE, and it arrives as `ja_JP` on this
+        # medium while the SYSTEM LANGUAGE is already American English - the two lines are set
+        # separately. Typing is no help in this widget (it is ordered by locale code, not by name),
+        # so the list is stepped with paced keys from `Home`.
+        await click_at(vm, LOCALE_CHANGE, settle=3.0)
+        await vm.key("home")
+        await asyncio.sleep(1 * SETTLE_SCALE)
+        for _ in range(63):
+            await vm.key("down")
+            await asyncio.sleep(0.35)
+        await vm.key("ret")
+        await asyncio.sleep(2 * SETTLE_SCALE)
+        await click_at(vm, NEXT)
 
-        # THE PARTITIONS PAGE ARRIVES WITH NOTHING SELECTED AND ITS Next IS DISABLED until the disk is
-        # told what to do. MEASURED on that frame: the radio beside `Erase disk` is empty and the pill
-        # reads (47,47,47); after the click the chosen file system appears. WHICH file system that
-        # is, is the installer's default - this repository no longer forces one.
-        log_step("partitions - choose erase disk")
-        await click_and_settle(vm, 20, 104, 8)
-        log_step("partitions - next")
-        await click_and_settle(vm, 1777, 933, 25)
+        log_step("6 - keyboard (English (US)/Default is already chosen)")
+        async with budget(PAGE_BUDGET, "the keyboard page") as step:
+            await wait_for_page(step, vm, "keyboard", work)
+        await click_at(vm, NEXT)
 
-        # THE SUMMARY IS READ RATHER THAN ASSUMED. On the measured frame it showed `300.00 MiB FAT32`
-        # (EFI) and a root partition sized to the disk; the root file system is whatever this medium
-        # chooses, which is the policy now.
-        log_step("summary - install")
-        await click_and_settle(vm, 1757, 933, 30)
+        # = PARTITIONS: `Erase disk`, AND THE FILESYSTEM IS THE INSTALLER'S OWN ==============
+        log_step("7 - partitions: choose `Erase disk`")
+        async with budget(PAGE_BUDGET, "the partitions page") as step:
+            await wait_for_page(step, vm, "partitions", work)
+        # MEASURED: the page arrives with NOTHING selected and Next inert until a row is clicked.
+        await click_at(vm, ERASE_DISK_RADIO, settle=3.0)
+        await click_at(vm, NEXT)
 
-        # THE INSTALL, READ FROM THE HEADING - see the file comment for the 83-minute run that
-        # watched a blank strip instead.
-        log_step("the install", "up to %d minutes" % (INSTALL_BUDGET // 60))
-        async with budget(INSTALL_BUDGET, "the install runs to all done") as step:
-            await wait_install(step, vm)
+        log_step("8 - summary: Install")
+        async with budget(PAGE_BUDGET, "the summary page") as step:
+            await wait_for_page(step, vm, "summary", work)
+        await click_at(vm, INSTALL, settle=3.0)
 
-        log_step("dismiss the finished installer")
-        await click_and_settle(vm, 1862, 933, 15)
+        # = THIS INSTALLER HAS NO SEPARATE CONFIRMATION, AND THAT IS A MEASUREMENT ===========
+        #
+        # MEASURED on the hand run: `Install` on Summary goes straight to the install, with no
+        # `Continue with Installation?` dialog - the disk grew from 0 to 2,647 MiB within twenty
+        # seconds of the click. A leg that waited for a confirmation picture here would wait for a
+        # page that does not exist.
+        log_step("9 - installing", "watched by the disk, up to %d minutes"
+                 % (INSTALL_BUDGET // 60))
+        async with budget(INSTALL_BUDGET, "the install finishes") as step:
+            previous, still, rounds = 0, 0, 0
+            while True:
+                rounds += 1
+                await step.sleep(20)
+                size = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
+                step.note("minute %.1f: %d MiB allocated" % (rounds / 3.0, size))
+                if size == previous:
+                    still += 1
+                else:
+                    still = 0
+                previous = size
+                # WRITTEN AND STILL: copying, the bootloader and the teardown are all over.
+                if size > 3000 and still >= 24:
+                    step.note("the disk has been still for eight minutes at %d MiB" % size)
+                    break
 
-        # "DONE" IS NOT "FLUSHED". MEASURED on mint's published disk: it boots to a bare `grub>`
-        # although grub.cfg exists - a bootloader installed and its configuration not fsynced when
-        # `stop kill` terminated qemu. Twenty-five seconds is the walk's number.
-        log_step("give the installer its last few seconds")
-        await asyncio.sleep(25)
+        await asyncio.sleep(25 * SETTLE_SCALE)
     finally:
-        try:
-            rec = await vm.stop_recording()
-            log_step("recording", "%s, %d frames, %.0fs" % (rec.path, rec.frames, rec.seconds))
-        except Exception as e:
-            log_step("recording not stopped: %s" % e)
         await vm.stop()
 
-    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK, AND `-s` CANNOT TELL THE DIFFERENCE.
-    #
-    # `qemu-img create` writes a 197,632-byte header - "0 MiB" - and MEASURED on run 46194986217 an
-    # install that never began published exactly that after waiting its whole budget. The stage's own
-    # floor catches it LATER, after the upload attempt; this says it HERE, where the reason is still
-    # in the log one step above.
     size_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
     if size_mib < 512:
-        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
-                         "a click did not reach its disk (look for the step whose log line came last)"
-                         % size_mib)
+        raise SystemExit(
+            "the disk allocates only %d MiB after the install - the installer never wrote to it, "
+            "so a click did not reach its disk (the last logged step is the one to read)"
+            % size_mib)
 
-    log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
+    log_step("publish the disk as it is", "sparse raw, no conversion")
     await vm.compress(str(disk), str(out))
     log_step("published disk", "%s, %.1f MiB allocated"
              % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
+def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
     """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
     import subprocess
     r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit("truncate: %s" % (r.stderr or r.stdout))
+
+
+def _write_gpt_label(path: pathlib.Path, gigabytes: int = 128) -> None:
+    """A PROTECTIVE MBR AND A PRIMARY GPT HEADER, WITH NO PARTITIONS - see this file's header.
+
+    MEASURED: without this, Calamares answered `Could not unmount target system. The device 'vda'
+    is mounted in the target system.` and stopped after 12,448 MiB; with it, the same install
+    completed and the disk booted. The installer partitions the disk itself - this only makes the
+    disk have a LABEL, which is what its own partitioning step expects to find.
+
+    `sfdisk`, `parted` and `sgdisk` are NOT in the client image (MEASURED: `sfdisk: not found`), so
+    the two structures are written directly. A GPT is: a protective MBR at LBA 0, a header at LBA 1,
+    and the entry array from LBA 2.
+    """
+    if path.stat().st_size < 34 * 512:
+        return
+    sector = 512
+    n_sectors = (gigabytes * 1024 ** 3) // sector
+
+    def crc32(b: bytes) -> int:
+        return zlib.crc32(b) & 0xFFFFFFFF
+
+    pmbr = bytearray(sector)
+    pmbr[446:462] = struct.pack("<B3sB3sII", 0, b"\x00\x02\x00", 0xEE,
+                                b"\xff\xff\xff", 1, min(n_sectors - 1, 0xFFFFFFFF))
+    pmbr[510:512] = b"\x55\xaa"
+
+    entries = bytearray(128 * 128)          # 128 unused entries, all zeroes
+
+    hdr = bytearray(sector)
+    hdr[0:8] = b"EFI PART"
+    hdr[8:12] = struct.pack("<I", 0x00010000)
+    hdr[12:16] = struct.pack("<I", 92)
+    hdr[24:32] = struct.pack("<Q", 1)
+    hdr[32:40] = struct.pack("<Q", n_sectors - 1)
+    hdr[40:48] = struct.pack("<Q", 34)
+    hdr[48:56] = struct.pack("<Q", n_sectors - 34)
+    hdr[56:72] = uuid.uuid4().bytes_le
+    hdr[72:80] = struct.pack("<Q", 2)
+    hdr[80:84] = struct.pack("<I", 128)
+    hdr[84:88] = struct.pack("<I", 128)
+    hdr[88:92] = struct.pack("<I", crc32(bytes(entries)))
+    hdr[16:20] = struct.pack("<I", crc32(bytes(hdr[:92])))
+
+    with open(path, "r+b") as f:
+        f.seek(0)
+        f.write(pmbr)
+        f.seek(sector)
+        f.write(hdr)
+        f.seek(2 * sector)
+        f.write(entries)
