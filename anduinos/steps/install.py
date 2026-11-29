@@ -58,9 +58,10 @@ PAGE_BUDGET = 90
 # partitioning, btrfs, the bootloader - under ten. Forty minutes is the slow end.
 INSTALL_BUDGET = 40 * 60
 
-# THIS INSTALLER REFUSES A DISK SMALLER THAN 64 GiB - MEASURED on a 24 GiB disk, where the page
-# drew the row with a red `Too small`.
-DISK_GB = 64
+# 128 GiB, LIKE EVERY OTHER LINUX LEG HERE. This installer refuses anything below 64 GiB -
+# MEASURED on a 24 GiB disk, where the page drew the row with a red `Too small` - so 64 was the
+# floor it needed; the uniform size is what this repository uses now.
+DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 

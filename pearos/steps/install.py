@@ -70,8 +70,9 @@ ARGS = ["-machine", MACHINE] + [
     "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
 ]
 
-# THE DISK THE HAND RUN USED, AND THE SIZE THE SUMMARY REPORTED BACK.
-DISK_GB = 40
+# 128 GiB, LIKE EVERY OTHER LINUX LEG HERE. The hand run that produced the reference pictures used
+# a smaller disk; the size a published image carries is this one.
+DISK_GB = 128
 
 # THE INSTALL TAKES ABOUT TWENTY MINUTES IN CI. 120 attempts of fifteen seconds is thirty minutes of
 # headroom past what the hand run took.

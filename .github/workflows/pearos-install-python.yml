@@ -74,7 +74,7 @@ jobs:
       group: pearos-python
       disks_repository: ${{ inputs.disks_repository }}
       # A 40 GiB sparse disk, a 3.4 GiB ISO, the compressed result and the video.
-      disk_gb: "40"
+      disk_gb: "128"
       user: vmuser
       password: admin1
       stages: |

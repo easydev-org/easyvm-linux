@@ -286,26 +286,33 @@ def test_the_disk_is_the_size_the_walk_names():
     IT APPLIES TO THE GENERATED LEGS AND TO THE WORKFLOW: `stage-python.yml`'s `disk_gb` creates the
     file the script boots, so a workflow that says 40 for a walk that says 64 is the same bug one
     layer up.
+
+    AND THE SIZE IS NOW ONE NUMBER FOR EVERY LINUX LEG: 128 GiB. A walk's `size` line is the
+    FLOOR that leg's installer needs - anduinos refuses anything under 64, and a 40 GiB disk there
+    drew the capacity warning quoted above - not the size this repository ships. The rule the walk
+    was protecting is still held below: no leg may go BELOW what its installer demands.
     """
     import re
     import yaml
     for d in LEGS + HAND_WRITTEN:
-        walk = (HERE / d / "steps/install.walk").read_text()
-        m = re.search(r"^\s*size\s+(\d+)", walk, re.M)
-        if not m:
-            continue                         # mint's ubiquity and others do not create a disk
-        want = int(m.group(1))
+        walk_path = HERE / d / "steps" / "install.walk"
+        if not walk_path.exists():
+            continue
+        m = re.search(r"^\s*size\s+(\d+)", walk_path.read_text(), re.M)
+        floor = int(m.group(1)) if m else 0
         src = _src(d)
         g = re.search(r"^DISK_GB = (\d+)", src, re.M)
         if g is None:
             continue        # ubuntu's older file names its disk differently; its own run covers it
         got = int(g.group(1))
-        assert got == want, "%s: walk says %d GiB, install.py says %d" % (d, want, got)
+        assert got >= floor, "%s: install.py says %d GiB, below the %d GiB its installer needs" \
+                             % (d, got, floor)
+        assert got == 128, "%s: install.py says %d GiB; every Linux leg ships 128" % (d, got)
         wf_path = HERE / ".github" / "workflows" / ("%s-install-python.yml" % d)
         if wf_path.exists():
             wf = yaml.safe_load(wf_path.read_text())
             wf_gb = int(str(wf["jobs"]["install"]["with"]["disk_gb"]))
-            assert wf_gb == want, "%s: workflow says %d GiB, walk says %d" % (d, wf_gb, want)
+            assert wf_gb == 128, "%s: workflow says %d GiB; every Linux leg ships 128" % (d, wf_gb)
 
 
 def test_no_install_opens_a_terminal():
