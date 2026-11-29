@@ -71,7 +71,24 @@ PAGE_RECT = (0, 200, 1900, 620)
 # the title and the first lines under it, which is where its own differences live (rows 342-361
 # against the Users page). Over (0,250)-(1900,500) the closest two different pages differ by
 # 0.0157.
-SUMMARY_RECT = (0, 250, 1900, 500)
+# THE SUMMARY PAGE IS JUDGED BY ITS SIDEBAR, AND THE MEASUREMENT IS WHY.
+#
+# MEASURED on run 46315773722: the page was reached (0.0285 of the CONTENT differed) and the failing
+# frame was 122,004 bytes against the reference's 121,480 - the same page, not a black one. What
+# differed was the TEXT: this leg's reference was cut from a frame taken BEFORE the numbers/dates
+# locale was made English, so its Location block still reads `日本語 (日本)` while the runner's page
+# reads `American English (United States)`. A content comparison can never accept that, and the
+# right answer is not a looser threshold but a region the locale does not touch.
+#
+# THE SIDEBAR IS THAT REGION. It names the step and highlights it, it is not scrolled, and over
+# (0,60)-(200,620) the summary page differs from EVERY other page by 0.141 or more.
+#
+# IT DOES NOT TELL SUMMARY FROM THE CONFIRMATION, and the measurement says why: the confirmation is
+# a MODAL DRAWN ON TOP OF THE SUMMARY PAGE, so outside the dialog the two frames are the same
+# picture and compare at 0.0000. THAT IS FINE HERE BECAUSE OF THE ORDER: summary is waited for
+# BEFORE `Install` is pressed, and the dialog cannot exist until it is. The confirmation is then
+# recognised over ITS OWN box, where it differs from the summary beneath it by 0.0579.
+SUMMARY_RECT = (0, 60, 200, 620)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
