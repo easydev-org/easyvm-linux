@@ -154,12 +154,29 @@ def install_args(disk: str, iso: str) -> list[str]:
 PROFILE_SHIFT = 24
 PROFILE_THRESHOLD = 0.01
 
+# AND WHAT THE PROFILE IS TAKEN OVER IS THE SIDEBAR, NOT THE PAGE'S OWN TEXT.
+#
+# MEASURED on run 46319608639: `welcome` passed at 0.0000 - so the profile and its drift allowance
+# do work - and `location` then sat at 0.0519, WHICH IS LARGER THAN THE DISTANCE BETWEEN ANY TWO
+# DIFFERENT PAGES in these references (the closest pair is 0.0301). A number in that range cannot
+# be "a different page"; it is the same page whose CONTENT differs, and the content here is the
+# second line of the two under the map:
+#
+#     The system language will be set to American English (United States).
+#     The numbers and dates locale will be set to 日本語 (日本).      <- the reference
+#
+# This leg's pictures were cut from a hand run whose locale was still Japanese, while the runner's
+# page reads English. THE SIDEBAR IS THE PART THAT CANNOT DRIFT THAT WAY: it names the step and
+# highlights it. Over (448,282)-(572,838) this leg's location page differs from every other page by
+# 0.104 or more, which is three times the widest page-to-page gap anywhere else.
+SIDEBAR_RECT = (448, 282, 572, 838)
+
 
 def _row_profile(image) -> "object":
-    """One number per row: the fraction of that row darker than half of 255."""
+    """One number per row, over the SIDEBAR: the fraction of that row darker than half of 255."""
     import numpy as np
     x = np.asarray(image.convert("L"), dtype=float)
-    x1, y1, x2, y2 = PAGE_RECT
+    x1, y1, x2, y2 = SIDEBAR_RECT
     return (x[y1:y2, x1:x2] < 128).mean(axis=1)
 
 
