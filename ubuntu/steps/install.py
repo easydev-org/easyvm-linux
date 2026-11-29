@@ -319,10 +319,41 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("11 - create your account")
         async with budget(PAGE_BUDGET, "the account page") as step:
             await wait_for_page(step, vm, "account")
-        await type_into(vm, (1139, 393), user)          # full name
-        await type_into(vm, (1139, 501), user)          # username
-        await type_into(vm, (1050, 563), password)      # password
-        await type_into(vm, (1139, 616), password)      # confirm
+        # EACH FIELD IS ENTERED AND THE PAGE IS RE-CHECKED, because a click that misses a field can
+        # land on Next and the form can leave before all four are typed.
+        #
+        # MEASURED on runs 46233855366 and 46235146561: the account page was reached (0.0001) and 34
+        # seconds later `Next for 'timezone'` started at 0.4445 - i.e. the page had ALREADY changed
+        # before the click. The four points below were the old walk's; on this build one of them is
+        # not a field, and the page went past. So after every field the SAME comparison says whether
+        # the account page is still up, and the leg stops at the field that moved it.
+        # THE FIVE FIELD CENTRES, READ OFF `reference/page-account.png` AT 1920x1080:
+        #
+        #     Your name                  y 393
+        #     Your computer's name       y 445     <- MISSING FROM THE OLD FOUR-FIELD LIST
+        #     Your username              y 498
+        #     Password                   y 563
+        #     Confirm password           y 616
+        #
+        # THE OLD LIST HAD FOUR POINTS AND ONE OF THEM WAS THE COMPUTER NAME. MEASURED: `(1139,501)`
+        # is the COMPUTER NAME field, not the username, so `vmuser` went into the machine's name, the
+        # username was never filled, and the Next that followed was refused - which is why the run
+        # then clicked again and crossed the time-zone page.
+        for label, point, value in (
+                ("full name", (1139, 393), user),
+                ("computer name", (1139, 445), "vmuser-desktop"),
+                ("username", (1139, 498), user),
+                ("password", (1050, 563), password),
+                ("confirm password", (1139, 616), password)):
+            log_step("  account - %s at %r" % (label, point))
+            await type_into(vm, point, value)
+            frame = await vm.screenshot()
+            still = await asyncio.to_thread(diff_from, frame, "account")
+            step.note("  after %s: %.4f from the account page" % (label, still))
+            if still > PAGE_THRESHOLD:
+                raise SystemExit("typing into %s at %r took the leg OFF the account page "
+                                 "(it is %.4f away from it) - the field is not at that point on "
+                                 "this build" % (label, point, still))
         # NO CLICK ON `require my password to log in`, AND THAT IS A FIX RATHER THAN AN OMISSION.
         #
         # MEASURED on run 46233855366:
