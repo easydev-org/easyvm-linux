@@ -50,7 +50,7 @@ except ModuleNotFoundError:
 
 # THE FOUR HAND-WRITTEN LEGS ARE NOT THIS TRANSLATOR'S OUTPUT and are checked by their own runs
 # (pearos is green, run 46192210178); the test above refuses to overwrite them by accident.
-HAND_WRITTEN = ("anduinos", "pearos", "nixos", "ubuntu")
+HAND_WRITTEN = ("anduinos", "pearos", "nixos", "ubuntu", "mx")
 
 
 def load(distro: str):
@@ -194,8 +194,13 @@ def test_the_install_is_waited_for_by_its_own_end():
                 "%s does not wait for the end page" % d
             assert "INSTALL_BUDGET" in src, d
             # and the settle AFTER the install, because "done" is not "flushed"
-            assert "await asyncio.sleep(20 * SETTLE_SCALE)" in src or \
-                   "await asyncio.sleep(25)" in src, d
+            # THE SETTLE AFTER THE INSTALL, in whichever of the two spellings the leg uses: a bare
+            # sleep of 20-30 seconds, or the same number scaled by SETTLE_SCALE so a test can drive
+            # it in a second.
+            assert any(token in src for token in ("asyncio.sleep(20 * SETTLE_SCALE)",
+                                                  "asyncio.sleep(25 * SETTLE_SCALE)",
+                                                  "asyncio.sleep(20)",
+                                                  "asyncio.sleep(25)")), d
             continue
         assert "await wait_install(step, vm)" in src, d
         assert "DONE_WORDS" in src and "FAILURE_WORDS" in src, d
