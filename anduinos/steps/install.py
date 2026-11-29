@@ -258,8 +258,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await wait_for_page(step, vm, "keyboard", work)
 
         # `updates` IS THE PAGE WITH THE TICKED BOX. It is cleared BEFORE the click that leaves it.
+        #
+        # THE CLICK THAT OPENS IT IS PART OF THIS STEP. MEASURED on run 46279784416: the wait for
+        # `updates` was written without a Next before it, so the leg sat on the KEYBOARD page
+        # comparing against the updates picture at a constant 0.0432 until its budget ran out. The
+        # page that a step waits for is the page the step BEFORE it opened.
         log_step("3 - updates (clear the download-updates box, then Next)")
         async with budget(PAGE_BUDGET, "the updates page") as step:
+            await click_next(vm)
             await wait_for_page(step, vm, "updates", work)
         await vm.click(559, 444)
         await asyncio.sleep(1.5 * SETTLE_SCALE)

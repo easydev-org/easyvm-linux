@@ -254,7 +254,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # panel has stopped moving". The mode is asked of the daemon, which is a fact rather than a
     # picture. MEASURED: 30 s of settle after the mode change is what separates a click that
     # selects the icon from one that does nothing.
-    log_step("wait for the live desktop at 1920x1080")
+    log_step("wait for the live desktop at 1920x1080, and for it to STOP MOVING")
+    # = THE MODE IS NOT THE DESKTOP, AND THIS COST RUN 46278391088. ==================
+    #
+    # MEASURED on that run: the frame reported 1920x1080 FIVE SECONDS after qemu answered - that is
+    # the firmware handing over, not a session with a panel and an icon. The click on the icon then
+    # landed on a desktop that was still drawing, the Return after it went nowhere, and the leg
+    # waited its whole fifteen-minute launcher budget for a window that was never asked for.
+    #
+    # THE FIX IS TO WAIT FOR STILLNESS, NOT FOR A SIZE. A page that is still painting changes; a
+    # desktop that is ready does not. Two frames three seconds apart that differ in almost nothing,
+    # twice in a row, is what "the session is up" actually looks like on pixels.
     async with budget(BOOT_BUDGET, "the live desktop") as step:
         while True:
             st = await vm.state()
@@ -264,6 +274,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 break
             step.note("the frame is %sx%s" % (frame.get("width"), frame.get("height")))
             await step.sleep(5)
+    async with budget(120, "the desktop to stop drawing") as step:
+        steady = 0
+        previous = None
+        while steady < 3:
+            frame = await vm.screenshot()
+            if previous is not None:
+                moved = await asyncio.to_thread(
+                    lambda: frame.differs_from_frame(previous, PAGE_RECT,
+                                                     threshold=PIXEL_THRESHOLD))
+                if moved <= PAGE_THRESHOLD:
+                    steady += 1
+                    step.note("the desktop is still (%d/3), %.4f moved" % (steady, moved))
+                else:
+                    steady = 0
+                    step.note("the desktop is still drawing, %.4f moved" % moved)
+            previous = frame
+            await step.sleep(3)
     await asyncio.sleep(DESKTOP_SETTLE * SETTLE_SCALE)
 
     # = THE LAUNCHER, AND THE ONE PLACE THIS FILE IS NOT A PICTURE TEST ================
