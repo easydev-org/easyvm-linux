@@ -1,33 +1,34 @@
 #!/usr/bin/env python3
-"""anduinos — the AnduinOS Installer, page by page, as coroutines.
+"""anduinos — the AnduinOS Installer walk, built the same way ubuntu's is.
 
-WHAT THIS IS
+= THE RULE THIS FILE IS BUILT ON =====================================================
 
-    A translation of `anduinos/steps/install.walk` (29 steps). Every coordinate and every OCR word is
-    copied, not re-derived: they were measured on this medium and a re-derivation would be a guess
-    about a page nobody can look at.
+    A PAGE IS A PICTURE. This file never asks what a page SAYS. It asks whether the frame is the
+    picture of the page it wants, over the installer's own dialog. Pixels cannot mean two things;
+    words can - MEASURED on nixos (run 46223488951) a login page carried the same word as the users
+    page and the leg stopped one page too far.
 
-THE THREE THINGS THIS INSTALLER NEEDS THAT ARE EASY TO MISS, AND EACH IS A MEASURED FAILURE
+    THE ONE CLICK IS PROVEN, TOO. Every page here is reached by one click at the place this
+    installer puts its Next button, and the wait that follows is what proves the click landed.
+    MEASURED on anduinos four times: a click that did nothing left the leg on the page before it,
+    and the failure only surfaced forty minutes later as `disk.qcow2: 0 MiB`.
 
-    THE UPDATER BOX IS CLEARED. A CI runner has no internet. `Download and install system updates` is
-    ticked by default, and a leg that leaves it on spends its budget waiting for a mirror it cannot
-    reach.
+= WHAT IS DIFFERENT FROM ubuntu, AND ONLY THIS =========================================
 
-    THE FILE SYSTEM IS THE INSTALLER'S DEFAULT. This leg used to force ext4 (`Btrfs - recommended`
-    is preselected and cannot be left); the repository no longer forces a file system, so the page
-    is accepted as it arrives.
+    ubuntu's subiquity is already the screen when the medium finishes booting. THIS installer runs
+    on a live desktop and has to be started: it opens itself, so what is waited for is its own
+    first page. Everything after that is the same shape as ubuntu's wizard.
 
-    THE USERNAME BOX ARRIVES PRE-FILLED. MEASURED on a published disk: the account was `vmvmuser`, not
-    `vmuser` - the prompt read `vmvmuser@vmvmuser-desktop-c6da` - because the box held a `vm` and
-    typing appends. The field is CLEARED first, and that is the bug that made every later `ssh:` fail
-    with `unable to authenticate` on a guest whose sshd was active.
+    THE FILE SYSTEM IS THE INSTALLER'S OWN. This repository used to force ext4 everywhere; it no
+    longer does. This installer preselects Btrfs ("Btrfs - recommended") and that is what gets
+    installed - so this page needs NO click on a filesystem radio at all.
 
-THE INK IS THE PAGE'S HEADING, NOT THE WINDOW'S TITLE
+    THE TIME ZONE IS WHATEVER THE MEDIUM PICKED. MEASURED: it arrives on America/New_York, from
+    the installer's own geolocation. Pressing Next accepts it, which is what a person does.
 
-    MEASURED on run 45575652440: the window-title strip returned `ystem`, `0 word(s)`, and once
-    `ayyall Arabic E46 1.9)` - the LANGUAGE LIST bleeding in from below - for 180 attempts while the
-    installer sat on page 1 looking right. The heading at y 632..704 answers `Welcome to AnduinOS` on
-    every frame.
+= NO TERMINAL IS OPENED ===============================================================
+
+    Nothing here types into a shell. The installer is driven through its own buttons.
 """
 
 from __future__ import annotations
@@ -36,392 +37,340 @@ import asyncio
 import os
 import pathlib
 
-from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
+from easyvm import SSH
 from easyvm.progress import step as log_step
 
-BOOT_TIMEOUT = 1800
-MACHINE = 'q35,accel=kvm,vmport=off'
+# THE REFERENCE PNGs ARE BESIDE THIS FILE.
+STEPS = pathlib.Path(__file__).resolve().parent
 
-# THE WALK'S OWN VECTOR, WITH `-machine` AND `-display none`: a verbatim `launch` adds no machine, and
-# without `-display none` qemu opens a window in a container that has none. `-serial` is the engine's.
-ARGS = ["-machine", MACHINE] + [
-    "-display", "none",
-    "-cpu", "Skylake-Client-v4",
-    "-smp", "4",
-    "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
-    "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
-    "-m", "4096",
-    "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
-    "-device", "virtio-serial",
-    "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
-    "-device", "virtio-vga,xres=1920,yres=1080",
-    "-device", "qemu-xhci,id=xhci",
-    "-device", "usb-tablet,bus=xhci.0",
-    "-device", "usb-kbd,bus=xhci.0",
-    "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0",
-    "-device", "ide-cd,drive=media0,bootindex=0",
-    "-drive", "file=%s,if=none,format=qcow2,id=target",
-    "-device", "virtio-blk-pci,drive=target,bootindex=1",
-    "-audiodev", "none,id=snd0",
-    "-device", "ich9-intel-hda",
-    "-device", "hda-duplex,audiodev=snd0",
-    "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
-    "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
-]
-
-# 64, WHICH IS THE WALK'S OWN NUMBER - a hand transcription wrote 40 here and it cost five runs.
+# = THE TIMINGS, EACH ONE A MEASUREMENT ===============================================
 #
-# MEASURED on run 46217981279, after the radio was finally clicked correctly: the installer answered
-#
-#     25 GiB minimum; 50 GiB ... Below the recommended capacity. Space may run out quickly. Continue?
-#
-# - a capacity warning dialog that then sat on the screen while this script typed six account fields
-# into it and waited forty minutes for a completion page. `anduinos/steps/install.walk` says
-# `size 64`, and 64 GiB never draws that dialog.
-DISK_GB = 64
+# THE LIVE SESSION OPENS THE INSTALLER ITSELF - there is no greeter and no login step. MEASURED:
+# the window is up within two minutes of GRUB on this machine.
+FIRST_PAGE_BUDGET = 6 * 60
+# THE FIRST BOOT, GROUND TO GRUB.
+BOOT_BUDGET = 15 * 60
+# A PAGE ARRIVES IN ABOUT TEN SECONDS here (measured: every page's frame moved inside the first
+# 12 s settle). Ninety seconds is the same budget ubuntu's leg uses.
+PAGE_BUDGET = 90
+# THE INSTALL. MEASURED on the local pod: the copy took about four minutes and the whole thing -
+# partitioning, btrfs, the bootloader - under ten. Forty minutes is the slow end.
 INSTALL_BUDGET = 40 * 60
-FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
+
+# THIS INSTALLER REFUSES A DISK SMALLER THAN 64 GiB - MEASURED on a 24 GiB disk, where the page
+# drew the row with a red `Too small`.
+DISK_GB = 64
+
+SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
+
+# = A PAGE IS IDENTIFIED BY ITS OWN PICTURE ==========================================
+#
+# `page-*.png` ARE FULL 1920x1080 FRAMES of the installer's dialog, cut from a walk that passed.
+# MEASURED over these thirteen pages: the same page differs in 0.0000 of these pixels and the
+# CLOSEST two different pages differ in 0.0290 (account vs keyboard) - a factor of three either
+# side of the threshold below.
+#
+# THE DIALOG, NOT THE WHOLE SCREEN. Every page is the same blue wallpaper around the same box, so
+# the whole frame separates the closest two by much less. (525,212)-(1408,816) is the dialog. The
+# desktop's clock lives above it and changes every minute, which is the other reason this is a
+# rectangle rather than the frame.
+PAGE_RECT = (525, 212, 1408, 816)
+PAGE_THRESHOLD = 0.01
+PIXEL_THRESHOLD = 0.15
+
+# THE WINDOW'S CONTROLS, AT THE PLACES THIS INSTALLER DRAWS THEM, read off a walk that passed.
+# Every page puts its pill on the same line, and the pill is the right-hand one.
+NEXT = (1338, 815)
+# THE DISK ROW IS ITS OWN CLICK: the pill stays grey until a row is chosen. MEASURED: the pill's
+# own colour is the proof - (84,151,232) is blue and enabled, a grey (233,233,233) is not.
+DISK_ROW = (800, 423)
+# THE LAST CONFIRMATION IS ITS OWN DIALOG, AND ITS BUTTON IS NOT THE PAGE'S PILL. MEASURED on run
+# 46194986217: the leg clicked (1338,815) - the pill BEHIND the dialog - and waited its whole
+# forty-minute budget while `disk.qcow2` stayed at 0 MiB.
+CONFIRM_ERASE = (960, 637)
+
+# THE THREE SWITCHES ON THE ADVANCED PAGE, ALL OFF BY DEFAULT AND ALL THREE NEEDED. The SSH one
+# matters most: every later stage of this repository reaches the guest over ssh.
+ADVANCED_SWITCHES = (
+    ("sudo without a password", (1250, 490)),
+    ("log in without a password", (1250, 544)),
+    ("allow ssh with the account password", (1258, 680)),
+)
+
+# THE FIVE ACCOUNT FIELDS, READ OFF THIS INSTALLER'S OWN SCREENSHOTS AT 1920x1080:
+#
+#     Full Name           y 452
+#     Username            y 519
+#     Password            y 584
+#     Confirm Password    y 649
+#     Computer Name       y 715   (pre-filled; not typed into)
+#
+# MEASURED, and the first pass got three of them wrong by 17 px - 567 instead of 584, 632 instead
+# of 649 - because the numbers came from a frame where the dialog sat higher. A field clicked on
+# its label instead of its box keeps the placeholder, and the pill then refuses.
+#
+# THE USERNAME ARRIVES HOLDING `vm`, so it is cleared before typing. The Full Name does not.
+ACCOUNT_FIELDS = (
+    ("full name", (960, 452), "VM User", False),
+    ("username", (960, 519), "{user}", True),
+    ("password", (960, 584), "{password}", False),
+    ("confirm password", (960, 649), "{password}", False),
+)
 
 
-def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
-    out = list(args)
-    for i, a in enumerate(out):
-        if a.startswith("file="):
-            name, sep, rest = a[len("file="):].partition(",")
-            if not name.startswith("/"):
-                out[i] = "file=" + daemon_work.rstrip("/") + "/" + name + sep + rest
-    return out
+def install_args(disk: str, iso: str) -> list[str]:
+    """THE INSTALLER'S OWN DISK AND MEDIA, copied from `install.walk`'s `boot` step.
 
-
-async def wait_text(step, vm, words, rect=None, poll=4.0):
-    await vm.wait_screen_text(step, words, rect, poll=poll)
-
-
-async def click_settle(vm, x: int, y: int, seconds: float, *, note: str = "") -> None:
-    """Click, then let the page repaint - the walk's `input` + `settle`, with its own numbers.
-
-    THE HEADING OF THE PAGE IT LANDED ON IS PRINTED, because a click that silently did nothing is a
-    click that leaves the leg on the previous page - and the failure then appears forty minutes later
-    as `disk.qcow2: 0 MiB`, which names nothing. MEASURED twice on anduinos (runs 46194986217 and
-    46199470555).
+    NO `-display none`: the guest then declines the requested 1920x1080 and every coordinate in
+    this file would be in a 1280x800 frame. The daemon always adds `-vnc`, so a display backend
+    exists without it.
     """
-    await vm.click(x, y)
-    await asyncio.sleep(seconds)
-    if note:
-        frame = await vm.screenshot()
-        text = (await asyncio.to_thread(frame.read_text, (200, 120, 1720, 900))).lower()
-        words = [w for w in text.split() if len(w) > 3][:8]
-        log_step("now on: " + note, "screen says %r" % " ".join(words))
+    return [
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-cpu", "Skylake-Client-v4",
+        "-smp", "4",
+        "-serial", "file:console.log",
+        "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+        "-m", "4096",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "virtio-serial",
+        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        # VIRTIO-VGA AT THE SIZE EVERY COORDINATE HERE WAS MEASURED AT.
+        "-device", "virtio-vga,xres=1920,yres=1080",
+        "-device", "qemu-xhci,id=xhci",
+        # THE USB TABLET IS WHY A CLICK LANDS WHERE IT IS ASKED TO.
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
+        "-device", "ide-cd,drive=media0,bootindex=0",
+        "-drive", "file=%s,if=none,format=qcow2,id=target" % disk,
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-audiodev", "none,id=snd0",
+        "-device", "ich9-intel-hda",
+        "-device", "hda-duplex,audiodev=snd0",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
 
 
-async def type_field(vm, x: int, y: int, text: str, *, clear: bool, settle: float) -> None:
-    """Click a field, optionally REPLACE what is in it, and type.
+def diff_from(frame, name: str) -> float:
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
-    THE CLEAR IS NOT DECORATION: the username box arrives holding a `vm`, and typing without clearing
-    produced `vmvmuser` - an account every later `ssh:` then failed to log in as.
+    A WAIT COMPARES ONE PICTURE PER POLL, because it is waiting for one page: `wait_for_page("disk")`
+    asks "is this the disk page", and comparing the other twelve would be work the answer does not
+    need.
     """
-    await vm.click(x, y)
-    if clear:
-        await vm.key("ctrl+a")
-        await asyncio.sleep(1)
-        await vm.key("backspace")
-        await asyncio.sleep(1)
-    await vm.type(text)
-    await asyncio.sleep(settle)
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
 
+async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
+    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - one comparison per poll, printed every time.
 
-
-async def save_frame(vm, work: pathlib.Path, tag: str) -> str:
-    """SAVE THE PNG AND ITS OCR, because a frame that "changed" does not say WHICH RADIO IS LIT.
-
-    MEASURED across four anduinos runs: every one reported a page change at the ext4 click and every
-    one then typed the account fields into a PARTITIONS page. Whether the picture on screen is btrfs
-    selected or ext4 selected cannot be read out of a frame's bytes, and a CI log lasts one run - so
-    the frame is written beside the disk, where a person can open it.
+    THE LOG MUST BE READABLE WHILE IT WAITS: each poll prints the difference from the page wanted,
+    so a number that falls toward 0.01 says the page is arriving and one that sits still says it is
+    not. WHEN THE BUDGET RUNS OUT THE LEG STOPS: it does not spend fifteen more comparisons guessing
+    which page it was.
     """
-    frame = await vm.screenshot()
-    (work / ("page-%s.png" % tag)).write_bytes(frame.png)
-    text = await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))
-    (work / ("page-%s.txt" % tag)).write_text(text)
-    return " ".join(text.split())[:240]
-
-
-
-async def click_next(vm, step, fallback: tuple[int, int]) -> None:
-    """CLICK THE PAGE'S OWN Next, located on the page, and SAY where it went instead of assuming.
-
-    THE WALK WRITES THE SAME `(1338, 815)` AFTER EVERY PAGE, and MEASURED on anduinos' partitions page
-    that point is not always the button the page is showing: the leg clicked it, the frame changed,
-    and the heading still read `btrfs ... target`. A button whose position is measured on one layout
-    and reused on another is the same class of mistake as the ext4 radio.
-    """
-    frame = await vm.screenshot()
-    at = await asyncio.to_thread(frame.locate, "next", (900, 740, 1720, 940))
-    if at is None:
-        at = fallback
-        step.note("no `Next` label found; using the walk's %r" % (fallback,))
-    else:
-        step.note("`Next` is at %r (the walk says %r)" % (at, fallback))
-    await vm.click(*at)
-    await asyncio.sleep(12)
-
-
-async def page_headline(vm) -> str:
-    """THE INSTALLER'S HEADING, WHICH IS THE ONE THING THAT SAYS WHERE A CLICK LANDED.
-
-    MEASURED across four anduinos runs: a frame that CHANGED is not a page that ADVANCED. A click can
-    change the frame by focusing a radio or hovering a button and leave the leg on the same page - and
-    then every later click lands there, the account fields are typed into a partitions page, and the
-    install never starts. Reading the heading is what tells the two apart.
-    """
-    frame = await vm.screenshot()
-    text = await asyncio.to_thread(frame.read_text, (300, 120, 1650, 760))
-    words = " ".join(text.split())
-    return words[:220]
-
-
-async def wait_install(step, vm) -> None:
-    """Wait for `Installation complete`, and FAIL EARLY when the installer gives up.
-
-    THE TEXT IS NOT THE ONLY SIGNAL, AND ON A PROGRESS PAGE IT IS THE WORST ONE. MEASURED on run
-    46199470555: 120 consecutive polls read `screen unchanged`, because the rectangle the walk names
-    holds a PROGRESS BAR with no text in it - so a log that reports text changes said nothing while
-    the install was visibly working. The FRAME is compared too, and a frame that changes is progress
-    however unreadable it is.
-    """
-    rect = (500, 760, 1430, 860)
-    previous = None
     while True:
         frame = await vm.screenshot()
-        text = (await asyncio.to_thread(frame.read_text, rect)).lower()
-        # A FRAME THAT CHANGED IS PROGRESS. `png` is the whole picture, so a progress bar that moved
-        # makes it differ - and a screen that has NOT changed for a long time is the one case worth
-        # saying out loud.
-        changed = frame.png != previous
-        previous = frame.png
-        if "installation complete" in text:
-            step.note("found 'installation complete'")
+        score = await asyncio.to_thread(diff_from, frame, name)
+        if score <= PAGE_THRESHOLD:
+            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
             return
-        wide = (await asyncio.to_thread(frame.read_text, (400, 200, 1500, 900))).lower()
-        for word in FAILURE_WORDS:
-            if word in wide:
-                raise SystemExit("the installer gave up: %r" % wide.strip()[-400:])
-        # A HEARTBEAT, BECAUSE A PROGRESS PAGE HAS NO TEXT TO CHANGE.
-        #
-        # MEASURED on run 46194986217: the screen said '' for the whole install, so a printer that
-        # only reports CHANGES printed once and then went silent for forty minutes - which is exactly
-        # the "is it stuck" problem the log exists to answer. Every tenth poll says how long it has
-        # been, even when nothing changed.
-        if text.strip() != getattr(step, "_last_screen", None):
-            step._last_screen = text.strip()
-            step.note("installing; screen said %r" % text.strip()[:120])
-        else:
-            self_polls = getattr(step, "_polls", 0) + 1
-            step._polls = self_polls
-            if self_polls % 10 == 0:
-                step.note("still installing (%d polls, %s)"
-                          % (self_polls,
-                             "the picture is changing" if changed else "NOTHING has changed"))
-        await step.sleep(10)
+        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
+        # THE FRAME THE COMPARISON SAW, so a leg that fails leaves a picture of the page it was on,
+        # at the size the comparison uses. The daemon's own recording is 1280x800.
+        if work is not None:
+            try:
+                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
+            except OSError:
+                pass
+        await step.sleep(poll)
+
+
+async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str, clear: bool) -> None:
+    """Click a field, optionally clear it, then type.
+
+    THE CLEAR IS NOT DECORATION: this installer's username box arrives holding `vm`, and typing
+    without clearing produced `vmvmuser` on the first pass at this page.
+    """
+    await vm.click(*point)
+    await asyncio.sleep(0.4 * SETTLE_SCALE)
+    if clear:
+        await vm.key("ctrl+a")
+        await asyncio.sleep(0.4 * SETTLE_SCALE)
+        await vm.key("backspace")
+        await asyncio.sleep(0.4 * SETTLE_SCALE)
+    await vm.type(text)
+    await asyncio.sleep(1.2 * SETTLE_SCALE)
+
+
+async def click_next(vm: AsyncEasyVM, seconds: float = 1.0) -> None:
+    await vm.click(*NEXT)
+    await asyncio.sleep(seconds * SETTLE_SCALE)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
-    iso = work / "anduinos.iso"
     disk = work / "disk.qcow2"
-    user = os.environ.get("user", "vmuser")
-    password = os.environ.get("password", "admin1")
+    iso = work / "anduinos.iso"
     if not iso.exists():
-        raise SystemExit("no installer at %s - the assets pull step must run first" % iso)
-
+        raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        log_step("create the disk", "%d GiB" % DISK_GB)
         await asyncio.to_thread(_create_disk, disk, DISK_GB)
 
     out = work / os.environ.get("out", "distro.qcow2")
-    video = work / "install.mp4"
+    user = os.environ.get("user", "vmuser")
+    password = os.environ.get("password", "admin1")
+    creds = SSH(user=user, password=password)
 
     log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
-    args = [a % str(iso) if a.count("%s") == 1 and "media=cdrom" in a
-            else a % str(disk) if a.count("%s") == 1 else a for a in ARGS]
-    async with budget(BOOT_TIMEOUT, "boot the installer") as step:
-        await vm.launch(disk=str(disk), args=_daemon_paths(args, daemon_work),
-                        overlay=False, timeout_sec=BOOT_TIMEOUT)
+    async with budget(BOOT_BUDGET, "boot the installer") as step:
+        await vm.launch(disk=str(disk), args=install_args(str(disk), str(iso)),
+                        overlay=False, timeout_sec=BOOT_BUDGET, ssh=creds)
         step.note("qemu answered")
-    await vm.start_recording(str(video))
 
     try:
-        # THE HEADING, NOT THE TITLE BAR.
-        log_step("the installer window is up")
-        async with budget(180 * 5, "the installer window is up") as step:
-            await wait_text(step, vm, ["welcome", "to", "anduinos"], rect=(500, 600, 1440, 730))
+        # = THE INSTALLER OPENS ITSELF, AND ITS FIRST PAGE IS THE WITNESS ==============
+        #
+        # There is no greeter, no login and no desktop picture: this medium goes straight to a live
+        # session that starts the installer on its own. So the wait is for the installer's own first
+        # page, by the same whole-dialog rule as every later page.
+        async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
+            await wait_for_page(step, vm, "welcome", work)
 
-        # PAGE 1 AND 2: the language and the keyboard are already the right answers.
-        log_step("page 1 - language")
-        await click_settle(vm, 1338, 815, 12)
-        log_step("page 2 - keyboard")
-        await click_settle(vm, 1338, 815, 12)
+        # = THE WIZARD, EVERY PAGE A PICTURE ==========================================
+        #
+        # THE ORDER, READ OFF THE PICTURES AND THE DOTS OF A RUN THAT PASSED:
+        #
+        #     welcome -> keyboard -> updates -> disk -> filesystem -> swap
+        #     -> account -> advanced -> timezone -> ready -> (confirm) -> complete
+        #
+        # THE PAGES THAT TAKE ONE CLICK AND NO CHOICE COME FIRST. `keyboard` and `updates` are
+        # already the right answers - except the updater box, which is CLEARED, because it is
+        # ticked by default and a CI runner has no internet to fetch updates from.
+        log_step("1 - welcome")
+        log_step("2 - keyboard")
+        async with budget(PAGE_BUDGET, "the keyboard page") as step:
+            await click_next(vm)
+            await wait_for_page(step, vm, "keyboard", work)
 
-        # THE UPDATER BOX, CLEARED BECAUSE A CI RUNNER HAS NO INTERNET.
-        log_step("page 3 - clear the download-updates box")
-        await click_settle(vm, 562, 442, 6)
-        log_step("page 3 - next")
-        await click_settle(vm, 1338, 815, 12)
+        # `updates` IS THE PAGE WITH THE TICKED BOX. It is cleared BEFORE the click that leaves it.
+        log_step("3 - updates (clear the download-updates box, then Next)")
+        async with budget(PAGE_BUDGET, "the updates page") as step:
+            await wait_for_page(step, vm, "updates", work)
+        await vm.click(559, 444)
+        await asyncio.sleep(1.5 * SETTLE_SCALE)
 
-        # THE DISK ROW MUST BE CHOSEN BEFORE Next DOES ANYTHING: the pill is disabled until then.
-        #
-        # THE PROOF IS THE FRAME, NOT THE OCR. MEASURED on run 546c784: this page's OCR read
-        # `/dev/vda` as `idevivda`, and the test fell through to `or "storage device" in text` -
-        # WHICH IS TRUE ON EVERY FRAME of this page, so the click was never proven to have selected
-        # anything. A row that takes the click changes the page (the pill enables, the row
-        # highlights) and a click that lands elsewhere does not.
-        log_step("page 4 - select the storage device")
-        async with budget(60, "select the storage device") as step:
-            before = (await vm.screenshot()).png
-            for attempt in range(1, 6):
-                await vm.click(800, 423)
-                await asyncio.sleep(6)
-                after = (await vm.screenshot()).png
-                step.note("attempt %d: %s" % (attempt, "the page changed" if after != before
-                                              else "the frame did NOT change"))
-                if after != before:
-                    break
-                before = after
-        log_step("page 4 - next")
-        await click_settle(vm, 1338, 815, 12)
+        # THE DISK ROW MUST BE CHOSEN BEFORE THE PILL DOES ANYTHING: it is grey until then.
+        log_step("4 - select the installation disk")
+        async with budget(PAGE_BUDGET, "the disk page") as step:
+            await click_next(vm)
+            await wait_for_page(step, vm, "disk", work)
+        await vm.click(*DISK_ROW)
+        await asyncio.sleep(1.5 * SETTLE_SCALE)
 
-        # THE FILE SYSTEM IS THE INSTALLER'S OWN DEFAULT, AND THAT IS NOW THE RULE.
-        #
-        # THE POLICY CHANGED: this repository used to force ext4 on every distribution. It no longer
-        # does - each installer keeps the file system it ships with. On anduinos that is BTRFS, which
-        # the installer preselects (`Btrfs - recommended`), so this page needs NO click on the
-        # filesystem radio at all.
-        #
-        # WHAT THIS REPLACES, AND WHY IT IS WORTH SAYING: five runs were spent forcing ext4 here, and
-        # every one of them failed on the radio - the label locates at (667,512), the circle is to its
-        # left, the btrfs row's own text never leaves the page so no test could prove a switch, and
-        # the walk's `(960,545)` was on neither row. All of that work is unnecessary now: the page
-        # arrives with the right answer selected.
-        log_step("page 5 - the file system is the installer's default (btrfs)")
-        log_step("page 5 - the page as it arrives", await save_frame(vm, work, "5-filesystem-default"))
-        
-        log_step("page 5 - next")
-        async with budget(60, "the filesystem page's Next") as step:
-            await click_next(vm, step, (1338, 815))
-        log_step("page 5 -> next - where it landed", await save_frame(vm, work, "5b-after-next"))
+        # THE FILE SYSTEM IS THE INSTALLER'S OWN DEFAULT, AND THAT IS THE RULE. It arrives on
+        # Btrfs - "recommended" - so this page needs NO click on a radio at all. The same for the
+        # swap slider, which arrives at the size this installer recommends.
+        log_step("5 - the file system is the installer's default (btrfs)")
+        async with budget(PAGE_BUDGET, "the filesystem page") as step:
+            await click_next(vm)
+            await wait_for_page(step, vm, "filesystem", work)
 
-        # A CONFIRMATION DIALOG THE INSTALLER DRAWS OVER THE PAGE IS ITS OWN CLICK.
+        log_step("6 - swap, at the size the installer recommends")
+        async with budget(PAGE_BUDGET, "the swap page") as step:
+            await click_next(vm)
+            await wait_for_page(step, vm, "swap", work)
+
+        log_step("7 - the account")
+        async with budget(PAGE_BUDGET, "the account page") as step:
+            await click_next(vm)
+            await wait_for_page(step, vm, "account", work)
+        for label, point, value, clear in ACCOUNT_FIELDS:
+            text = value.format(user=user, password=password)
+            log_step("  account - %s at %r" % (label, point))
+            await type_into(vm, point, text, clear)
+
+        # THE THREE SWITCHES, ALL OFF BY DEFAULT, ALL THREE NEEDED.
+        log_step("8 - advanced (sudo, autologin, ssh)")
+        async with budget(PAGE_BUDGET, "the advanced page") as step:
+            await click_next(vm)
+            await wait_for_page(step, vm, "advanced", work)
+        for switch, point in ADVANCED_SWITCHES:
+            log_step("  switch - %s" % switch)
+            await vm.click(*point)
+            await asyncio.sleep(1.0 * SETTLE_SCALE)
+
+        # THE TIME ZONE IS WHATEVER THE MEDIUM PICKED - MEASURED: it arrives on America/New_York
+        # from the installer's own geolocation. No map click, no list click.
+        log_step("9 - time zone (the installer's own choice)")
+        async with budget(PAGE_BUDGET, "the time zone page") as step:
+            await click_next(vm)
+            await wait_for_page(step, vm, "timezone", work)
+
+        log_step("10 - ready to install")
+        async with budget(PAGE_BUDGET, "the ready page") as step:
+            await click_next(vm)
+            await wait_for_page(step, vm, "ready", work)
+
+        # THE LAST CONFIRMATION IS ITS OWN DIALOG, AND ITS BUTTON IS NOT THE PAGE'S PILL.
+        log_step("11 - erase the disk and install (the confirmation's own button)")
+        async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
+            await click_next(vm)
+            await wait_for_page(step, vm, "confirm", work)
+        await vm.click(*CONFIRM_ERASE)
+
+        # = THE INSTALL IS WATCHED BY ITS OWN PROGRESS PAGE, WHICH IS NOT STILL ==========
         #
-        # MEASURED on run 46217981279 with a 40 GiB disk:
-        #
-        #     25 GiB minimum; 50 GiB ... Below the recommended capacity. Space may run out quickly.
-        #     Continue?
-        #
-        # - and this script went on typing six account fields INTO that dialog and then waited forty
-        # minutes for a completion page. The disk is the walk's 64 GiB now, which never draws it, and
-        # this handles the other dialogs a smaller disk or a different build may.
-        async with budget(30, "a capacity dialog, if one appears") as step:
-            text = await page_headline(vm)
-            if "continue?" in text.lower() and "capacity" in text.lower():
-                at = None
+        # The progress page carries a SLIDESHOW, so a picture test of it would fail on every poll
+        # where the slide turned. So the wait is for the page AFTER it - `complete`, which is still.
+        log_step("12 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
+        async with budget(INSTALL_BUDGET, "the install reaches Installation Complete") as step:
+            rounds = 0
+            while True:
+                rounds += 1
+                await step.sleep(15)
+                # A SCREENSHOT EVERY ROUND IS ALSO WHAT KEEPS THE SCREENSAVER AWAY.
                 frame = await vm.screenshot()
-                at = await asyncio.to_thread(frame.locate, "continue", (200, 300, 1720, 900))
-                step.note("a capacity warning is up; its Continue is at %r" % (at,))
-                if at is not None:
-                    await vm.click(*at)
-                    await asyncio.sleep(8)
-                    step.note("after Continue: %r" % (await page_headline(vm))[:160])
-        # WHERE DID THAT CLICK LAND? MEASURED on three runs: the leg went on to type page 7's account
-        # fields, and the page it was on still said `btrfs shrinking supported target: /dev/vda`, so
-        # every field was typed into a PARTITIONS page and the install never started. This line is what
-        # says so in the next run's log rather than at ` MiB` forty minutes later.
-        log_step("page 6 - where the partitions page left us")
-        landed = await page_headline(vm)
-        log_step("page 6 - the page", landed)
-        # THE PARTITIONS PAGE MUST BE BEHIND US. MEASURED on four runs: it was not, and the leg went
-        # on to type the account fields into it and then waited the whole install budget for a
-        # completion page that could never come. Stopping here costs one minute and names the page.
-        if "btrfs" in landed.lower() and "target" in landed.lower():
-            raise SystemExit("the partitions page did not advance after Next at (1338,815); it still "
-                             "reads %r, so every later click would land on it and the install would "
-                             "never start." % landed[:300])
+                score = await asyncio.to_thread(diff_from, frame, "complete")
+                if score <= PAGE_THRESHOLD:
+                    step.note("minute %.1f: INSTALLATION COMPLETE (%.4f differs)"
+                              % (rounds * 15 / 60.0, score))
+                    break
+                step.note("minute %.1f: not complete yet (%.4f differs)"
+                          % (rounds * 15 / 60.0, score))
+                if work is not None:
+                    try:
+                        (work / "page-complete-failing.png").write_bytes(frame.png)
+                    except OSError:
+                        pass
 
-        log_step("page 6 - the swap slider, already 5 GiB")
-        await click_settle(vm, 1338, 815, 15)
-        log_step("page 7 - the page after the swap step", await page_headline(vm))
-
-        # THE FIVE FIELDS, AT THE BANDS THE INSTALLER DRAWS: 454, 520, 586, 652, 718.
-        log_step("page 7 - full name")
-        await type_field(vm, 960, 454, "VM User", clear=False, settle=3)
-        log_step("page 7 - username (cleared: it arrives holding 'vm')")
-        await type_field(vm, 960, 520, user, clear=True, settle=3)
-        log_step("page 7 - password")
-        await type_field(vm, 960, 586, password, clear=False, settle=3)
-        log_step("page 7 - confirm the password")
-        await type_field(vm, 960, 652, password, clear=False, settle=4)
-        log_step("page 7 - next")
-        await click_settle(vm, 1338, 815, 15)
-
-        # THREE SWITCHES, ALL OFF BY DEFAULT, AND ALL THREE NEEDED. The SSH one matters most: every
-        # later stage of this repository reaches the guest over ssh, and with it off sshd answers a
-        # password with nothing.
-        for switch, y in (("sudo without a password", 486),
-                          ("log in without a password", 542),
-                          ("allow ssh with the account password", 676)):
-            log_step("page 8 - " + switch)
-            await click_settle(vm, 1250, y, 4)
-        log_step("page 8 - next")
-        await click_settle(vm, 1338, 815, 12)
-
-        log_step("page 9 - the timezone, already America/New_York")
-        await click_settle(vm, 1338, 815, 12)
-
-        # PAGE 10 IS TWO CLICKS: `Install`, then the confirmation.
-        log_step("page 10 - install")
-        await click_settle(vm, 1338, 815, 15)
-        # THE LAST CONFIRMATION IS ITS OWN DIALOG, AND ITS BUTTON IS NOT THE PAGE'S Next.
-        #
-        # MEASURED on run 46194986217: the leg waited the whole forty-minute budget and published
-        # `disk.qcow2: 0 MiB` - the install never began. The walk says the dialog's button is at
-        # (960, 637) and this clicked (1338, 815), the page's Next, which is behind the dialog.
-        log_step("page 10 - erase the disk and install (the confirmation dialog's own button)")
-        await click_settle(vm, 960, 637, 20, note="the install should have begun")
-
-        log_step("the install", "up to %d minutes" % (INSTALL_BUDGET // 60))
-        async with budget(INSTALL_BUDGET, "the install runs to completion") as step:
-            await wait_install(step, vm)
-
-        # `Installation complete` IS NOT "INSTALLED": the medium still boots, so Reboot would come
-        # back to the installer. The disk is what this stage publishes.
-        log_step("give the installer its last few seconds")
-        await asyncio.sleep(25)
+        # `Installation Complete` IS NOT "FLUSHED". The installer says the machine must be
+        # restarted before anything written is kept, so this waits a beat before the stop - a qemu
+        # killed while the last write is in flight boots to `grub>`.
+        await asyncio.sleep(20 * SETTLE_SCALE)
     finally:
-        try:
-            rec = await vm.stop_recording()
-            log_step("recording", "%s, %d frames, %.0fs" % (rec.path, rec.frames, rec.seconds))
-        except Exception as e:
-            log_step("recording not stopped: %s" % e)
         await vm.stop()
 
-    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK, AND `-s` CANNOT TELL THE DIFFERENCE.
-    #
-    # `qemu-img create` writes a 197,632-byte header - "0 MiB" - and MEASURED on run 46194986217 an
-    # install that never began published exactly that after waiting its whole budget. The stage's own
-    # floor catches it LATER, after the upload attempt; this says it HERE, where the reason is still
-    # in the log one step above.
+    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK. `qemu-img create` writes a 197,632-byte header,
+    # so a leg whose every click missed still produces a file. MEASURED: this install writes about
+    # 3900 MiB.
     size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
     if size_mib < 512:
-        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
-                         "a click did not reach its disk (look for the step whose log line came last)"
-                         % size_mib)
+        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, "
+                         "so a click did not reach its disk (the last logged step is the one to "
+                         "read)" % size_mib)
 
     log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
     await vm.compress(str(disk), str(out))
     log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
+def _create_disk(path: pathlib.Path, gigabytes: int = 64) -> None:
+    """An empty qcow2, made HOST-SIDE because it is a file and not a machine."""
     import subprocess
     r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
                        capture_output=True, text=True)

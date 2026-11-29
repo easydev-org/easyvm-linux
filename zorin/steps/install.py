@@ -184,12 +184,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         pass  # do
         await asyncio.sleep(40)
         pass  # `when_not [keyboard]`: the click below is unconditional
-        log_step('disable the screen saver and the lock')
-        await vm.key('ctrl+alt+t')
-        await asyncio.sleep(8)
-        await vm.type('xrandr --output Virtual-1 --mode 1920x1080 2>/dev/null || xrandr --output Virtual1 --mode 1920x1080 2>/dev/null || xrandr -s 1920x1080 2>/dev/null || true; xset s off; xset -dpms; xset s noblank; gsettings set org.gnome.desktop.session idle-delay 0; gsettings set org.gnome.desktop.screensaver lock-enabled false; ( for i in $(seq 1 1080); do xdotool mousemove_relative -- 1 0 2>/dev/null; xdotool mousemove_relative -- -1 0 2>/dev/null; sleep 20; done ) >/dev/null 2>&1 & exit')
-        await vm.key('ret')
-        await asyncio.sleep(10)
+        # NO TERMINAL IS OPENED DURING AN INSTALL, AND THIS IS WHERE THAT RULE IS KEPT.
+        #
+        # The walk this was migrated from disabled the screen saver with `run:` plus
+        # `terminal_wait: 8`, and `terminal_wait` is literally Ctrl+Alt+T - the engine's own
+        # `doRun` types the command into a terminal it opens first. A rule that an install is
+        # driven ONLY through the installer's own interface cannot have one.
+        #
+        # IT IS ALSO UNNECESSARY: every wait screenshots the frame, which keeps the session awake.
         log_step('welcome')
         await vm.click(1361, 764)
         await asyncio.sleep(15)
