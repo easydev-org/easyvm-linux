@@ -69,7 +69,7 @@ jobs:
             "script": "mint/steps/install.py",
             "assets": {"mint.iso": "iso-mint-cinnamon"},
             "pull": "",
-            "out": "linux-mint.qcow2",
+            "out": "linux-mint.raw",
             "publish": "linux-mint",
             "seed": "",
             "timeout": 150

@@ -69,7 +69,7 @@ jobs:
             "script": "mx/steps/install.py",
             "assets": {"mx.iso": "iso-mx-xfce"},
             "pull": "",
-            "out": "linux-mx.qcow2",
+            "out": "linux-mx.raw",
             "publish": "linux-mx",
             "seed": "",
             "timeout": 150

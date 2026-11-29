@@ -69,7 +69,7 @@ jobs:
             "script": "nixos/steps/install.py",
             "assets": {"nixos.iso": "iso-nixos-graphical"},
             "pull": "",
-            "out": "linux-nixos.qcow2",
+            "out": "linux-nixos.raw",
             "publish": "linux-nixos",
             "seed": "",
             "timeout": 90

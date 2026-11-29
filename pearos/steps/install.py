@@ -61,7 +61,7 @@ ARGS = ["-machine", MACHINE] + [
     "-device", "usb-kbd,bus=xhci.0",
     "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0",
     "-device", "ide-cd,drive=media0,bootindex=0",
-    "-drive", "file=%s,if=none,format=qcow2,id=target",
+    "-drive", "file=%s,if=none,format=raw,id=target",
     "-device", "virtio-blk-pci,drive=target,bootindex=1",
     "-audiodev", "none,id=snd0",
     "-device", "ich9-intel-hda",
@@ -146,7 +146,7 @@ async def click_and_settle(vm, x: int, y: int, seconds: float) -> None:
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     iso = work / "pearos.iso"
-    disk = work / "disk.qcow2"
+    disk = work / "disk.raw"
     if not iso.exists():
         raise SystemExit("no installer at %s - the assets pull step must run first" % iso)
 
@@ -154,7 +154,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("create the disk", "%d GiB" % DISK_GB)
         await asyncio.to_thread(_create_disk, disk, DISK_GB)
 
-    out = work / os.environ.get("out", "distro.qcow2")
+    out = work / os.environ.get("out", "distro.raw")
     video = work / "install.mp4"
 
     log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
@@ -257,7 +257,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # install that never began published exactly that after waiting its whole budget. The stage's own
     # floor catches it LATER, after the upload attempt; this says it HERE, where the reason is still
     # in the log one step above.
-    size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
+    size_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
     if size_mib < 512:
         raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
                          "a click did not reach its disk (look for the step whose log line came last)"
@@ -265,13 +265,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
     await vm.compress(str(disk), str(out))
-    log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))
+    log_step("published disk", "%s, %.1f MiB allocated"
+             % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
 def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
-    """An empty qcow2, made HOST-SIDE because it is a file and not a machine."""
+    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
     import subprocess
-    r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
+    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        raise SystemExit("qemu-img create: %s" % (r.stderr or r.stdout))
+        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))

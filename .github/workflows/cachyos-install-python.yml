@@ -69,7 +69,7 @@ jobs:
             "script": "cachyos/steps/install.py",
             "assets": {"cachyos.iso": "iso-cachyos-desktop"},
             "pull": "",
-            "out": "linux-cachyos.qcow2",
+            "out": "linux-cachyos.raw",
             "publish": "linux-cachyos",
             "seed": "",
             "timeout": 150

@@ -83,7 +83,7 @@ def install_args(disk: str, iso: str) -> list[str]:
         # THE MEDIA BOOTS FIRST, the target second.
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
         "-device", "ide-cd,drive=media0,bootindex=0",
-        "-drive", "file=%s,if=none,format=qcow2,id=target" % disk,
+        "-drive", "file=%s,if=none,format=raw,id=target" % disk,
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-audiodev", "none,id=snd0",
         "-device", "ich9-intel-hda",
@@ -254,14 +254,14 @@ async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    disk = work / "disk.qcow2"
+    disk = work / "disk.raw"
     iso = work / "ubuntu.iso"
     if not iso.exists():
         raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
         await asyncio.to_thread(_create_disk, disk, DISK_GB)
 
-    out = work / os.environ.get("out", "distro.qcow2")
+    out = work / os.environ.get("out", "distro.raw")
     video = work / "install.mp4"
     user = os.environ.get("user", "vmuser")
     password = os.environ.get("password", "admin1")
@@ -480,7 +480,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.stop()
 
     # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK.
-    size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
+    # THE SIZE THAT MATTERS IS THE ALLOCATED ONE. `disk.raw` is a sparse file, so `st_size` is
+    # the whole virtual size (64-128 GiB) whether the installer wrote one byte or ten gigabytes -
+    # MEASURED: `truncate -s 8G` reports 8192 MiB by `stat` and 0 MiB by `du`. A floor read from
+    # `st_size` therefore passes on an EMPTY disk, which is the exact failure it exists to catch.
+    size_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
     if size_mib < 512:
         raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
                          "a click did not reach its disk (the last logged step is the one to read)"
@@ -488,13 +492,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
     await vm.compress(str(disk), str(out))
-    log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))
+    log_step("published disk", "%s, %.1f MiB allocated"
+             % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
 def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
-    """An empty qcow2, made HOST-SIDE because it is a file and not a machine."""
+    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
     import subprocess
-    r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
+    # A SPARSE RAW FILE, NOT A QCOW2. A qcow2 on top of a guest's own copy-on-write filesystem
+    # (btrfs, and xfs to a lesser degree) is TWO layers of CoW: every write is copied twice, once
+    # by the guest's filesystem and once by the image format. `truncate` gives a file that claims
+    # the whole size and occupies nothing, and the guest sees a plain block device.
+    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        raise SystemExit("qemu-img create: %s" % (r.stderr or r.stdout))
+        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))

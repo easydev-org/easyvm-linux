@@ -84,7 +84,7 @@ jobs:
             "script": "pearos/steps/install.py",
             "assets": {"pearos.iso": "iso-pearos"},
             "pull": "",
-            "out": "linux-pearos.qcow2",
+            "out": "linux-pearos.raw",
             "publish": "linux-pearos",
             "seed": "",
             "timeout": 90

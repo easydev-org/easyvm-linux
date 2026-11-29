@@ -69,7 +69,7 @@ jobs:
             "script": "kubuntu/steps/install.py",
             "assets": {"kubuntu.iso": "iso-kubuntu-desktop"},
             "pull": "",
-            "out": "linux-kubuntu.qcow2",
+            "out": "linux-kubuntu.raw",
             "publish": "linux-kubuntu",
             "seed": "",
             "timeout": 150

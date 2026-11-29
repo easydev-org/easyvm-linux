@@ -69,7 +69,7 @@ jobs:
             "script": "manjaro/steps/install.py",
             "assets": {"manjaro.iso": "iso-manjaro-kde"},
             "pull": "",
-            "out": "linux-manjaro.qcow2",
+            "out": "linux-manjaro.raw",
             "publish": "linux-manjaro",
             "seed": "",
             "timeout": 150

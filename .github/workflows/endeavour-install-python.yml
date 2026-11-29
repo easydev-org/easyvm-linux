@@ -69,7 +69,7 @@ jobs:
             "script": "endeavour/steps/install.py",
             "assets": {"endeavour.iso": "iso-endeavouros"},
             "pull": "",
-            "out": "linux-endeavour.qcow2",
+            "out": "linux-endeavour.raw",
             "publish": "linux-endeavour",
             "seed": "",
             "timeout": 150

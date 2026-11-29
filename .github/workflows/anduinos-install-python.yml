@@ -69,7 +69,7 @@ jobs:
             "script": "anduinos/steps/install.py",
             "assets": {"anduinos.iso": "iso-anduinos"},
             "pull": "",
-            "out": "linux-anduinos.qcow2",
+            "out": "linux-anduinos.raw",
             "publish": "linux-anduinos",
             "seed": "",
             "timeout": 90

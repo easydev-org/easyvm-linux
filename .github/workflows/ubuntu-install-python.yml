@@ -69,7 +69,7 @@ jobs:
             "script": "ubuntu/steps/install.py",
             "assets": {"ubuntu.iso": "iso-ubuntu-desktop"},
             "pull": "",
-            "out": "linux-ubuntu.qcow2",
+            "out": "linux-ubuntu.raw",
             "publish": "linux-ubuntu",
             "seed": "",
             "timeout": 90

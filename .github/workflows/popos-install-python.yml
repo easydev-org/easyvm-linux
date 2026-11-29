@@ -69,7 +69,7 @@ jobs:
             "script": "popos/steps/install.py",
             "assets": {"popos.iso": "iso-popos-desktop"},
             "pull": "",
-            "out": "linux-popos.qcow2",
+            "out": "linux-popos.raw",
             "publish": "linux-popos",
             "seed": "",
             "timeout": 150

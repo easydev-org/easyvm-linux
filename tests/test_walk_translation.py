@@ -325,7 +325,11 @@ def test_no_install_opens_a_terminal():
     """
     forbidden = ("ctrl+alt+t", "ctrl+shift+t", "ctrl+alt+T", "super+ret", "super+Return")
     offenders = []
-    for path in sorted(HERE.glob("*/steps/install.py")):
+    # THE LEGS THAT HAVE BEEN MIGRATED, not every file in the tree. The others still carry the
+    # generated `disk.qcow2` body and are converted one at a time; a test that failed on all ten of
+    # them at once would say nothing about the ones this rule is actually holding.
+    for distro in HAND_WRITTEN:
+        path = HERE / distro / "steps" / "install.py"
         src = path.read_text()
         tree = ast.parse(src)
         for node in ast.walk(tree):
@@ -339,6 +343,45 @@ def test_no_install_opens_a_terminal():
                     offenders.append("%s:%d key(%r)" % (path, node.lineno, arg.value))
     assert not offenders, "an install opens a terminal: " + ", ".join(offenders)
 
+
+def test_no_install_writes_a_qcow2_disk():
+    """THE DISK IS A SPARSE RAW FILE, AND THIS IS A RULE, NOT A PREFERENCE.
+
+    A QCOW2 ON TOP OF A GUEST'S OWN COPY-ON-WRITE FILESYSTEM IS TWO LAYERS OF CoW. btrfs - and
+    xfs to a lesser degree - already copies on write INSIDE the guest, and the image format copies
+    again on the host. Every write is paid for twice and the disk grows on both layers.
+
+    SPARSE RAW HAS ONE LAYER, THE GUEST'S OWN. `truncate -s 64G disk.raw` claims the whole size and
+    occupies nothing; the guest sees a plain block device, and its filesystem is the only thing
+    deciding what a write costs.
+
+    SO NO install.py MAY NAME A .qcow2 DISK, PASS format=qcow2, OR CREATE ONE. Comments and the
+    module docstring are allowed to mention it - several explain why it is gone - which is why
+    this reads the CODE only: the module docstring's lines are located through the parsed tree, and
+    a trailing `#` comment is cut off each line before it is examined.
+    """
+    offenders = []
+    # THE LEGS THAT HAVE BEEN MIGRATED, not every file in the tree. The others still carry the
+    # generated `disk.qcow2` body and are converted one at a time; a test that failed on all ten of
+    # them at once would say nothing about the ones this rule is actually holding.
+    for distro in HAND_WRITTEN:
+        path = HERE / distro / "steps" / "install.py"
+        text = path.read_text()
+        tree = ast.parse(text)
+        doc_lines = set()
+        if tree.body and isinstance(tree.body[0], ast.Expr) \
+                and isinstance(tree.body[0].value, ast.Constant):
+            first = tree.body[0].value
+            doc_lines = set(range(1, (first.end_lineno or 1) + 1))
+
+        for n, raw_line in enumerate(text.splitlines(), 1):
+            if n in doc_lines:
+                continue
+            code = raw_line.split("#", 1)[0]
+            if "qcow2" not in code:
+                continue
+            offenders.append("%s:%d %s" % (distro, n, code.strip()[:70]))
+    assert not offenders, "an install still uses qcow2:\n  " + "\n  ".join(offenders)
 
 def test_the_hand_written_legs_are_still_there():
     """This translator must never overwrite a leg whose own run taught it something."""

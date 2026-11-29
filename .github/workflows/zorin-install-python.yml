@@ -69,7 +69,7 @@ jobs:
             "script": "zorin/steps/install.py",
             "assets": {"zorin.iso": "iso-zorin-core"},
             "pull": "",
-            "out": "linux-zorin.qcow2",
+            "out": "linux-zorin.raw",
             "publish": "linux-zorin",
             "seed": "",
             "timeout": 150
