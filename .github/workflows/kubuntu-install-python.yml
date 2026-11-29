@@ -1,0 +1,77 @@
+name: kubuntu-python
+
+# kubuntu INSTALL AS A PYTHON WALKTHROUGH. prepare re-publishes the ISO as a FILE; install drives
+# the installer with the script translated from `kubuntu/steps/install.walk`.
+#
+# THE PREPARE HALF IS NOT OPTIONAL. Every `iso-*` tag in the package is a `.tar` holding an ISO, and
+# a guest whose firmware reads a tar as a CD-ROM answers
+# `BdsDxe: failed to load Boot0002 "UEFI QEMU DVD-ROM" ... : Not Found`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      disks_repository:
+        description: "the ghcr package that holds the ISOs"
+        default: "easydev-org/easyvm-linux"
+
+concurrency:
+  group: kubuntu-python
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch, verify and publish the ISO
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: kubuntu-prepare
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ inputs.disks_repository }}"
+            cd "$GITHUB_WORKSPACE"
+            PYTHONUNBUFFERED=1 python3 kubuntu/steps/prepare.py --work "$GITHUB_WORKSPACE"
+
+  install:
+    needs: prepare
+    if: |
+      always() && needs.prepare.result == 'success'
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: kubuntu-python
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: "128"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "linux-kubuntu-install",
+            "script": "kubuntu/steps/install.py",
+            "assets": {"kubuntu.iso": "iso-kubuntu-desktop"},
+            "pull": "",
+            "out": "linux-kubuntu.qcow2",
+            "publish": "linux-kubuntu",
+            "seed": "",
+            "timeout": 150
+          }
+        ]

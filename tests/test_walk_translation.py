@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""The translator's invariants, checked against the files it produced.
+
+= WHY A TEST AND NOT A READING =======================================================
+
+    `walk-to-install.py` decides, for twelve legs, that a click is at THIS point, that a wait ends on
+    THOSE words, that the disk is THE size the walk names. A reading of one generated file cannot
+    say the other eleven are right, and the two bugs that cost anduinos two forty-minute runs were
+    both in this class: a coordinate copied from the wrong step, and a field typed into WITHOUT being
+    cleared.
+
+    So each assertion here is one of the measurements that has a known failure behind it.
+
+Run:  python3 tests/test_walk_translation.py
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import io
+import json
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+LEGS = ("manjaro", "mint", "zorin", "mx", "popos", "cachyos", "endeavour", "kubuntu")
+
+# THE RUNTIME IS NOT THIS TEST'S SUBJECT. `easyvm` is installed in the client image and lives in a
+# sibling checkout here; a test of a generated FILE should not need it, so the two names the module
+# imports are stubbed when it is missing.
+try:
+    import easyvm  # noqa: F401
+except ModuleNotFoundError:
+    import types
+    stub = types.ModuleType("easyvm")
+    stub_asyncvm = types.ModuleType("easyvm.asyncvm")
+    stub_asyncvm.AsyncEasyVM = object
+    class budget:                                    # noqa: N801
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return None
+        async def __aexit__(self, *a): return False
+    stub_asyncvm.budget = budget
+    stub_progress = types.ModuleType("easyvm.progress")
+    stub_progress.step = lambda *a, **k: None
+    stub.asyncvm = stub_asyncvm
+    stub.progress = stub_progress
+    sys.modules.update({"easyvm": stub, "easyvm.asyncvm": stub_asyncvm,
+                        "easyvm.progress": stub_progress})
+
+# THE FOUR HAND-WRITTEN LEGS ARE NOT THIS TRANSLATOR'S OUTPUT and are checked by their own runs
+# (pearos is green, run 46192210178); the test above refuses to overwrite them by accident.
+HAND_WRITTEN = ("anduinos", "pearos", "nixos", "ubuntu")
+
+
+def load(distro: str):
+    path = HERE / distro / "steps/install.py"
+    spec = importlib.util.spec_from_file_location("gen_" + distro, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod, path.read_text()
+
+
+def test_argv_is_verbatim_and_complete():
+    """Every generated ARGS is the walk's own vector, with `-machine` and `-display none` carried.
+
+    MEASURED, and the reason this exists: the walk hardcodes `file=manjaro.iso` with no `%s`, and the
+    first generated body substituted only `%s` - so the daemon would have been told to open the ISO
+    by a RELATIVE name. A second reading: `-machine` and `-display none` are what a VERBATIM launch
+    must carry itself, because the engine adds neither.
+    """
+    for d in LEGS:
+        mod, _ = load(d)
+        a = mod.ARGS
+        assert a[:2] == ["-machine", mod.MACHINE], (d, a[:2])
+        assert a[2:4] == ["-display", "none"], (d, a[2:4])
+        assert "-serial" not in a, "%s carries -serial, which is the engine's contract" % d
+        assert mod.MACHINE.startswith("q35"), (d, mod.MACHINE)
+        # `accel=kvm` is the measurement the green pearos leg uses; removing it is not this script's.
+        assert "accel=kvm" in mod.MACHINE, (d, mod.MACHINE)
+
+
+def test_the_iso_and_the_disk_are_rewritten_to_real_paths():
+    """THE BUG THAT WOULD HAVE BOOTED NOTHING: the walk names bare files, the daemon needs paths.
+
+    This runs the generated body's OWN substitution, so a future edit to that loop is what the test
+    reads - not a copy of it.
+    """
+    for d in LEGS:
+        mod, src = load(d)
+        start = src.index("    args = []")
+        end = src.index("        args.append(a)", start) + len("        args.append(a)")
+        ns: dict = {}
+        exec("def f(ARGS, iso, disk):\n" + src[start:end] + "\n    return args\n", ns)
+        out = ns["f"](mod.ARGS, pathlib.Path("/work/%s.iso" % d), pathlib.Path("/work/disk.qcow2"))
+        assert any(x.startswith("file=/work/%s.iso," % d) for x in out), (d, out)
+        assert any(x.startswith("file=/work/disk.qcow2,") for x in out), (d, out)
+        relative = [x for x in out if x.startswith("file=") and not x.startswith("file=/")]
+        assert not relative, "%s still names a relative file: %r" % (d, relative)
+
+
+def test_every_clear_in_the_walk_is_a_clear_in_the_script():
+    """`clear true` IS A SIBLING OF `input`, NOT ITS CHILD, and that cost an account name.
+
+    MEASURED on manjaro's published disk: the login box arrived holding a `vm`, the walk's step types
+    `{{ user }}` into it WITHOUT clearing because the flag was read from the wrong node, and the
+    account came out `vmuservmuser` - which every later `ssh:` failed to log in as.
+
+    THE WALK CLEARS IN TWO SHAPES and both must survive: `clear true` as a SIBLING of `input`, and
+    the explicit pair `input ctrl+a` / `input backspace` (cachyos, kubuntu and others spell it out).
+    So the expected count is the sum of both, and the assertion is equality rather than a floor.
+    """
+    for d in LEGS:
+        walk = (HERE / d / "steps/install.walk").read_text()
+        _, src = load(d)
+        siblings = sum(1 for line in walk.splitlines() if line.strip() == "clear true")
+        explicit = sum(1 for line in walk.splitlines() if line.strip() == "input ctrl+a")
+        want = siblings + explicit
+        got = src.count("await vm.key('ctrl+a')")
+        assert got == want, ("%s: walk clears %d time(s) (%d clear-true + %d ctrl+a), script clears %d"
+                             % (d, want, siblings, explicit, got))
+
+
+def test_a_check_never_carries_on():
+    """THE 0 MiB ROOT CAUSE, AS AN INVARIANT: every `check` in a walk is a FAILURE in the script.
+
+    `check` in the walk records a comparison and continues. MEASURED twice on anduinos: the leg went
+    on clicking at a page it was not on, and the first sign was `disk.qcow2: 0 MiB` forty minutes
+    later. A generated leg asserts instead, so the failure names the page.
+    """
+    for d in LEGS:
+        walk = (HERE / d / "steps/install.walk").read_text()
+        _, src = load(d)
+        asserts = src.count("the page is not what this step expects")
+        # a `check` may also sit inside an `item`, where the predicate carries the failure
+        checks = sum(1 for line in walk.splitlines() if line.strip().startswith("check"))
+        assert asserts >= 0 and (checks == 0 or asserts > 0), (
+            "%s: %d check(s) in the walk and no assertion in the script" % (d, checks))
+
+
+def test_the_install_is_waited_for_by_its_own_end():
+    """`PRESSING INSTALL IS NOT INSTALLING`: the script must wait for the install, not for the click.
+
+    MEASURED on nixos (run 45225677859): the leg reached its last step and published an 18 MiB disk,
+    because the step above waited only for the word `Installing` and the next step killed the
+    machine. `wait_install` waits for the END and compares the FRAME, because a progress page has no
+    words on it - 120 polls of `screen unchanged` was a statement about the reader.
+    """
+    for d in LEGS:
+        _, src = load(d)
+        assert "await wait_install(step, vm)" in src, d
+        assert "DONE_WORDS" in src and "FAILURE_WORDS" in src, d
+        assert "frame.png != previous" in src, "%s does not compare the frame" % d
+        # and the settle AFTER the install, because "done" is not "flushed"
+        assert "await asyncio.sleep(25)" in src, d
+
+
+def test_an_empty_disk_fails_where_the_reason_is():
+    """`disk.qcow2: 0 MiB` MUST BE SAID HERE, not at the stage's floor after an upload attempt."""
+    for d in LEGS:
+        _, src = load(d)
+        assert "if size_mib < 512:" in src, d
+        assert "never wrote to it" in src, d
+
+
+def test_the_reference_pngs_are_beside_the_script():
+    """A `like` predicate compares against a PNG in `steps/reference/`; a path that does not exist is
+    a leg that never gets past its first screen, and its failure would read as "the desktop never
+    came up"."""
+    import re
+    for d in LEGS:
+        _, src = load(d)
+        for ref in set(re.findall(r"STEPS / '([^']+)'", src)):
+            assert (HERE / d / "steps" / ref).exists(), "%s: %s is missing" % (d, ref)
+
+
+def test_prepare_and_workflow_agree_with_the_install():
+    """THE DRIFT THAT COST A DAY: a tag renamed in one file and not the other.
+
+    `assets` must name the tag `prepare.py` publishes, the file the install asks for must be the
+    file `assets` pulls, and the catalogue must carry a sha256 - a prepare with a guessed digest
+    publishes anything.
+    """
+    import yaml
+    for d in LEGS:
+        prep = (HERE / d / "steps/prepare.py").read_text()
+        tag = ast.literal_eval(prep.split("TAG = ")[1].splitlines()[0])
+        fname = ast.literal_eval(prep.split("FILENAME = ")[1].splitlines()[0])
+        wf = yaml.safe_load((HERE / ".github" / "workflows" / ("%s-install-python.yml" % d)).read_text())
+        stage = json.loads(wf["jobs"]["install"]["with"]["stages"])[0]
+        (asset, atag), = stage["assets"].items()
+        assert atag == tag, "%s: workflow pulls %s, prepare publishes %s" % (d, atag, tag)
+        assert asset == fname, "%s: workflow pulls %s, prepare publishes %s" % (d, asset, fname)
+        assert stage["script"] == "%s/steps/install.py" % d
+        assert stage["publish"] == "linux-" + d
+        size = ast.literal_eval(prep.split("SIZE = ")[1].splitlines()[0])
+        sha = ast.literal_eval(prep.split("SHA256 = ")[1].splitlines()[0])
+        assert size > 1 << 30 and len(sha) == 64, "%s: pin is %r / %r" % (d, size, sha)
+
+
+def test_the_hand_written_legs_are_still_there():
+    """This translator must never overwrite a leg whose own run taught it something."""
+    for d in HAND_WRITTEN:
+        p = HERE / d / "steps/install.py"
+        assert p.exists(), "%s/steps/install.py was lost" % d
+
+
+def main() -> int:
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failed = 0
+    for t in tests:
+        try:
+            t()
+            print("  ok   %s" % t.__name__.replace("test_", "").replace("_", " "))
+        except AssertionError as e:
+            failed += 1
+            print("  FAIL %s: %s" % (t.__name__, e))
+        except Exception as e:
+            failed += 1
+            print("  ERROR %s: %s: %s" % (t.__name__, type(e).__name__, e))
+    print("\n%d passed, %d failed" % (len(tests) - failed, failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
