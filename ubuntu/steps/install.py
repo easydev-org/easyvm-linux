@@ -26,11 +26,12 @@
     WHAT OCR IS STILL USED FOR, AND ONLY THIS: reading back a value a person typed into a field
     (`type_into` checks its own value landed). That is not a page decision.
 
-= THE ONE PICTURE FROM DISK ==========================================================
+= EVERY PAGE, THE SAME RULE ===========================================================
 
-    `reference/desktop.png` - the live session's top panel - is still compared by pixels
-    (`similar_to`), because the live desktop is the one screen this file must recognise without
-    having clicked to get there.
+    There is no special "desktop" screen and no cropped strip: the installer's first page (the
+    language chooser) is waited for by the SAME whole-frame comparison as the other fourteen. A rule
+    that differs for one page is a rule that can only be debugged for that one page - MEASURED: a
+    top-bar crop sat at 0.799 for minutes because it was looking at a booting session.
 
 = EVERY PAGE IS THE SAME THREE MOVES =================================================
 
@@ -96,7 +97,7 @@ def install_args(disk: str, iso: str) -> list[str]:
 NEXT = (1355, 848)
 
 BOOT_BUDGET = 15 * 60
-DESKTOP_BUDGET = 9 * 60
+FIRST_PAGE_BUDGET = 9 * 60
 PAGE_BUDGET = 3 * 60
 INSTALL_BUDGET = 30 * 60
 
@@ -115,9 +116,16 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 # pixels, and the CLOSEST two DIFFERENT pages differ in 0.024 - a gap of 2.4% that a threshold sits
 # inside comfortably.
 #
-# THE DIALOG, NOT THE WHOLE SCREEN. Every page is the same purple desktop around a white dialog; over
-# the whole screen two pages differ by only ~0.02 on a MEAN and the desktop dominates. Cropping to
-# where the content is (470,160)-(1450,930) is what makes the pages separable at all.
+# THE WHOLE DIALOG, TITLE BAR INCLUDED - AND THE REASON IT IS NOT THE WHOLE 1920x1080 SCREEN.
+#
+# MEASURED over all fifteen pages: the WHOLE SCREEN separates the closest two by only 0.0086, because
+# every page is the same purple desktop around the same box and the desktop is most of the pixels.
+# The DIALOG - title bar at the top, the page's own body below, its Next button at the bottom - is
+# (470,160)-(1450,930), and over it the closest two pages differ in 0.0236. A threshold of 0.01 sits
+# halfway between "same page" (0.000) and that, so the whole dialog IS the picture this compares.
+#
+# THE TOP 160 PIXELS ARE EXCLUDED ON PURPOSE: the desktop's clock lives there and changes every
+# minute. A page test that a clock can move is a page test that fails at 12:00.
 #
 # OCR IS NOT USED TO DECIDE A PAGE, AND THAT IS THE POINT. MEASURED on nixos (run 46223488951): a
 # page was identified by the words it carried, the login page carried the same word as the users
@@ -275,13 +283,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await vm.start_recording(str(video))
 
     try:
-        # THE LIVE SESSION IS UP WHEN THE INSTALLER'S OWN FIRST PAGE IS DRAWING. `desktop.png` is the
-        # TOP BAR of that first page (the language chooser, "Welcome to Ubuntu"), and comparing the
-        # top 120 pixels says "the session painted and the window is up" without needing the window's
-        # body - which is what lets this wait come before any click.
-        async with budget(DESKTOP_BUDGET, "wait for the live desktop") as step:
-            await vm.wait_screen_like(step, str(STEPS / "reference/desktop.png"),
-                                      rect=(0, 0, 1920, 120), threshold=0.90)
+        # THE FIRST PAGE IS THE WITNESS, BY THE SAME FULL-FRAME RULE AS EVERY OTHER PAGE.
+        #
+        # THERE IS NO SPECIAL "DESKTOP" PICTURE AND NO TOP-BAR CROP. MEASURED: the top-bar comparison
+        # sat at 0.799 for minutes because it saw a booting session, not the installer - and a rule
+        # that is different for one page is a rule that can only be debugged for that page. The
+        # language page ("Welcome to Ubuntu") is the installer's first page, so waiting for IT is the
+        # same statement as every wait below: this exact picture, whole frame.
+        async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
+            await wait_for_page(step, vm, "language")
 
         # = THE WIZARD, EVERY PAGE IDENTIFIED BY ITS OWN PICTURE ===========================
         #

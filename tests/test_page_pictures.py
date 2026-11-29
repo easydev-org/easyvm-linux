@@ -32,7 +32,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 REF = HERE / "ubuntu/steps/reference"
 
 # THE SAME NUMBERS THE INSTALLER USES. A change in one place must fail here if it is not in both.
-PAGE_RECT = (470, 160, 1450, 930)     # the dialog, not the purple desktop around it
+# THE WHOLE DIALOG, TITLE BAR INCLUDED. NOT the 1920x1080 screen: over the full screen the closest
+# two pages differ by only 0.0086 (the purple desktop dominates), while over the dialog they differ by
+# 0.0236. The top 160 px are excluded because the desktop's clock ticks there.
+PAGE_RECT = (470, 160, 1450, 930)
 PAGE_THRESHOLD = 0.01                  # same page is 0.000; closest different pages are 0.024
 PIXEL_THRESHOLD = 0.15                 # a pixel "differs" when it moves by 15% of full scale
 
