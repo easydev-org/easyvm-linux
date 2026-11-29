@@ -1,28 +1,41 @@
 #!/usr/bin/env python3
-"""kubuntu - the installer, as coroutines, translated from its own walk.
+"""kubuntu — the Calamares walk, driven by PIXELS, built on ubuntu's pattern.
 
-TRANSLATED FROM `kubuntu/steps/install.walk` BY `.github/walk-to-install.py`, so every coordinate, rectangle, word list,
-reference PNG and qemu argument below is the one MEASURED on this medium rather than one re-typed:
-a transcription that gets a single number wrong produces a leg that clicks nothing and fails later
-with a value that names nothing - twice, on anduinos, with `disk.qcow2: 0 MiB`.
+= WHAT THIS INSTALLER IS =============================================================
 
-= WHAT IS NOT A TRANSLATION, AND WHY ==================================================
+    Kubuntu opens on a LAUNCHER - a small window with `Try Kubuntu` and `Install Kubuntu` -
+    and Calamares follows. The wizard is eight pages:
 
-    `-machine` AND `-display none` ARE CARRIED HERE. A verbatim launch adds no machine, and qemu in
-    a container that has no display must be told so; `-serial` stays the engine's, on the
-    `/api/state.console` contract. `accel=` is stripped, because the daemon picks kvm or tcg from
-    its pod and a hard `accel=kvm` on a runner without /dev/kvm is a machine that never starts.
+        Welcome -> Location -> Keyboard -> Customize -> Partitions -> Users
+                -> Summary -> (confirm) -> Install -> Finish
 
-    EVERY `check` IS A FAILURE. The walk records a comparison and carries on (`max 20`, no failure
-    step), which is how a leg goes on clicking at a page it is not on. Every 0 MiB disk in this
-    repository started that way.
+    `Customize` is Kubuntu's own page: an installation mode (Full / Normal / Minimal), a
+    `Download and install updates` box, and a list of third-party packages. MEASURED: it
+    arrives with Normal Installation selected and every box UNTICKED, which is what this stage
+    wants - a CI runner has no network to fetch updates from.
 
-    THE INSTALL'S END IS WAITED FOR BY ITS WITNESS, with the FRAME compared as well as the text: a
-    progress page has no words on it, and `screen unchanged` for 120 polls is a statement about the
-    reader rather than about the machine.
+= THE TWO CLICKS THAT COST THE MOST ==================================================
 
-    AN EMPTY DISK IS A FAILURE HERE, where the log's previous line still names the last click, rather
-    than at the stage's floor after an upload attempt.
+    1. THE INSTALL BUTTON RAISES A CONFIRMATION. MEASURED: pressing `Install` on Summary opens
+       `Continue with Installation?` - "The Kubuntu installer is about to make changes to your
+       disk... You will not be able to undo these changes." - with `Install Now` at (1060,537).
+       A leg that pressed Install and waited for the disk sat at 0 MiB; the disk only started
+       writing after `Install Now`.
+
+    2. THE ACCOUNT FIELDS ARE LEFT-ALIGNED IN THE CONTENT AREA, NOT UNDER THEIR LABELS. MEASURED:
+       the boxes start at x=196 and are 196 wide, so their centre is x=294 - a first pass that
+       clicked x=400 put every value one field too high.
+
+= A PAGE IS A PICTURE ================================================================
+
+    WHOLE-FRAME COMPARISON, over (0,40)-(1900,1060). This is the one leg where the DIALOG is not
+    the right rectangle: Kubuntu's installer fills the screen edge to edge, so the whole frame
+    minus the top strip is the picture - and the sidebar is part of it, which is what separates
+    the wizard's later pages. MEASURED across these nine pages: the same page differs by 0.0000
+    and the closest two different pages by 0.0156 (Complete vs Users, where both are almost
+    entirely blank).
+
+= THE TIME ZONE IS THE INSTALLER'S OWN (Asia/Tokyo, measured). NO TERMINAL IS OPENED. ======
 """
 
 from __future__ import annotations
@@ -31,271 +44,270 @@ import asyncio
 import os
 import pathlib
 
-from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
+from easyvm import SSH
 from easyvm.progress import step as log_step
 
-# THE REFERENCE PNGs ARE BESIDE THIS FILE, and `similar_to` wants an absolute path.
 STEPS = pathlib.Path(__file__).resolve().parent
 
-BOOT_TIMEOUT = 1800
-MACHINE = 'q35,accel=kvm,vmport=off'
+BOOT_BUDGET = 15 * 60
+FIRST_PAGE_BUDGET = 10 * 60
+PAGE_BUDGET = 120
+# MEASURED: about seven minutes of copying and three of post-install on this machine.
+INSTALL_BUDGET = 45 * 60
+
 DISK_GB = 128
-INSTALL_BUDGET = 2400
-FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
-DONE_WORDS = ("all done", "installation completed", "has been installed", "you may now",
-              "instalación completada", "instalacion completada", "ya puede")
 
-ARGS = ["-machine", MACHINE] + [
-    "-display", "none",
-    '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',
-    '-drive', 'if=pflash,format=raw,file=OVMF_VARS.fd',
-    '-m', '4096',
-    '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
-    '-device', 'virtio-serial',
-    '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
-    '-device', 'virtio-vga,xres=1920,yres=1080',
-    '-device', 'qemu-xhci,id=xhci',
-    '-device', 'usb-tablet,bus=xhci.0',
-    '-device', 'usb-kbd,bus=xhci.0',
-    '-drive', 'file=kubuntu.iso,media=cdrom,readonly=on,if=none,id=media0',
-    '-device', 'ide-cd,drive=media0,bootindex=0',
-    '-drive', 'file=disk.qcow2,if=none,format=qcow2,id=target',
-    '-device', 'virtio-blk-pci,drive=target,bootindex=1',
-    '-audiodev', 'none,id=snd0',
-    '-device', 'ich9-intel-hda',
-    '-device', 'hda-duplex,audiodev=snd0',
-    '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
-    '-device', 'virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450',]
+SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
+PAGE_RECT = (0, 40, 1900, 1060)
+PAGE_THRESHOLD = 0.01
+PIXEL_THRESHOLD = 0.15
 
-def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
-    """The walk names `file=zorin.iso`; the daemon needs `file=/work/zorin.iso`."""
-    out = list(args)
-    for i, a in enumerate(out):
-        if a.startswith("file="):
-            name, sep, rest = a[len("file="):].partition(",")
-            if not name.startswith("/"):
-                out[i] = "file=" + daemon_work.rstrip("/") + "/" + name + sep + rest
-    return out
+# THE LAUNCHER. `Install Kubuntu` is the right-hand tile.
+INSTALL_KUBUNTU = (1329, 844)
+# THE WIZARD'S BUTTONS, bottom-right, at (1770,1055). Summary's `Install` is a few pixels above
+# and to the right at (1778,1048) - MEASURED by cropping the button row.
+NEXT = (1770, 1055)
+SUMMARY_INSTALL = (1778, 1048)
+# THE CONFIRMATION'S OWN BUTTON.
+INSTALL_NOW = (1060, 537)
 
+# THE PARTITIONS PAGE: the `Erase disk` radio, at the far left of the content area.
+ERASE_DISK_RADIO = (223, 58)
 
-async def click_settle(vm, x: int, y: int, seconds: float) -> None:
-    """Click, then let the page repaint - the walk's `input` + `settle`, with its own numbers."""
-    await vm.click(x, y)
-    await asyncio.sleep(seconds)
+# THE USERS PAGE. The boxes are LEFT-ALIGNED at x 196..392, so their centre is x 294 - MEASURED
+# off the frame, and the y of each is the box's own middle:
+#
+#     Your Full Name       y 52
+#     login                y 119
+#     Computer Name        y 189
+#     Password             y 257
+#     Repeat Password      y 257, at x 410
+#     [ ] Log in automatically   (203, 292)
+USERS_FIELDS = (
+    ("full name", (294, 52), "VM User"),
+    ("login", (294, 119), "{user}"),
+    ("computer name", (294, 189), "{user}-desktop"),
+    ("password", (294, 257), "{password}"),
+    ("repeat password", (410, 257), "{password}"),
+)
+AUTOLOGIN = (203, 292)
 
 
-async def wait_install(step, vm) -> None:
-    """Wait for the end of the install, compare the FRAME, and fail the moment it gives up."""
-    previous = None
+def install_args(disk: str, iso: str) -> list[str]:
+    """THE INSTALLER'S OWN DISK AND MEDIA."""
+    return [
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-cpu", "Skylake-Client-v4",
+        "-smp", "4",
+        "-serial", "file:console.log",
+        "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+        "-m", "4096",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "virtio-serial",
+        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        "-device", "virtio-vga,xres=1920,yres=1080",
+        "-device", "qemu-xhci,id=xhci",
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
+        "-device", "ide-cd,drive=media0,bootindex=0",
+        "-drive", "file=%s,if=none,format=raw,id=target" % disk,
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-audiodev", "none,id=snd0",
+        "-device", "ich9-intel-hda",
+        "-device", "hda-duplex,audiodev=snd0",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
+
+
+def diff_from(frame, name: str) -> float:
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+
+
+async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
+    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
     while True:
         frame = await vm.screenshot()
-        text = (await asyncio.to_thread(frame.read_text, (0, 0, 1920, 1080))).lower()
-        if any(w in text for w in DONE_WORDS):
-            step.note("the installer finished")
+        score = await asyncio.to_thread(diff_from, frame, name)
+        if score <= PAGE_THRESHOLD:
+            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
             return
-        for word in FAILURE_WORDS:
-            if word in text:
-                raise SystemExit("the installer gave up: %r" % text.strip()[-400:])
-        changed = frame.png != previous
-        previous = frame.png
-        if text.strip() != getattr(step, "_last_screen", None):
-            step._last_screen = text.strip()
-            step.note("installing; screen said %r" % text.strip()[:120])
-        else:
-            n = getattr(step, "_polls", 0) + 1
-            step._polls = n
-            if n % 10 == 0:
-                step.note("still installing (%d polls, %s)"
-                          % (n, "the picture is changing" if changed else "NOTHING has changed"))
-        await step.sleep(10)
+        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
+        if work is not None:
+            try:
+                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
+            except OSError:
+                pass
+        await step.sleep(poll)
+
+
+async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
+    await vm.click(*point)
+    await asyncio.sleep(0.4 * SETTLE_SCALE)
+    await vm.key("ctrl+a")
+    await asyncio.sleep(0.4 * SETTLE_SCALE)
+    await vm.key("backspace")
+    await asyncio.sleep(0.4 * SETTLE_SCALE)
+    await vm.type(text)
+    await asyncio.sleep(1.2 * SETTLE_SCALE)
+
+
+async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
+    await vm.click(*point)
+    await asyncio.sleep(settle * SETTLE_SCALE)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
-    iso = work / 'kubuntu.iso'
-    disk = work / "disk.qcow2"
-    out = work / os.environ.get("out", 'kubuntu.qcow2')
-    user = os.environ.get('user', 'vmuser')
-    password = os.environ.get('password', 'admin1')
+    disk = work / "disk.raw"
+    iso = work / "kubuntu.iso"
     if not iso.exists():
-        raise SystemExit("no installer at %s - the assets pull step must run first" % iso)
+        raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        log_step("create the disk", "%d GiB" % DISK_GB)
         await asyncio.to_thread(_create_disk, disk, DISK_GB)
 
+    out = work / os.environ.get("out", "distro.raw")
+    user = os.environ.get("user", "vmuser")
+    password = os.environ.get("password", "admin1")
+    creds = SSH(user=user, password=password)
+
     log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
-    # THE WALK'S ARGV NAMES THE ISO AND THE DISK BY BARE FILE NAME (`file=manjaro.iso`), and this
-    # replaces them with the real paths. The `%s` form is kept for a walk that uses it.
-    args = []
-    for a in ARGS:
-        if a.count("%s") == 1:
-            a = a % (str(iso) if "media=cdrom" in a else str(disk))
-        elif a.startswith("file="):
-            name, sep, rest = a[len("file="):].partition(",")
-            if not name.startswith("/"):
-                a = "file=" + (str(iso) if "media=cdrom" in a or name == iso.name else str(disk))                     + sep + rest
-        args.append(a)
-    async with budget(BOOT_TIMEOUT, "boot the installer") as step:
-        await vm.launch(disk=str(disk), args=_daemon_paths(args, daemon_work),
-                        overlay=False, timeout_sec=BOOT_TIMEOUT)
+    async with budget(BOOT_BUDGET, "boot the installer") as step:
+        await vm.launch(disk=str(disk), args=install_args(str(disk), str(iso)),
+                        overlay=False, timeout_sec=BOOT_BUDGET, ssh=creds)
         step.note("qemu answered")
-    await vm.start_recording(str(work / "install.mp4"))
 
     try:
-        log_step("wait for the installer's launcher")
-        # the walk's own repeat: at most 540 passes, 10 s apart.
-        for _ in range(540):
-            frame = await vm.screenshot()
-            pass  # the predicate below reads again
-            score = await asyncio.to_thread(frame.similar_to, str(STEPS / 'reference/launcher.png'), (0, 0, 1920, 1080), 0.85)
-            if score >= 0.85:
-                break
-            await asyncio.sleep(10)
-        else:
-            raise SystemExit('the screen never reached "wait for the installer\'s launcher" within 540 passes')
-        log_step('open the installer')
-        await vm.click(1332, 844)
-        await asyncio.sleep(20)
-        log_step('calamares is open')
-        log_step("the installer's first page")
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
-        if not ((all(w.lower() in text for w in ['welcome', 'partitions', 'next']))):
-            raise SystemExit('the page is not what this step expects (welcome, partitions, next): it read %r' % text[:300])
-        log_step('next from welcome')
-        await vm.click(1777, 1059)
-        await asyncio.sleep(8)
-        log_step('next from location')
-        await vm.click(1777, 1059)
-        await asyncio.sleep(8)
-        log_step('next from keyboard')
-        await vm.click(1777, 1059)
-        await asyncio.sleep(8)
-        log_step('the installation mode page')
-        log_step('next from customize')
-        await vm.click(1777, 1059)
-        await asyncio.sleep(8)
-        log_step('the partitions page')
-        log_step('select erase disk')
-        await vm.click(250, 76)
-        await asyncio.sleep(6)
-        log_step('the erase page is up')
-        log_step('the file system is the installer default')
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
-        log_step('next from partitions')
-        await vm.click(1777, 1059)
-        await asyncio.sleep(8)
-        log_step('the users page')
-        log_step('the full name')
-        await vm.click(293, 51)
-        await asyncio.sleep(1)
-        await vm.type(user)
-        await asyncio.sleep(2)
-        log_step('the login name - click the field')
-        await vm.click(293, 119)
-        log_step('the login name - select what is there')
-        await vm.key('ctrl+a')
-        await asyncio.sleep(1)
-        log_step('the login name - delete the selection')
-        await vm.key('backspace')
-        await asyncio.sleep(1)
-        log_step('the login name - type the value')
-        await vm.type(user)
-        await asyncio.sleep(2)
-        log_step('the computer name - click the field')
-        await vm.click(293, 187)
-        log_step('the computer name - select what is there')
-        await vm.key('ctrl+a')
-        await asyncio.sleep(1)
-        log_step('the computer name - delete the selection')
-        await vm.key('backspace')
-        await asyncio.sleep(1)
-        log_step('the computer name - type the value')
-        await vm.type('kubuntu')
-        await asyncio.sleep(2)
-        log_step('the password - click the field')
-        await vm.click(293, 255)
-        log_step('the password - select what is there')
-        await vm.key('ctrl+a')
-        await asyncio.sleep(1)
-        log_step('the password - delete the selection')
-        await vm.key('backspace')
-        await asyncio.sleep(1)
-        log_step('the password - type the value')
-        await vm.type(password)
-        await asyncio.sleep(2)
-        log_step('the password again - click the field')
-        await vm.click(500, 255)
-        log_step('the password again - select what is there')
-        await vm.key('ctrl+a')
-        await asyncio.sleep(1)
-        log_step('the password again - delete the selection')
-        await vm.key('backspace')
-        await asyncio.sleep(1)
-        log_step('the password again - type the value')
-        await vm.type(password)
-        await asyncio.sleep(2)
-        log_step('log in automatically')
-        await vm.click(205, 295)
-        await asyncio.sleep(3)
-        log_step('the users page is filled in')
-        log_step('the password was accepted')
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
-        if not ((all(w.lower() in text for w in ['vmuser'])) and (not ('short' in text))):
-            raise SystemExit('the page is not what this step expects (vmuser): it read %r' % text[:300])
-        log_step('next from users')
-        await vm.click(1777, 1059)
-        await asyncio.sleep(8)
-        log_step('the summary page')
-        log_step('the summary names the file system the installer chose')
-        text = (await asyncio.to_thread((await vm.screenshot()).read_text, (0, 0, 1920, 1080))).lower()
-        log_step('start the install')
-        await vm.click(1777, 1059)
-        await asyncio.sleep(8)
-        log_step('the confirmation dialog')
-        log_step('install now')
-        await vm.click(1071, 535)
-        await asyncio.sleep(15)
-        log_step('the install is done')
-        log_step('the install', 'waited for by its own end')
-        async with budget(INSTALL_BUDGET, 'the install runs to its end') as step:
-            await wait_install(step, vm)
+        # = THE LAUNCHER, WHICH IS NOT A WIZARD PAGE =====================================
+        #
+        # Kubuntu's medium boots to a small window with `Try Kubuntu` and `Install Kubuntu`, so
+        # the first thing this leg does is press the second one. MEASURED: the window appears
+        # about ninety seconds after qemu answers.
+        log_step("the launcher - Install Kubuntu")
+        # THE LAUNCHER HAS NO REFERENCE PICTURE, so what is waited for is a frame that has stopped
+        # MOVING at 1920x1080 - a boot screen keeps drawing and the launcher does not. MEASURED:
+        # it is up about ninety seconds after qemu answers.
+        async with budget(FIRST_PAGE_BUDGET, "the launcher") as step:
+            steady, previous = 0, None
+            while steady < 3:
+                frame = await vm.screenshot()
+                if previous is not None and frame.width == 1920:
+                    moved = await asyncio.to_thread(
+                        lambda: frame.differs_from_frame(previous, PAGE_RECT,
+                                                         threshold=PIXEL_THRESHOLD))
+                    if moved <= PAGE_THRESHOLD:
+                        steady += 1
+                        step.note("the screen is still (%d/3)" % steady)
+                    else:
+                        steady = 0
+                    previous = frame
+                else:
+                    previous = frame
+                await step.sleep(3)
+        # AND THE CLICK IS PROVEN BY THE WIZARD: a launcher click that missed leaves the launcher
+        # up, and the wait for `welcome` is what says so.
+        await click_at(vm, INSTALL_KUBUNTU)
 
-        # "DONE" IS NOT "FLUSHED": a bootloader installed and its
-        # configuration not yet fsynced when qemu is killed boots to `grub>`.
-        await asyncio.sleep(25)
-        log_step('give the installer its last few seconds, because "done" is not "flushed"')
-        await asyncio.sleep(25)
-        log_step('stop the machine')
-        await vm.stop()
-        log_step('publish the disk')
-        pass  # save
+        log_step("1 - welcome")
+        async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
+            await wait_for_page(step, vm, "welcome", work)
+
+        log_step("2 - location (the installer's own zone)")
+        async with budget(PAGE_BUDGET, "the location page") as step:
+            await click_at(vm, NEXT)
+            await wait_for_page(step, vm, "location", work)
+
+        log_step("3 - keyboard (English (US)/Default)")
+        async with budget(PAGE_BUDGET, "the keyboard page") as step:
+            await click_at(vm, NEXT)
+            await wait_for_page(step, vm, "keyboard", work)
+
+        # = CUSTOMIZE: THE INSTALLER'S OWN DEFAULTS ARE THE RIGHT ANSWER =================
+        #
+        # MEASURED: Normal Installation is selected, `Download and install updates` is UNTICKED and
+        # every third-party package is unticked. A CI runner has no network, so a leg that ticked
+        # the updates box would wait for a mirror - and one that left it unticked does nothing here.
+        log_step("4 - customize (normal install, no updates, no extras - the installer's defaults)")
+        async with budget(PAGE_BUDGET, "the customize page") as step:
+            await click_at(vm, NEXT)
+            await wait_for_page(step, vm, "customize", work)
+        await click_at(vm, NEXT)
+
+        log_step("5 - partitions: choose `Erase disk`")
+        async with budget(PAGE_BUDGET, "the partitions page") as step:
+            await wait_for_page(step, vm, "partitions", work)
+        # THE RADIO IS AT THE FAR LEFT OF THE CONTENT AREA, and clicking the row's icon or its text
+        # does not select it.
+        await click_at(vm, ERASE_DISK_RADIO, settle=2.0)
+        await click_at(vm, NEXT)
+
+        log_step("6 - users")
+        async with budget(PAGE_BUDGET, "the users page") as step:
+            await wait_for_page(step, vm, "users", work)
+        for label, point, value in USERS_FIELDS:
+            text = value.format(user=user, password=password)
+            log_step("  users - %s at %r" % (label, point))
+            await type_into(vm, point, text)
+        # AUTOLOGIN: measured on the published disk, this is what makes it boot to a desktop.
+        log_step("  users - autologin at %r" % (AUTOLOGIN,))
+        await vm.click(*AUTOLOGIN)
+        await asyncio.sleep(1.0 * SETTLE_SCALE)
+        await click_at(vm, NEXT)
+
+        log_step("7 - summary: `Install`, then the confirmation's own `Install Now`")
+        async with budget(PAGE_BUDGET, "the summary page") as step:
+            await wait_for_page(step, vm, "summary", work)
+        await click_at(vm, SUMMARY_INSTALL, settle=2.0)
+        # THE CONFIRMATION IS A MODAL AND ITS BUTTON IS NOT THE PAGE'S. MEASURED: the disk stays at
+        # 0 MiB until `Install Now` is pressed, however long the leg waits after `Install`.
+        async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
+            await wait_for_page(step, vm, "confirm", work)
+        await click_at(vm, INSTALL_NOW, settle=2.0)
+
+        log_step("8 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
+        async with budget(INSTALL_BUDGET, "the install reaches All done") as step:
+            rounds = 0
+            while True:
+                rounds += 1
+                await step.sleep(20)
+                frame = await vm.screenshot()
+                score = await asyncio.to_thread(diff_from, frame, "complete")
+                if score <= PAGE_THRESHOLD:
+                    step.note("minute %.1f: ALL DONE (%.4f)" % (rounds * 20 / 60.0, score))
+                    break
+                step.note("minute %.1f: not done yet (%.4f)" % (rounds * 20 / 60.0, score))
+                if work is not None:
+                    try:
+                        (work / "page-complete-failing.png").write_bytes(frame.png)
+                    except OSError:
+                        pass
+
+        await asyncio.sleep(25 * SETTLE_SCALE)
     finally:
-        try:
-            rec = await vm.stop_recording()
-            log_step("recording", "%s, %d frames, %.0fs" % (rec.path, rec.frames, rec.seconds))
-        except Exception as e:
-            log_step("recording not stopped: %s" % e)
         await vm.stop()
 
-    # A DISK THAT WAS NEVER WRITTEN IS NOT A DISK: `qemu-img create` writes a 197,632-byte header, and
-    # MEASURED twice on anduinos a leg that clicked nothing waited its whole budget and published it.
-    # The stage's own floor catches this LATER, after the upload attempt; this says it here, while
-    # the log's previous line still names the last click.
-    size_mib = disk.stat().st_size >> 20 if disk.exists() else 0
+    size_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
     if size_mib < 512:
-        raise SystemExit("the disk is %d MiB after the install - the installer never wrote to it, so "
-                         "a click did not reach its disk (the last logged step is the one to read)"
-                         % size_mib)
+        raise SystemExit(
+            "the disk allocates only %d MiB after the install - the installer never wrote to it, "
+            "so a click did not reach its disk (the last logged step is the one to read)"
+            % size_mib)
 
-    log_step("compress the disk", "%s -> %s" % (disk.name, out.name))
+    log_step("publish the disk as it is", "sparse raw, no conversion")
     await vm.compress(str(disk), str(out))
-    log_step("published disk", "%s, %.1f MiB" % (out.name, out.stat().st_size / 2**20))
+    log_step("published disk", "%s, %.1f MiB allocated"
+             % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
+def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
+    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
     import subprocess
-    r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
+    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        raise SystemExit("qemu-img create: %s" % (r.stderr or r.stdout))
+        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))
