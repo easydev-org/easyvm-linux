@@ -381,7 +381,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("%d - %s" % (n, page))
         async with budget(PAGE_BUDGET, "the %s page" % page) as step:
             await click_continue(vm)
-            await walk.wait_for_page(step, vm, lambda f: diff_from(f, page), work)
+            await walk.wait_for_page(step, vm, page, lambda f: diff_from(f, page), work)
 
     log_step("4 - install-type")
     # THE BUTTON ON THIS PAGE IS `Install Now`, NOT `Continue`, AND IT SITS WHERE CONTINUE SITS.

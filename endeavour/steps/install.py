@@ -281,7 +281,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await vm.click(*OFFLINE_METHOD)
             try:
                 async with budget(150, "the wizard after attempt %d" % attempt) as step:
-                    await walk.wait_for_page(step, vm, lambda f: diff_from(f, "welcome"), None)
+                    walk.wait_for_page(step, vm, "welcome", lambda f: diff_from(f, "welcome"), None)
                 opened = True
                 log_step("  the wizard is up")
                 break

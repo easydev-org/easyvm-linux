@@ -307,7 +307,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             seconds = OPTIONAL_PAGE_BUDGET if optional else PAGE_BUDGET
             try:
                 async with budget(seconds, "the %s page" % page) as step:
-                    await walk.wait_for_page(step, vm, lambda f: diff_from(f, page), work)
+                    walk.wait_for_page(step, vm, page, lambda f: diff_from(f, page), work)
             except StepTimeout:
                 if not optional:
                     raise
@@ -382,7 +382,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("12 - time zone (the installer's own choice, page judged by its title)")
         async with budget(PAGE_BUDGET, "the time-zone page") as step:
             await vm.click(*NEXT)
-            await walk.wait_for_page(step, vm, lambda f: diff_from(f, "timezone"), work)
+            walk.wait_for_page(step, vm, "timezone", lambda f: diff_from(f, "timezone"), work)
 
         log_step("13 - ready to install (summary)")
         async with budget(PAGE_BUDGET, "the summary page") as step:

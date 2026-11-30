@@ -280,7 +280,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         for n, page in enumerate(("swap", "identity", "localization"), 5):
             log_step("%d - %s" % (n, page))
             async with budget(PAGE_BUDGET, "the %s page" % page) as step:
-                await walk.wait_for_page(step, vm, lambda f: diff_from(f, page), work)
+                walk.wait_for_page(step, vm, page, lambda f: diff_from(f, page), work)
             await vm.click(*NEXT)
             await asyncio.sleep(1.5 * SETTLE_SCALE)
 

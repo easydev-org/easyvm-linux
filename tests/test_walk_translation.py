@@ -24,7 +24,13 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-LEGS = ("manjaro", "mint", "zorin", "mx", "popos", "cachyos", "endeavour", "kubuntu")
+# = EVERY LEG THAT HAS A PYTHON WALKTHROUGH, NOT JUST THE EIGHT THAT HAD ONE WHEN THIS FILE WAS
+# WRITTEN. MEASURED: this tuple named eight, and a wrong `wait_for_page` argument shape in ubuntu,
+# anduinos, nixos and pearos passed every test here and then failed on a runner with
+# `TypeError: 'PosixPath' object is not callable`. A test that covers two thirds of the repository
+# reports two thirds of its faults.
+LEGS = ("ubuntu", "anduinos", "mint", "endeavour", "manjaro", "cachyos",
+        "popos", "nixos", "mx", "zorin", "kubuntu", "pearos")
 
 # THE RUNTIME IS NOT THIS TEST'S SUBJECT. `easyvm` is installed in the client image and lives in a
 # sibling checkout here; a test of a generated FILE should not need it, so the two names the module
@@ -158,12 +164,31 @@ def test_every_clear_in_the_walk_is_a_clear_in_the_script():
         folded = literal
         # THE HELPER MAY BE THE SHARED ONE (lib/walk.py), not a local definition - kubuntu loops
         # over USERS_FIELDS calling `walk.type_into`, which clears once per field.
-        if "async def type_into" in src or "walk.type_into(" in src:
-            m = _re.search(r"(?:USERS|ACCOUNT)_FIELDS = \(\n(.*?)\n\)", src, _re.S)
-            if m:
-                fields = sum(1 for line in m.group(1).splitlines()
-                             if line.strip().startswith('("'))
-                folded = max(folded, fields)
+        # THE FIELDS MAY BE A MODULE-LEVEL TUPLE (`USERS_FIELDS = (...)`) OR AN INLINE ONE in the
+        # `for` itself. MEASURED: the regex this replaced matched only the first shape with its
+        # exact spelling (`= (\n`) and silently read zero for kubuntu's and nixos' five-field
+        # tuples, reporting them as legs that clear once. AST sees both.
+        tuple_fields = 0
+        for node in ast.walk(ast.parse(src)):
+            tgt = None
+            if isinstance(node, ast.Assign):
+                tgt = node.targets[0] if node.targets else None
+                val = node.value
+            elif isinstance(node, ast.For):
+                tgt = node.target
+                val = node.iter
+                if "type_into" not in (ast.get_source_segment(src, node) or ""):
+                    continue
+            if isinstance(tgt, ast.Name) and "FIELDS" in tgt.id \
+                    and isinstance(val, (ast.Tuple, ast.List)):
+                # A LEG MAY HAVE MORE THAN ONE SUCH TUPLE - nixos loops USERS_FIELDS (4) and then
+                # ROOT_PASSWORD/ROOT_PASSWORD_REPEAT (2), clearing at each. The clears ADD UP.
+                tuple_fields += len(val.elts)
+            elif isinstance(node, ast.For) and isinstance(tgt, ast.Tuple) \
+                    and isinstance(val, (ast.Tuple, ast.List)):
+                # `for label, point in (("root password", ROOT_PASSWORD), ("root repeat", ...))`
+                tuple_fields += len(val.elts)
+        folded = max(folded, tuple_fields)
         m2 = _re.search(r"for value in \(([^)]*)\)\s*:", src, _re.S)
         if m2:
             folded = max(folded, literal + len([v for v in m2.group(1).split(",") if v.strip()]))
@@ -173,8 +198,23 @@ def test_every_clear_in_the_walk_is_a_clear_in_the_script():
         # uses it clears once per field it is called for. That count joins the literal one: a leg
         # may type its first field through the helper and tab through the rest, which is what
         # endeavour does.
+        # THE HELPER MAY ALSO BE CALLED ONCE PER FIELD INSIDE A LOOP OVER AN INLINE TUPLE -
+        # ubuntu writes `for label, point, value in (("full name", ...), ...):` and calls it once
+        # per pass. The count that matters is how many times the clear RUNS, so the loop's own
+        # items are counted: a tuple of 5 fields is 5 clears.
         via_lib = src.count("walk.type_into(")
-        got = max(literal, folded, literal + via_lib)
+        loop_items = 0
+        tree_src = src
+        for node in ast.walk(ast.parse(tree_src)):
+            if not isinstance(node, ast.For):
+                continue
+            it = node.iter
+            if isinstance(it, (ast.Tuple, ast.List)) and len(it.elts) > loop_items:
+                # only loops whose body calls the helper
+                body = ast.get_source_segment(tree_src, node) or ""
+                if "type_into" in body:
+                    loop_items = len(it.elts)
+        got = max(literal, folded, literal + via_lib, loop_items)
         # A FLOOR, NOT AN EQUALITY. A hand-written leg may clear MORE than its walk spelled out -
         # mint's does, because the account page was rewritten and now clears every field. What the
         # walk is protecting against is a leg that clears LESS, which is the bug that produced
@@ -307,14 +347,14 @@ def _load_module(d):
     import types
     mod = types.ModuleType("m_" + d)
     import ast as _ast
-    tree = _ast.parse(src)
+    tree = ast.parse(src)
     # only the module-level constants are needed; execute the assignments and the two helpers the
     # ARGS test reads, nothing else.
-    keep = [n for n in tree.body if isinstance(n, _ast.Assign) or
+    keep = [n for n in tree.body if isinstance(n, ast.Assign) or
             (isinstance(n, _ast.ImportFrom) and n.module and "easyvm" in (n.module or ""))]
     mod.__dict__["pathlib"] = pathlib
     for n in tree.body:
-        if isinstance(n, _ast.Assign):
+        if isinstance(n, ast.Assign):
             try:
                 exec(compile(_ast.Module([n], []), "<consts>", "exec"), mod.__dict__)
             except Exception:
@@ -445,6 +485,37 @@ def test_the_hand_written_legs_are_still_there():
     for d in HAND_WRITTEN:
         p = HERE / d / "steps/install.py"
         assert p.exists(), "%s/steps/install.py was lost" % d
+
+
+def test_every_wait_for_page_call_names_its_page():
+    """`walk.wait_for_page(step, vm, NAME, lambda f: diff_from(f, NAME))` - and NAME comes first.
+
+    MEASURED on run 46437065403: three legs called it as
+
+        walk.wait_for_page(step, vm, lambda f: diff_from(f, page), work)
+
+    - the lambda in the NAME slot and `work` in the diff slot, so the shared helper tried to call
+    a `PosixPath` and died with `TypeError: 'PosixPath' object is not callable`. It failed on
+    ubuntu, mint and mx at once, on a refactor that was meant to make them more alike, and the
+    import test could not see it because the file is valid Python.
+
+    So the ARGUMENT SHAPE is asserted, not just that the module loads: the third positional
+    argument must be the page's name, and the fourth must be the comparison.
+    """
+    import ast as _ast
+    for d in LEGS:
+        _, src = load(d)
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "wait_for_page"):
+                continue
+            args = node.args
+            assert len(args) >= 4, "%s:%d: wait_for_page needs (step, vm, name, diff)" % (d, node.lineno)
+            assert not isinstance(args[2], ast.Lambda), (
+                "%s:%d: the lambda is in the NAME slot" % (d, node.lineno))
+            assert isinstance(args[3], ast.Lambda), (
+                "%s:%d: the fourth argument must be the comparison lambda" % (d, node.lineno))
 
 
 def test_every_click_helper_is_called_the_way_it_is_defined():
