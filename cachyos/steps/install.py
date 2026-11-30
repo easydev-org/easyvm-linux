@@ -300,12 +300,30 @@ async def advance(vm: AsyncEasyVM, point, sidebar_rect=(410, 780, 1520, 860)) ->
     log_step("  the band never moved after three clicks and a keystroke")
 
 
+# = THE PARTITIONS PAGE IS JUDGED BY ITS RADIO LIST =========================================
+#
+# MEASURED on run 46381868994: this page was reached and compared at 0.1068 for its whole
+# 120-second budget, and the uploaded frame says why. THE PICTURE HAD THE `Erase disk` RADIO
+# SELECTED - a filled blue circle - and the running wizard had it UNSELECTED, because the
+# picture was taken on the pod AFTER the click that this file is about to make.
+#
+# THAT IS THE ONE THING A PAGE PICTURE MUST NOT BE: a picture of a state the walk has not
+# reached yet. The picture is now the page as it FIRST APPEARS - both radios empty - which is
+# what `wait_for_page` sees, and the click follows it, exactly as the code already ordered them.
+#
+# Over the two radio rows the page is also furthest from every other: MEASURED, its closest
+# neighbour is 0.0436 (was 0.0175 over the whole content area).
+PARTITIONS_RECT = (410, 340, 1200, 460)
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     if name == "confirm":
         rect = CONFIRM_RECT
     elif name == "location":
         rect = LOCATION_RECT
+    elif name == "partitions":
+        rect = PARTITIONS_RECT
     else:
         rect = CONTENT_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
