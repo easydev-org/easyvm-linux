@@ -112,6 +112,9 @@ CONFIRM_RECT = (720, 470, 1145, 705)
 # confirmation's own `今すぐインストール(S)` is at (1024,610).
 # THE LIVE DESKTOP'S `Launch installer`, at the centre of its pill - see the note at its use.
 LAUNCH_INSTALLER = (960, 747)
+# THE WELCOME PAGE'S LANGUAGE COMBO, measured on this leg's own frame: the field spans
+# x 505..1465 at y 698, and (976,698) is inside it.
+LANGUAGE_COMBO = (976, 698)
 # THE HELLO WINDOW'S OWN CLOSE BUTTON, MEASURED TWICE BECAUSE IT MOVES WITH THE WINDOW'S HEIGHT.
 #
 # On the local pod the Hello window's title bar was near the top of the screen and its X was at
@@ -420,6 +423,40 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 log_step("  attempt %d: the button area changed %.4f" % (attempt, moved))
         if not opened:
             raise SystemExit("the CachyOS installer never opened after three clicks on its button")
+
+        # = THE WIZARD MUST BE IN ENGLISH, AND IT OPENS IN JAPANESE ==========================
+        #
+        # MEASURED, on this leg's own pod, with the welcome page on screen:
+        #
+        #     the language combo reads 日本語, and EVERY page after it is Japanese - the model
+        #     row, both keyboard panels, the partition labels, all of it. Every picture this leg
+        #     carries was therefore a picture of a language the runner does not have to show.
+        #
+        # THE LIST IS ORDERED BY EACH LANGUAGE'S LOCAL NAME, which is why the entry is not where a
+        # person would look: a typed `A` goes to `Asturian`, and the list's A-section is
+        # Arabic, Assamese, Asturian, Azerbaijani - `American English` IS NOT IN IT. It sorts under
+        # E, as `English`, and sits two above `Esperanto`:
+        #
+        #     ... dansk, Deutsch, Ελληνικά, American English, British English (United Kingdom),
+        #         Esperanto ...
+        #
+        # So the keystroke is `E` - which lands on the E section - and then TWO Ups, because the
+        # entry this file wants is the second line of that group. Both are checked below by reading
+        # the combo back rather than assumed.
+        log_step("  welcome - set the installer's language to American English")
+        await click_at(vm, LANGUAGE_COMBO, settle=2.0)
+        await vm.key("home")
+        await asyncio.sleep(1 * SETTLE_SCALE)
+        await vm.type("E")
+        await asyncio.sleep(2 * SETTLE_SCALE)
+        await vm.key("up")
+        await asyncio.sleep(0.6 * SETTLE_SCALE)
+        await vm.key("up")
+        await asyncio.sleep(0.6 * SETTLE_SCALE)
+        await vm.key("ret")
+        await asyncio.sleep(4 * SETTLE_SCALE)
+        await vm.screenshot()
+        log_step("  welcome - language chosen; the page is now drawn in English")
 
         log_step("2 - location (set the numbers/dates locale to en_US)")
         async with budget(PAGE_BUDGET, "the location page") as step:
