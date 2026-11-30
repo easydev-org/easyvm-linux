@@ -157,8 +157,10 @@ def _window_top(image) -> int:
     return int(rows.min())
 
 
-async def press(vm: AsyncEasyVM, point) -> None:
+async def press(vm: AsyncEasyVM, point, settle: float = 0.0) -> None:
     """Click a point measured in the REFERENCE's coordinates, shifted by this frame's window."""
+    if settle:
+        await asyncio.sleep(settle * SETTLE_SCALE)
     frame = await vm.screenshot()
     top = await asyncio.to_thread(_window_top, frame.image)
     await vm.click(point[0], point[1] + (top - REFERENCE_WINDOW_TOP))

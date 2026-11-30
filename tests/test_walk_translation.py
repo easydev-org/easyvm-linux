@@ -438,6 +438,43 @@ def test_the_hand_written_legs_are_still_there():
         assert p.exists(), "%s/steps/install.py was lost" % d
 
 
+def test_every_click_helper_is_called_the_way_it_is_defined():
+    """A HELPER MUST ACCEPT THE KEYWORDS ITS CALLERS USE.
+
+    MEASURED on run 46324889374: nixos' `press` was defined as `press(vm, point)` and called
+    `press(vm, SAME_ROOT_PASSWORD, settle=1.5)`, so the leg died with
+    `TypeError: press() got an unexpected keyword argument 'settle'` NINETY-FIVE SECONDS IN - after
+    a ten-minute boot and four pages of work. A three-second check catches it before the machine
+    starts.
+
+    THE CHECK IS A REAL CALL SIGNATURE MATCH: the module is imported and `inspect.signature` is
+    asked, so a keyword added to a call and not to the definition is a failure here rather than a
+    crash there.
+    """
+    import importlib.util
+    import inspect
+    import re
+
+    for d in sorted(p.name for p in HERE.iterdir() if (p / "steps/install.py").exists()):
+        path = HERE / d / "steps/install.py"
+        src = path.read_text()
+        helpers = set(re.findall(r"async def (\w+)\(vm: AsyncEasyVM", src))
+        if not helpers:
+            continue
+        spec = importlib.util.spec_from_file_location("_leg_" + d, str(path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for m in re.finditer(r"await (\w+)\(vm, [^()]*\)", src):
+            name, call = m.group(1), m.group(0)
+            if name not in helpers:
+                continue
+            sig = inspect.signature(getattr(mod, name))
+            for kw in re.findall(r"(\w+)=", call):
+                assert kw in sig.parameters, (
+                    "%s: %s is called with %r= but defined as %s"
+                    % (d, name, kw, sig))
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

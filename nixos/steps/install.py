@@ -417,7 +417,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await type_into(vm, point, text)
         # THE ADMINISTRATOR'S PASSWORD: tick the box that shares it, then fill its own boxes anyway.
         log_step("  users - use the same password for the administrator")
-        await press(vm, SAME_ROOT_PASSWORD, settle=1.5)
+        await press(vm, SAME_ROOT_PASSWORD)
         for label, point in (("root password", ROOT_PASSWORD),
                              ("root repeat", ROOT_PASSWORD_REPEAT)):
             log_step("  users - %s (in case the tick left the boxes)" % label)
