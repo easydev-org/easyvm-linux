@@ -239,8 +239,24 @@ async def advance(vm: AsyncEasyVM, point, sidebar_rect=CONTENT_RECT) -> None:
         moved = float((np.abs(now - before) > 0.15 * 255).mean())
         if moved > 0.01:
             return
-        log_step("  the sidebar did not move after click attempt %d (%.4f)" % (attempt, moved))
-    log_step("  the sidebar never moved after three clicks")
+        log_step("  the band did not move after click attempt %d (%.4f)" % (attempt, moved))
+        # = AND IF THE CLICK DID NOT LAND, THE KEYBOARD DOES IT ==========================
+        #
+        # MEASURED on run 46332910580: the wizard's window on a runner is SHORTER than the one these
+        # pictures were taken on, so Next sits at y 754 there and at y 790 here - and (1360,790)
+        # lands on the STEP TABS' row instead of the button. Rather than keep chasing a coordinate
+        # that depends on a window height this file cannot see, the second attempt presses the
+        # wizard's own accelerator: Calamares binds Next to Alt+N on every page of this installer.
+        if attempt >= 2:
+            log_step("  pressing alt+n instead")
+            await vm.key("alt+n")
+            await asyncio.sleep(3 * SETTLE_SCALE)
+            now = await asyncio.to_thread(
+                _sidebar_of, (await vm.screenshot()).image, sidebar_rect)
+            moved = float((np.abs(now - before) > 0.15 * 255).mean())
+            if moved > 0.01:
+                return
+    log_step("  the band never moved after three clicks and a keystroke")
 
 
 def diff_from(frame, name: str) -> float:
