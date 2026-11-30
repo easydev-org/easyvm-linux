@@ -102,7 +102,11 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
         # The bottom edge of whatever frame is on screen is the same place - under every panel and
         # button - at either size, and it is always a valid coordinate.
         frame = await vm.screenshot()
-        await vm.click(frame.width // 2, frame.height - 30)
+        # A MOVE, NOT A CLICK. This was a click at the bottom edge, and on cachyos the same idea
+        # at the screen centre - forty of them - OPENED FIREFOX (run 46476529479's saved frame is
+        # a browser with four tabs). Moving the pointer keeps a session awake exactly as well and
+        # cannot press anything, because no button is sent.
+        await vm.move(frame.width // 2, frame.height - 30)
         # = A PAGE MATCH ONLY COUNTS AT 1920x1080 =========================================
         #
         # MEASURED on run 46437775628, pearos 26 seconds in: `language` matched at 0.0237 while

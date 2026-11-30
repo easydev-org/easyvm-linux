@@ -234,7 +234,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # this installer, so that is what is waited for now.
         async with budget(FIRST_PAGE_BUDGET, "the launcher") as step:
             while True:
-                await vm.click(960, 540)          # keep the screensaver away
+                await vm.move(960, 540)           # keep the screensaver awake; a MOVE presses nothing
                 frame = await vm.screenshot()
                 if frame.width == 1920:
                     score = await asyncio.to_thread(

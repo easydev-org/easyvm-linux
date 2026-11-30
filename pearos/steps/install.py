@@ -306,8 +306,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 rounds += 1
                 await step.sleep(20)
                 # KEEP THE DISPLAY AWAKE, always before the shot that reads it.
-                await vm.click(700, 400)
-                await vm.click(1200, 520)
+                await vm.move(700, 400)
+                await vm.move(1200, 520)
                 frame = await vm.screenshot()
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:

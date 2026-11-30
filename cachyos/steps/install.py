@@ -272,6 +272,15 @@ async def press(vm, point, settle: float = 0.0) -> None:
     await vm.click(point[0], point[1] + (top - REFERENCE_WINDOW_TOP))
 
 
+def _bright_fraction(frame) -> float:
+    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black."""
+    import io
+    from PIL import Image
+    import numpy as np
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float((a > 200).mean())
+
+
 def _sidebar_of(image, sidebar_rect):
     """The sidebar's own pixels, flattened - what "which step is highlighted" is asked of."""
     import numpy as np
@@ -451,10 +460,35 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # its own content, so it sits at a different place on a runner. Run 46422914923's wait
         # against it read a constant 0.3789 and would have read that until its budget ended.
         # The lie about "the desktop is up" is the wizard's own first page, below.
+        # = THE LIVE DESKTOP IS WAITED FOR BY READING, NOT BY CLICKING ===================
+        #
+        # I REPLACED THIS WITH A LOOP OF FORTY CLICKS AND IT OPENED FIREFOX. MEASURED on run
+        # 46476529479: `page-welcome-best.png` is FIREFOX, full-screen, with four tabs -
+        # CachyOS Forum twice, reddit.com, a privacy notice - so by the time `Launch installer`
+        # was pressed, the thing in front was a browser this leg had opened itself.
+        #
+        # `for _ in range(40): await vm.click(960,540)` presses the middle of the desktop forty
+        # times. THAT IS NOT A KEEP-AWAKE, IT IS FORTY CLICKS: on this desktop the centre is a
+        # place with icons on it.
+        #
+        # The green build (rev 50a8d27, artifact linux-cachyos 2026-11-30T11:39:25Z) waited by
+        # READING the frame and clicking nothing - the light must hold for three polls, which is
+        # also the reason it cannot fire while the session is still blanking. That is restored.
         log_step("wait for the live desktop")
+        steady_lit = 0
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
-            for _ in range(40):
-                await vm.click(960, 540)          # keep the screensaver away
+            while True:
+                frame = await vm.screenshot()
+                lit = await asyncio.to_thread(_bright_fraction, frame)
+                if frame.width == 1920 and lit > 0.006:
+                    steady_lit += 1
+                    step.note("lit (%.4f), %d/3" % (lit, steady_lit))
+                    if steady_lit >= 3:
+                        step.note("the screen is up and steady (%.4f)" % lit)
+                        break
+                else:
+                    steady_lit = 0
+                step.note("waiting (%.4f lit)" % lit)
                 await step.sleep(3)
 
         log_step("open the installer from `CachyOS Hello`")
@@ -658,8 +692,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 rounds += 1
                 await step.sleep(20)
                 # KEEP THE DISPLAY AWAKE, always before the shot that reads it.
-                await vm.click(700, 400)
-                await vm.click(1200, 520)
+                await vm.move(700, 400)
+                await vm.move(1200, 520)
                 frame = await vm.screenshot()
                 # = A DARK FRAME IS NOT A FINISHED INSTALL, AND THIS IS MEASURED ==============
                 #

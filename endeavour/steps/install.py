@@ -193,6 +193,15 @@ def diff_from(frame, name: str) -> float:
 
 
 
+async def _bright_fraction(frame) -> float:
+    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black."""
+    import io
+    from PIL import Image
+    import numpy as np
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float((a > 200).mean())
+
+
 async def _set_locale_english(vm: AsyncEasyVM) -> None:
     """Press the numbers/dates locale's `Change...` and pick en_US.UTF-8 BY TYPING.
 
@@ -252,9 +261,30 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # ubuntu's order, which this now follows: move the pointer so the session cannot blank,
         # click whatever opens the next page, THEN wait for that page's picture.
         log_step("wait for the live desktop, then press Start the Installer")
+        # = THE LIVE DESKTOP IS WAITED FOR BY READING, NOT BY CLICKING ===================
+        #
+        # THIS WAS `for _ in range(40): await vm.click(960,540)` AND THAT IS NOT A KEEP-AWAKE,
+        # IT IS FORTY CLICKS ON THE MIDDLE OF THE DESKTOP. The same loop on cachyos is what put
+        # FIREFOX in front of the installer (run 46476529479: the saved frame is a browser with
+        # four tabs), and the centre of a desktop is exactly where an icon can be.
+        #
+        # The green build (rev 879f294, artifact linux-endeavour 2026-11-30T03:15:42Z) clicked
+        # NOTHING here: it read the frame and required the light to hold for three polls, which
+        # is also why it cannot fire while the session is still blanking. That is restored.
+        steady_lit = 0
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
-            for _ in range(40):
-                await vm.click(960, 540)          # keep the screensaver away
+            while True:
+                frame = await vm.screenshot()
+                lit = await _bright_fraction(frame)
+                if frame.width == 1920 and lit > 0.002:
+                    steady_lit += 1
+                    step.note("lit (%.4f), %d/3" % (lit, steady_lit))
+                    if steady_lit >= 3:
+                        step.note("the screen is up and steady (%.4f)" % lit)
+                        break
+                else:
+                    steady_lit = 0
+                step.note("waiting (%.4f lit)" % lit)
                 await step.sleep(3)
         # THE WELCOME WINDOW'S `Start the Installer`, PLACED FROM THE WINDOW ITSELF.
         #
@@ -382,8 +412,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # KEEP THE DISPLAY AWAKE, always before the shot that reads it. A blanked screen
                 # draws nothing and a picture of nothing cannot match a page - MEASURED on this
                 # leg's own pod, where the frame after an install was a LOCK SCREEN with a clock.
-                await vm.click(700, 400)
-                await vm.click(1200, 520)
+                await vm.move(700, 400)
+                await vm.move(1200, 520)
                 frame = await vm.screenshot()
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:

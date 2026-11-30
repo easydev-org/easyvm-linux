@@ -254,10 +254,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # `welcome` only appears after `Launch installer` is pressed, which happens below.
         log_step("wait for the live desktop")
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
+            # = MOVES, NOT CLICKS: FORTY CLICKS ON A DESKTOP OPEN WHATEVER IS UNDER THEM =====
+            #
+            # MEASURED on cachyos run 46476529479, where the same forty-click loop opened FIREFOX
+            # and every later press went to the browser. The pointer still travels, which is what
+            # keeps the session awake, and no button is sent, so nothing can be activated.
             for _ in range(40):
-                await vm.click(700, 400)
+                await vm.move(700, 400)
                 await asyncio.sleep(0.6 * SETTLE_SCALE)
-                await vm.click(960, 540)
+                await vm.move(960, 540)
                 await step.sleep(3)
 
         # = THE LAUNCH IS RETRIED UNTIL THE WIZARD ITSELF IS UP ==========================
@@ -446,8 +451,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 rounds += 1
                 await step.sleep(20)
                 # KEEP THE DISPLAY AWAKE, always before the shot that reads it.
-                await vm.click(700, 400)
-                await vm.click(1200, 520)
+                await vm.move(700, 400)
+                await vm.move(1200, 520)
                 frame = await vm.screenshot()
                 # = THE END IS THE WIZARD'S OWN `All done.`, NOT THE DESKTOP BEHIND IT ========
                 #

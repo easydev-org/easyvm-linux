@@ -535,8 +535,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # KEEP THE DISPLAY AWAKE, always before the shot that reads it. A blanked screen
                 # draws nothing and a picture of nothing cannot match a page - MEASURED on this
                 # leg's own pod, where the frame after an install was a LOCK SCREEN with a clock.
-                await vm.click(700, 400)
-                await vm.click(1200, 520)
+                await vm.move(700, 400)
+                await vm.move(1200, 520)
                 frame = await vm.screenshot()
                 # THE FINISH IS JUDGED BY THE WHOLE PAGE, NOT BY THE SIDEBAR.
                 #

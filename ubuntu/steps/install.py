@@ -422,7 +422,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             while True:
                 rounds += 1
                 await step.sleep(15)
-                await vm.click(420, 300)          # keep the screensaver away (a blank is a still frame)
+                await vm.move(420, 300)           # keep the screensaver awake; a MOVE presses nothing
                 frame = await vm.screenshot()
                 # ONE COMPARISON PER POLL, PRINTED EVERY TIME: the install is waiting for exactly
                 # one page, so it measures exactly that page. A falling number says the completion

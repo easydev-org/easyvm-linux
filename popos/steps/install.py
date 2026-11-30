@@ -275,10 +275,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # the pointer moving. The card that follows is this leg's `language` page, so the wait
             # below already answers "is the installer up" - and the full-screen key is pressed on
             # the frame that shows it.
+            # = READ, DO NOT CLICK: A CLICK ON THE DESKTOP CENTRE OPENS THINGS ==========
+            #
+            # This was `while True: await vm.click(960,540)` before every screenshot. The same
+            # shape on cachyos opened FIREFOX (run 46476529479: its saved frame is a browser with
+            # four tabs), and this leg's own saved frames have shown four stacked text editors
+            # over the installer. The centre of a desktop is where icons are.
+            #
+            # The green build (rev 6909b33, artifact linux-popos 2026-11-30T08:57:43Z) clicked
+            # NOTHING here: it read the frame and required the light to pass 0.02 before doing
+            # anything. That is restored.
             while True:
-                await vm.click(960, 540)          # keep the screensaver away
                 frame = await vm.screenshot()
-                if frame.width == 1920:
+                lit = await asyncio.to_thread(
+                    lambda: float((np.asarray(
+                        Image.open(io.BytesIO(frame.png)).convert("L"),
+                        dtype=np.uint8) > 140).mean()))
+                if frame.width == 1920 and lit > 0.02:
                     score = await asyncio.to_thread(diff_from, frame, "language")
                     if score <= PAGE_THRESHOLD:
                         step.note("the installer's card is up (%.4f differs) - full-screening it"
