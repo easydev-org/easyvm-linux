@@ -112,6 +112,69 @@ SAME_ROOT_PASSWORD = (203, 346)
 LAUNCH_INSTALLER = (968, 756)
 
 
+def _wizard_sidebar(frame):
+    """(x, height) of Calamares' DARK SIDEBAR when the wizard is in this frame, else None.
+
+    = WHY THIS REPLACED A BRIGHTNESS TEST, WHICH WAS VACUOUS =============================
+
+    MEASURED on run 46367429733, and its own uploaded frame is the proof. That run's log says
+
+        ===   launch attempt 1
+            something is drawn over the desktop (0.262 lit)
+        ===   the wizard is up
+        ===   full-screen the wizard, so nothing behind it is in the picture
+
+    and the frame the leg stopped on is **MANJARO HELLO, FULL-SCREENED** - 0.9502 lit, the
+    `Welcome to Manjaro!` page with its six pill rows and `Launch installer` at (647..1273,
+    531..570). The wizard was never opened at all.
+
+    THE TEST WAS "brightness > 0.15", AND THE FLOATING HELLO WINDOW *IS* 0.2623. So the
+    condition was already true BEFORE the click was sent, on the window the click was aimed
+    AT: the loop declared the wizard open, never retried, and `meta_l+pgup` then full-screened
+    HELLO. A test that the thing you are looking for and the thing you are looking THROUGH both
+    satisfy answers nothing.
+
+    WHAT ACTUALLY DISTINGUISHES THEM IS SHAPE, NOT LIGHT. Calamares draws a DARK SIDEBAR with
+    the nine step names down its left edge, and immediatly right of it a bright form panel.
+    Manjaro Hello has no such column - it is a light window on a light page.
+
+    MEASURED on ten frames, and this test is right on all ten:
+
+        reference page-welcome/users/office/summary (maximised)  True, sidebar x=0
+        the pod's maximised wizard                                 True, x=0
+        the pod's FLOATING wizard                                  True, x=448
+        a runner's FLOATING wizard (run 46361526978)               True, x=448
+        Manjaro Hello, floating                                    False
+        Manjaro Hello, full-screen (run 46367429733)               False
+        the bare Manjaro desktop                                   False
+    """
+    import io
+    from PIL import Image
+    import numpy as np
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    dark = a < 120
+    bright = a > 200
+    height, width = dark.shape
+    best = np.zeros(width, dtype=np.int32)
+    end = np.zeros(width, dtype=np.int32)
+    run = np.zeros(width, dtype=np.int32)
+    for y in range(height):
+        run = np.where(dark[y], run + 1, 0)
+        longer = run > best
+        best = np.where(longer, run, best)
+        end = np.where(longer, y, end)
+    for x in np.where(best >= 300)[0]:
+        if x + 280 >= width:
+            continue
+        y1 = int(end[x])
+        y0 = y1 - int(best[x]) + 1
+        # THE PANEL TO ITS RIGHT IS BRIGHT OVER THE SAME ROWS - that is what makes this a sidebar
+        # and not, say, a dark wallpaper down the left of a desktop.
+        if bright[y0:y1 + 1, x + 240:x + 280].mean() > 0.85:
+            return int(x), int(best[x])
+    return None
+
+
 def _bright_fraction(frame) -> float:
     """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black."""
     import io
@@ -161,33 +224,29 @@ def install_args(disk: str, iso: str) -> list[str]:
 # MEASURED again on cachyos run 46319844131: its `Launch installer` button is at (958,744) in the
 # frame that leg uploaded and was hard-coded at (931,734) - 27 pixels off, same cause.
 #
-# Qt centres its window in the desktop's WORK AREA, and a runner's work area is not the one these
-# pictures were taken on. A coordinate copied from a picture is therefore only correct on the machine
-# that took it. THE WINDOW'S OWN TOP EDGE IS MEASURED ON EVERY PAGE and the points are placed
-# relative to it.
-REFERENCE_WINDOW_TOP = 190
-
-
-def _window_top(image) -> int:
-    """The first row of the installer's light panel, or REFERENCE_WINDOW_TOP if it is not found."""
-    import numpy as np
-    a = np.asarray(image.convert("L"), dtype=float)
-    # THE PANEL IS THE BRIGHTEST THING ON THE DESKTOP at these x's; a row belongs to it when most of
-    # that span is bright. Measured on this leg's own references and on two runner frames.
-    band = (a > 200)[:, 450:1340]
-    rows = np.where(band.sum(axis=1) > 600)[0]
-    if len(rows) == 0:
-        return REFERENCE_WINDOW_TOP
-    return int(rows.min())
-
-
 async def press(vm: AsyncEasyVM, point, settle: float = 0.0) -> None:
-    """Click a point measured in the REFERENCE's coordinates, shifted by this frame's window."""
+    """Click a point measured on the MAXIMISED wizard.
+
+    = NO SHIFT AT ALL, AND THE SHIFT IS WHAT BROKE THIS LEG ==============================
+
+    This used to offset every y by `_window_top(frame) - 190`, on the reasoning that a floating
+    window's top edge moves between machines and a coordinate copied from a picture is only
+    right on the machine that took it. THAT REASONING BELONGS TO THE FLOATING WINDOW, AND EVERY
+    PICTURE IN THIS DIRECTORY IS OF THE MAXIMISED ONE.
+
+    MEASURED on run 46365527285: `_window_top` returns 0 for a maximised wizard (its sidebar
+    starts at row 0) but 190 for a floating one - so this function was SUBTRACTING 190 from
+    coordinates that were already correct, and `NEXT` (1770,1013) was clicked at (1770,823),
+    which is the tab strip. The log then waited 120 seconds for `location` while the frame it
+    uploaded was the welcome page, drawn perfectly: the page had never been asked to move.
+    Run 46367429733 failed the same way at the same step.
+
+    The wizard is full-screened before any of these points are used, so its geometry is the
+    screen's, at x=0 and y=0 on every runner. There is nothing left to shift.
+    """
     if settle:
         await asyncio.sleep(settle * SETTLE_SCALE)
-    frame = await vm.screenshot()
-    top = await asyncio.to_thread(_window_top, frame.image)
-    await vm.click(point[0], point[1] + (top - REFERENCE_WINDOW_TOP))
+    await vm.click(point[0], point[1])
 
 
 def diff_from(frame, name: str) -> float:
@@ -316,10 +375,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # line that maximises it was never reached. The log said "the installer never opened"
         # about an installer that had opened.
         #
-        # SO THE OPENING IS DECIDED BY THE WINDOW, NOT BY THE PICTURE: the frame grows from the
-        # firmware's 1280x800 to the session's 1920x1080 and something is drawn on it. That is
-        # true of a floating window and of a maximised one alike. THEN the wizard is full-screened
-        # and the page picture is used, which is the only picture this leg has.
+        # SO THE OPENING IS DECIDED BY THE WIZARD'S OWN SHAPE - its dark sidebar - and not by
+        # brightness. See `_wizard_sidebar`: MEASURED on run 46367429733, a brightness test was
+        # satisfied by MANJARO HELLO ITSELF (0.2623 lit against a 0.15 threshold), so the loop
+        # declared the wizard open before the click had done anything, `meta_l+pgup` full-screened
+        # HELLO, and the leg then waited two minutes for a `location` page inside a window that
+        # had never been opened. The sidebar is present at both of the wizard's sizes and absent
+        # from Hello at both of its, measured on ten frames.
         log_step("open the installer from the welcome window")
         opened = False
         for attempt in (1, 2, 3):
@@ -329,15 +391,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 async with budget(180, "the wizard's window (attempt %d)" % attempt) as step:
                     while True:
                         frame = await vm.screenshot()
-                        lit = await asyncio.to_thread(_bright_fraction, frame)
-                        # MEASURED, so the threshold is not a guess: the FLOATING wizard is
-                        # 0.2623 lit, the MAXIMISED one 0.8603, the bare Manjaro desktop 0.0076,
-                        # and a boot screen 0.0000. 0.15 sits between the desktop and the
-                        # smallest wizard, so it answers "is a window drawn" for both sizes.
-                        if frame.width == 1920 and lit > 0.15:
-                            step.note("something is drawn over the desktop (%.3f lit)" % lit)
+                        found = await asyncio.to_thread(_wizard_sidebar, frame)
+                        if frame.width == 1920 and found is not None:
+                            step.note("the wizard's sidebar is at x=%d, %d tall" % found)
                             break
-                        step.note("waiting (%.3f lit)" % lit)
+                        step.note("no Calamares sidebar in this frame (Hello, or the desktop)")
                         await step.sleep(3)
                 opened = True
                 log_step("  the wizard is up")
