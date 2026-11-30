@@ -78,29 +78,35 @@ PAGE_RECT = (380, 210, 1900, 900)
 # The sidebar names each step and highlights the current one; it does not scroll, and it is the one
 # part of this window whose content cannot vary with a locale. Over (400,300)-(540,800) the closest
 # two different pages are 0.0193 apart.
-SIDEBAR_RECT = (400, 300, 540, 800)
+# THE WINDOW'S CONTENT, MEASURED ON FRAMES WHERE THE WIZARD IS IN FRONT (Hello closed).
+#
+# MEASURED: over (420,290)-(1500,850) the closest two different pages of THIS leg's freshly
+# collected pictures are 0.0314 apart - and the confirmation, which is a modal drawn ON the summary,
+# is compared over its own box instead.
+CONTENT_RECT = (420, 290, 1500, 850)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 # AND THE CONFIRMATION IS COMPARED OVER ITS OWN BOX, like endeavour's. Measured: the dialog spans
 # (682,490)-(1856,1056), and over it the confirmation differs from the Summary page beneath by
 # 0.0240 instead of 0.0097.
-CONFIRM_RECT = (682, 490, 1856, 1056)
+CONFIRM_RECT = (720, 470, 1145, 705)
 
 # THE BOTTOM BAR, MEASURED off this installer's own frames. Every page's `次へ(N)` sits at
 # (1360,788); Summary's `インストール` sits lower and further right at (1376,880); and the
 # confirmation's own `今すぐインストール(S)` is at (1024,610).
 # THE LIVE DESKTOP'S `Launch installer`, at the centre of its pill - see the note at its use.
 LAUNCH_INSTALLER = (960, 747)
-# THE BUTTON BAR'S THREE PILLS, MEASURED OFF THE FAILING FRAME'S OWN BORDERS.
+# THE HELLO WINDOW'S OWN CLOSE BUTTON, top-right of its title bar.
+HELLO_CLOSE = (1339, 100)
+# THE BUTTON BAR, MEASURED ON A FRAME WHERE THE WIZARD IS ACTUALLY IN FRONT.
 #
-# MEASURED on run 46325448327: the click at (1360,788) landed on THE SIDEBAR'S OWN TEXT ROW, which
-# runs across the bottom of this window at y 780..800 - not on Next, whose pill spans y 736..766
-# with its centre at y 751. The step tabs (`Welcome Location Keyboard ...`) are BELOW the buttons in
-# this installer, which is the opposite of every other Calamares leg here, and that is why a
-# coordinate copied from one of them was wrong.
-NEXT = (1366, 751)
-SUMMARY_INSTALL = (1400, 751)
-INSTALL_NOW = (1024, 610)
+# MEASURED on the local pod, re-walked with the CachyOS Hello window CLOSED: the bar's three pills
+# are `戻る(B)` (Back), `次へ(N)` (Next) and `中止(C)` (Cancel), and NEXT'S CENTRE IS (1360,790) - not
+# the (1366,751) an earlier frame suggested, because that frame was mostly the HELLO window and its
+# geometry is not this window's. The step tabs are BELOW the buttons here, at y 832..845.
+NEXT = (1360, 790)
+SUMMARY_INSTALL = (1360, 790)
+INSTALL_NOW = (984, 614)
 # THE PARTITIONS PAGE'S `ディスクの消去` RADIO.
 ERASE_DISK_RADIO = (444, 366)
 # THE LOCATION PAGE'S SECOND `Change...`, for the numbers/dates locale.
@@ -225,7 +231,7 @@ async def advance(vm: AsyncEasyVM, point, sidebar_rect=SIDEBAR_RECT) -> None:
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    rect = CONFIRM_RECT if name == "confirm" else SIDEBAR_RECT
+    rect = CONFIRM_RECT if name == "confirm" else CONTENT_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
                               rect, threshold=PIXEL_THRESHOLD)
 
@@ -344,6 +350,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                          % attempt)
             before = await vm.screenshot()
             await press(vm, LAUNCH_INSTALLER)
+            # = THE HELLO WINDOW STAYS ON TOP, AND THAT IS WHAT MADE EVERY PAGE UNREACHABLE ==
+            #
+            # MEASURED on the local pod, re-walked to collect this leg's pictures: `Launch installer`
+            # DOES open Calamares, and THE HELLO WINDOW IS STILL IN FRONT OF IT. Only the installer's
+            # own title bar shows above Hello's bottom edge, and every page picture taken from a
+            # frame in that state is a picture of HELLO with a strip of installer behind it.
+            #
+            # That is why CI kept reporting `welcome` at 0.0107 and then sat on it: the frame it was
+            # comparing WAS mostly the Hello window, and the Next it clicked was behind it. Closing
+            # Hello is what puts the wizard in front.
+            log_step("  closing the CachyOS Hello window")
+            await click_at(vm, HELLO_CLOSE, settle=3.0)
             try:
                 async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
                     await wait_for_page(step, vm, "welcome", work)
