@@ -292,6 +292,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     await wait_for_page(step, vm, "welcome", work)
                 opened = True
                 log_step("  the wizard is up")
+                # = AND THE WIZARD IS MAXIMISED, BECAUSE ITS SIZE DECIDES EVERY COORDINATE ====
+                #
+                # MEASURED on this leg, three runs of one commit, the same page: the window sat
+                # at y 191..889 every time and its WIDTH was 799 on one run and 1025 on the next
+                # two - and the two wide frames were BYTE-IDENTICAL outside the clock. A FLOATING
+                # GTK WINDOW SIZES ITSELF FROM ITS CONTENT, so the same page can come out a
+                # different width, and every coordinate measured against one is wrong on the
+                # other. That is what "the page does not match its picture" meant here.
+                #
+                # A MAXIMISED WINDOW IS SIZED BY THE SCREEN. VERIFIED ON THE POD: after
+                # `meta_l+up` two screenshots taken seconds apart differ by 0.00000 and the window
+                # spans x 0..1919.
+                #
+                # (MAXIMISING THE **WELCOME** WINDOW WAS TRIED FIRST AND IS WRONG: Manjaro Hello
+                # rearranges itself at full width and its `Launch installer` row disappears behind
+                # an `Applications` panel. The wizard is the window that needs a fixed size, and it
+                # is maximised after it is up, not before.)
+                log_step("  maximise the wizard, so its size is the screen's and not its content's")
+                await vm.key("meta_l+up")
+                await asyncio.sleep(3 * SETTLE_SCALE)
                 break
             except StepTimeout:
                 log_step("  no wizard after attempt %d" % attempt)
