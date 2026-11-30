@@ -344,8 +344,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 frame = await vm.screenshot()
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
-                    step.note("minute %.1f: INSTALLATION COMPLETE (%.4f differs)"
-                              % (rounds * 15 / 60.0, score))
+                    # = A PAGE THAT MATCHES IN TWO MINUTES IS NOT A FINISHED INSTALL ==========
+                    #
+                    # MEASURED on run 46347168775: this leg reported
+                    #
+                    #     [03:34:22] minute 2.2: INSTALLATION COMPLETE (0.0000 differs)
+                    #
+                    # TWO MINUTES INTO THE INSTALL, and the publish step then refused the disk:
+                    # `allocates 0 MiB, below the 512 MiB floor ... the walkthrough's clicks did
+                    # not reach the installer's disk`. So the PICTURE matched while nothing had
+                    # been installed.
+                    #
+                    # THE PICTURE IS STILL WHAT DECIDES. What is asked here is only whether the
+                    # install can possibly be over: a disk with less than 512 MiB allocated has
+                    # not been written, so a `complete` frame on it is a frame of something else -
+                    # a repaint, a stale window, a wizard that has not started. The floor is the
+                    # same one the publish step enforces, so a leg that passes here cannot fail
+                    # there.
+                    written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
+                    if written < 512:
+                        step.note("minute %.1f: the frame looks finished but the disk has only "
+                                  "%d MiB written; not counting it"
+                                  % (rounds * 15 / 60.0, written))
+                        await step.sleep(15)
+                        continue
+                    step.note("minute %.1f: INSTALLATION COMPLETE (%.4f differs, %d MiB on disk)"
+                              % (rounds * 15 / 60.0, score, written))
                     break
                 step.note("minute %.1f: not complete yet (%.4f differs)"
                           % (rounds * 15 / 60.0, score))

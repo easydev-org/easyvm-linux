@@ -254,6 +254,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 if score <= PAGE_THRESHOLD:
                     step.note("minute %.1f: INSTALLATION COMPLETE (%.4f)"
                               % (rounds * 20 / 60.0, score))
+                    # A FRAME THAT LOOKS FINISHED ON AN UNWRITTEN DISK IS NOT A FINISHED INSTALL.
+                    # MEASURED on runs 46347168775 and 46347207905: `INSTALLATION COMPLETE (0.0000)`
+                    # at two and seven minutes, and the publish step then refused the disk - `allocates
+                    # 0 MiB, below the 512 MiB floor`. The picture still decides; this only asks whether
+                    # the install can be over, with the same floor the publish step enforces.
+                    written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
+                    if written < 512:
+                        step.note("the frame looks finished but the disk has only %d MiB written" % written)
+                        await step.sleep(15)
+                        continue
                     break
                 step.note("minute %.1f: not complete yet (%.4f)"
                           % (rounds * 20 / 60.0, score))

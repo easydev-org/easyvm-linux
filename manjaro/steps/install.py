@@ -393,6 +393,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 frame = await vm.screenshot()
                 score = await asyncio.to_thread(diff_from, frame, "booted")
                 if score <= PAGE_THRESHOLD:
+                    # AND THE DISK MUST HAVE BEEN WRITTEN. MEASURED on runs 46347168775 and
+                    # 46347207905: both legs reported a finished page at two and seven minutes and
+                    # the publish step then refused the disk for allocating 0 MiB.
+                    written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
+                    if written < 512:
+                        step.note("the window is gone but the disk has only %d MiB written"
+                                  % written)
+                        await step.sleep(15)
+                        continue
                     # TWO IN A ROW, so one repaint between pages is not mistaken for the end.
                     seen += 1
                     step.note("minute %.1f: the installer's window is gone (%d/2, %.4f)"
