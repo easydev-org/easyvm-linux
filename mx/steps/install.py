@@ -102,6 +102,23 @@ ACCOUNT_FIELDS = (
     ("login name", (1209, 346), "vmuser"),
     ("password", (1209, 394), "admin1"),
     ("confirm password", (1209, 430), "admin1"),
+    # = AND THE ROOT PASSWORD, WHICH IS NOT OPTIONAL IN PRACTICE ======================
+    #
+    # MEASURED on run 46399071857, at 93% `Setting system configuration`: the installer
+    # stopped and asked
+    #
+    #     You did not provide a passphrase for admin1.
+    #     Are you sure you want to continue?
+    #     [No] [Yes]
+    #
+    # and sat there for twenty-three minutes, because nothing in this file answers it. The
+    # account page has SIX fields, not three: `Root password` (y 485) and `Confirm root
+    # password` (y 527) are the other two, and leaving them empty is what raises the dialog.
+    #
+    # MEASURED off `page-account.png`, which shows the empty form: both boxes start at x 870
+    # and run to 1545, so (1209, y) is inside them, the same column as the user's fields.
+    ("root password", (1209, 485), "admin1"),
+    ("confirm root password", (1209, 527), "admin1"),
 )
 AUTOLOGIN = (701, 557)
 
