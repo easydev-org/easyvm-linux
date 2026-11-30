@@ -216,6 +216,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     try:
         # = THE LIVE DESKTOP AND ITS WELCOME WINDOW ======================================
         log_step("wait for the live desktop")
+        # = THE FIRMWARE STOPS AT ITS OWN BOOT MENU ON THIS MEDIUM ==========================
+        #
+        # MEASURED from run 46331652012's console.log: the guest reached
+        #
+        #     Please select boot device:
+        #       UEFI QEMU DVD-ROM QM00011
+        #       UEFI Misc Device
+        #       ...
+        #     ENTER to select boot device
+        #
+        # and STAYED there. Nothing but a key at that prompt starts the DVD. So a Return is sent
+        # first, and again on every dark poll - see the wake note below for why it is `ret` and not
+        # `esc`, which is the menu's EXIT key.
+        await asyncio.sleep(15 * SETTLE_SCALE)
+        await vm.key("ret")
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
             while True:
                 frame = await vm.screenshot()
@@ -234,10 +249,24 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # person does, and they cost nothing when the screen was already up.
                 if lit <= 0.06:
                     step.note("the screen is dark (%.4f); waking it" % lit)
-                    # `esc`, NOT `space`: MEASURED on run 46322417235, the daemon answered
-                    # `"space" is not a qcode name` and the leg died on the waking itself. `esc`
-                    # is a named key it does accept, and it wakes a blanked screen just as well.
-                    await vm.key("esc")
+                    # `ret`, NOT `esc`, AND THAT IS A MEASUREMENT WITH A CONSOLE LOG BEHIND IT.
+                    #
+                    # Run 46322417235 died on `"space" is not a qcode name`, so `space` was wrong.
+                    # `esc` was then used - and this run's own console.log says why that was ALSO
+                    # wrong: the firmware had stopped at
+                    #
+                    #     Please select boot device:
+                    #       UEFI QEMU DVD-ROM QM00011
+                    #       UEFI Misc Device
+                    #       ...
+                    #     ENTER to select boot device
+                    #     ESC to exit
+                    #
+                    # and `esc` is the key that EXITS that menu. The guest was never on a desktop to
+                    # wake; it was waiting at a firmware prompt, and every `esc` sent it back.
+                    #
+                    # `ret` takes the first entry - the DVD - which is what this leg wants anyway.
+                    await vm.key("ret")
                     await asyncio.sleep(1 * SETTLE_SCALE)
                     await vm.click(960, 540)
                 else:
