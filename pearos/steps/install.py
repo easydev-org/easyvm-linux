@@ -287,14 +287,28 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # `Continue with Installation?` dialog - the disk grew from 0 to 2,647 MiB within twenty
         # seconds of the click. A leg that waited for a confirmation picture here would wait for a
         # page that does not exist.
-        # = THE END IS A PICTURE: THE DESKTOP THE INSTALLER LEAVES BEHIND ==================
+        # = THE END IS THE WIZARD'S OWN `All done.` =========================================
         #
-        # THERE IS NO DISK TEST HERE. This leg has no `page-complete.png` - its own install was
-        # driven by hand and the frame taken at the end was a LOCK SCREEN, not a wizard - so the
-        # picture that says "finished" is the one this installer actually leaves: THE WELCOME
-        # WINDOW CLOSES AND THE BARE DESKTOP IS BEHIND IT. That is the same picture the leg already
-        # carries as `page-booted`, whose brightness (1.8% of pixels above 140, mean 38.7) is
-        # nothing like any wizard page.
+        # MEASURED on run 46347194707, from its own uploaded frame: THIS LEG'S FINISH IS A PAGE
+        # LIKE EVERY OTHER CALAMARES -
+        #
+        #     All done.
+        #     pearOS has been installed on your computer.
+        #     You may now restart into your new system, or continue using the pearOS NiceC0re
+        #     Live environment.
+        #     [ ] Restart now
+        #
+        # - and that frame is now this leg's `page-complete.png`.
+        #
+        # THE OLD TEST COULD NEVER PASS. It compared against `page-booted.png` and counted a
+        # "window is gone" when it matched - BUT `page-booted.png` IS THE PEAROS HELLO WELCOME
+        # WINDOW, the floating panel with its weather card, calendar and Dock SHOWN. The test
+        # therefore only "finished" when that panel was ABSENT, while the picture it compared
+        # against has it PRESENT. It waited its whole budget, logged `installing (0.0906)` the
+        # way manjaro logged 0.6987 in the same shape, and for the same reason.
+        #
+        # MEASURED over this leg's rectangle (0,300)-(1920,1000) with the finish picture in
+        # place: the closest two different pages are 0.0186 apart, 1.9x the threshold.
         #
         # AND THE POINTER IS MOVED ON EVERY POLL, because this medium blanks its screen and a
         # picture of a dark screen is not a picture of a finished install.
@@ -309,7 +323,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await vm.click(700, 400)
                 await vm.click(1200, 520)
                 frame = await vm.screenshot()
-                score = await asyncio.to_thread(diff_from, frame, "booted")
+                # A DARK FRAME IS NOT A PAGE. This session blanks, and the finish page's own
+                # picture is a dark window on a dark desktop, so without this a blanked screen
+                # could be read as either. MEASURED on the other legs of this repository: a
+                # black frame matched popos' finish and cachyos' several pages.
+                lit = await asyncio.to_thread(_bright_fraction, frame)
+                if lit < 0.02:
+                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
+                              % (rounds / 3.0, lit))
+                    await step.sleep(15)
+                    continue
+                score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
                     # AND THE DISK MUST HAVE BEEN WRITTEN. MEASURED on runs 46347168775 and
                     # 46347207905: both legs reported a finished page at two and seven minutes and
