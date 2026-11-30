@@ -267,9 +267,18 @@ WINDOW_OFFSET = 16
 # the honest fix is to re-cut it. Until there is a live machine to take it on, the line is
 # excluded rather than the leg being red for a picture that cannot be right.)
 #
-# MEASURED over the two lines under the region selects - (460,700)-(1400,780) - location is
-# 0.0560 from its nearest neighbour, five times the threshold.
-LOCATION_RECT = (460, 700, 1400, 780)
+# AND THE TWO LINES ARE NOT THE SAME LINE. MEASURED on run 46459322969 with the first rectangle
+# in place, `location` still read 0.0173 for its whole budget. The picture says why:
+#
+#     The system language will be set to American English (United States).     <- English
+#     The numbers and dates locale will be set to 日本語（日本）.                  <- JAPANESE
+#
+# The SECOND line is the one that cannot match: its picture is Japanese and every runner shows
+# English for it. So only the FIRST line is compared.
+#
+# MEASURED over (660,745)-(1180,775) - that first line, without the Change buttons beside it -
+# location is 0.0933 from its nearest neighbour, nine times the threshold.
+LOCATION_RECT = (660, 745, 1180, 775)
 
 
 def diff_from(frame, name: str) -> float:
