@@ -91,8 +91,15 @@ CONFIRM_RECT = (682, 490, 1856, 1056)
 # confirmation's own `今すぐインストール(S)` is at (1024,610).
 # THE LIVE DESKTOP'S `Launch installer`, at the centre of its pill - see the note at its use.
 LAUNCH_INSTALLER = (960, 747)
-NEXT = (1360, 788)
-SUMMARY_INSTALL = (1376, 880)
+# THE BUTTON BAR'S THREE PILLS, MEASURED OFF THE FAILING FRAME'S OWN BORDERS.
+#
+# MEASURED on run 46325448327: the click at (1360,788) landed on THE SIDEBAR'S OWN TEXT ROW, which
+# runs across the bottom of this window at y 780..800 - not on Next, whose pill spans y 736..766
+# with its centre at y 751. The step tabs (`Welcome Location Keyboard ...`) are BELOW the buttons in
+# this installer, which is the opposite of every other Calamares leg here, and that is why a
+# coordinate copied from one of them was wrong.
+NEXT = (1366, 751)
+SUMMARY_INSTALL = (1400, 751)
 INSTALL_NOW = (1024, 610)
 # THE PARTITIONS PAGE'S `ディスクの消去` RADIO.
 ERASE_DISK_RADIO = (444, 366)
