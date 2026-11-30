@@ -284,38 +284,39 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(PAGE_BUDGET, "the disk page") as step:
             await click_next(vm)
             await walk.wait_for_page(step, vm, "disk", lambda f: diff_from(f, "disk"), work)
-        # = THE ROW IS CLICKED UNTIL THE NEXT PILL LIGHTS UP ===============================
+        # = ONE POINT SELECTS THE ROW, AND IT IS THE DEVICE ICON =========================
         #
-        # MEASURED on run 46449082950: this leg reached the disk page at 0.0072 - it was ON the
-        # right page - clicked (800,423) three times, and the pill stayed dimmed. The uploaded
-        # frame shows why it can: (800,423) lands in the EMPTY SPACE of the row, between the
-        # device name and the `128.0 GiB` badge, and this Qt list does not take a selection from
-        # there.
+        # MEASURED ON THE POD, pixel by pixel, with the pill's colour after each attempt:
         #
-        # THE POINTS ARE THE THREE THAT CARRY CONTENT ON THAT ROW - the device icon, the name,
-        # and the size badge - MEASURED on the frame at (594,442), (700,415) and (1290,417). Each
-        # is tried until the Next pill is lit, and the pill's own colour is the test:
+        #     click (594,442)  - the disk icon  ->  Next RGB (63,138,229)  LIT
+        #     click (700,415)  - the name       ->  Next RGB ( 49,86,133)  still dimmed
+        #     double (800,423) - the empty part ->  Next RGB ( 49,86,133)  still dimmed
         #
-        #     lit     mean RGB (63,138,229)
-        #     dimmed  mean RGB (49,86,133)
-        DISK_ROW_POINTS = ((594, 442), (700, 415), (1290, 417), (800, 423))
+        # So exactly ONE point on that row is a control: THE ICON. The row's text and its blank
+        # space are not, and this Qt list takes no selection from them - which is why trying four
+        # points in turn (the previous version) reported "ignored" for each in turn.
+        #
+        # AND IT NEEDS MORE THAN ONE PRESS. MEASURED on the pod: the first press after the page
+        # paints leaves the pill dimmed; pressing the same point again lights it. That is the same
+        # swallowed-first-click this repository has measured on four other installers.
+        #
+        # So the SAME point is pressed up to four times, and the pill's colour after each press is
+        # the only thing that decides whether to stop.
+        DISK_ICON = (594, 442)
         chosen = False
-        for point in DISK_ROW_POINTS:
-            await vm.click(*point)
+        for attempt in (1, 2, 3, 4):
+            await vm.click(*DISK_ICON)
             await asyncio.sleep(1.5 * SETTLE_SCALE)
             frame = await vm.screenshot()
             if await asyncio.to_thread(_next_is_lit, frame):
-                log_step("  the disk row took the click at %r - Next is lit" % (point,))
+                log_step("  the disk row is selected (press %d) - Next is lit" % attempt)
                 chosen = True
                 break
-            log_step("  the disk row ignored the click at %r - Next is still dimmed" % (point,))
+            log_step("  the disk row is not selected yet (press %d) - Next is dimmed" % attempt)
         if not chosen:
-            raise SystemExit("no click on the disk row lit the Next pill, so the wizard cannot "
-                             "leave step 4")
+            raise SystemExit("four presses on the disk icon did not light the Next pill, so the "
+                             "wizard cannot leave step 4")
 
-        # THE FILE SYSTEM IS THE INSTALLER'S OWN DEFAULT, AND THAT IS THE RULE. It arrives on
-        # Btrfs - "recommended" - so this page needs NO click on a radio at all. The same for the
-        # swap slider, which arrives at the size this installer recommends.
         log_step("5 - the file system is the installer's default (btrfs)")
         async with budget(PAGE_BUDGET, "the filesystem page") as step:
             await click_next(vm)
