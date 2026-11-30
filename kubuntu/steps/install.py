@@ -165,19 +165,6 @@ def install_args(disk: str, iso: str) -> list[str]:
 
 
 
-def _bright_fraction(frame) -> float:
-    """The fraction of this frame brighter than 200 of 255 - one number, no picture needed.
-
-    USED ONLY TO TELL A DRAWING SCREEN FROM A BLACK ONE. The launcher's white wordmark and two
-    large tiles put it above 0.4%; a booting kernel is under 0.1%.
-    """
-    import io
-    from PIL import Image
-    import numpy as np
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    return float((a > 200).mean())
-
-
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     if name == "summary":

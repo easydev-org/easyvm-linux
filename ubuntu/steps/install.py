@@ -3,18 +3,19 @@
 
 = THE RULE THIS FILE IS BUILT ON =====================================================
 
-    A PAGE IS A PICTURE. This file never asks what a page SAYS. It asks whether the picture CHANGED,
-    and whether the picture has STOPPED changing. Those two questions are what an installer page
-    actually offers:
+    A PAGE IS A PICTURE, AND THE WALK IS A LIST OF PAGES. For each page in order:
 
-        CLICK, then wait until the frame differs from the frame before the click. A click that did
-        nothing leaves the frame byte-identical; a click that worked changes it. That is a statement
-        about the machine.
+        WAIT until the frame matches that page's own reference picture - `wait_for_page`, one
+        whole-frame comparison, no crop and no words.
 
-        THEN wait until the frame changes no more, i.e. the page has finished painting. A page that
-        is still drawing answers a click aimed at its Next button with nothing. MEASURED on run
-        45120549330: the words "Welcome to Ubuntu" appear while the page is half painted, and a
-        click that followed only the words landed on nothing and the walk sat for three minutes.
+        THEN do the one click that page needs, at ABSOLUTE 1920x1080 coordinates, and click
+        `Next` at its absolute place.
+
+    The coordinates are numbers read off a 1920x1080 frame and used as they are. THERE IS NO
+    WINDOW-OFFSET ARITHMETIC IN THIS FILE, and no click is verified by asking whether the frame
+    changed: the proof that a click worked is the NEXT page's picture appearing, which the next
+    pass waits for. A click that lands nowhere therefore shows up as a page that never arrives,
+    and the budget names it.
 
 = WHY OCR IS GONE FROM THIS FILE =====================================================
 
@@ -33,14 +34,12 @@
     that differs for one page is a rule that can only be debugged for that one page - MEASURED: a
     top-bar crop sat at 0.799 for minutes because it was looking at a booting session.
 
-= EVERY PAGE IS THE SAME THREE MOVES =================================================
+= AND THE ACCOUNT PAGE IS THE ONE PLACE A PICTURE IS NOT THE PROOF =====================
 
-    settle()      wait until the frame stops changing - the page has finished painting
-    step()        click Next, then wait until the frame changes - the click worked
-    section()     a named run of clicks whose first click MUST change the frame
-
-    A section that clicks and sees no change raises, naming the section. That is the anduinos lesson
-    in one function: a click is a thing to be proven, not a thing to be done.
+    Five fields are typed into - two name boxes and three password boxes - and the Next button
+    that follows is GREY until they agree. Pixels cannot say whether a value landed in the field
+    it was aimed at, so `type_into` reads its own value back. That is the only OCR in this file,
+    and it is not a page decision.
 """
 
 from __future__ import annotations

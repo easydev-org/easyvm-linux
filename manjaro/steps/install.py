@@ -175,15 +175,6 @@ def _wizard_sidebar(frame):
     return None
 
 
-def _bright_fraction(frame) -> float:
-    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black."""
-    import io
-    from PIL import Image
-    import numpy as np
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    return float((a > 200).mean())
-
-
 def install_args(disk: str, iso: str) -> list[str]:
     """THE INSTALLER'S OWN DISK AND MEDIA."""
     return [
@@ -224,31 +215,6 @@ def install_args(disk: str, iso: str) -> list[str]:
 # MEASURED again on cachyos run 46319844131: its `Launch installer` button is at (958,744) in the
 # frame that leg uploaded and was hard-coded at (931,734) - 27 pixels off, same cause.
 #
-async def press(vm: AsyncEasyVM, point, settle: float = 0.0) -> None:
-    """Click a point measured on the MAXIMISED wizard.
-
-    = NO SHIFT AT ALL, AND THE SHIFT IS WHAT BROKE THIS LEG ==============================
-
-    This used to offset every y by `_window_top(frame) - 190`, on the reasoning that a floating
-    window's top edge moves between machines and a coordinate copied from a picture is only
-    right on the machine that took it. THAT REASONING BELONGS TO THE FLOATING WINDOW, AND EVERY
-    PICTURE IN THIS DIRECTORY IS OF THE MAXIMISED ONE.
-
-    MEASURED on run 46365527285: `_window_top` returns 0 for a maximised wizard (its sidebar
-    starts at row 0) but 190 for a floating one - so this function was SUBTRACTING 190 from
-    coordinates that were already correct, and `NEXT` (1770,1013) was clicked at (1770,823),
-    which is the tab strip. The log then waited 120 seconds for `location` while the frame it
-    uploaded was the welcome page, drawn perfectly: the page had never been asked to move.
-    Run 46367429733 failed the same way at the same step.
-
-    The wizard is full-screened before any of these points are used, so its geometry is the
-    screen's, at x=0 and y=0 on every runner. There is nothing left to shift.
-    """
-    if settle:
-        await asyncio.sleep(settle * SETTLE_SCALE)
-    await vm.click(point[0], point[1])
-
-
 # = TWO PAGES ARE MOSTLY EMPTY, AND THE WHOLE-SCREEN RECTANGLE CANNOT TELL THEM APART =====
 #
 # MEASURED over (0,0)-(1920,1040), which is right for the other seven pages: `users` against
@@ -461,9 +427,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # = LOCATION AND KEYBOARD NEED NO CHOICE: both arrive right. =====================
         log_step("2 - location")
         async with budget(PAGE_BUDGET, "the location page") as step:
-            await press(vm, NEXT)
+            await vm.click(*NEXT)
             await wait_for_page(step, vm, "location", work)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         # = THE KEYBOARD PAGE IS NOT IN THIS WIZARD AT ALL ================================
         #
@@ -473,7 +439,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # never comes.
         log_step("3 - partitions (the installer skips its own Keyboard page)")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
-            await press(vm, NEXT)
+            await vm.click(*NEXT)
             await wait_for_page(step, vm, "partitions", work)
 
         # = PARTITIONS: ERASE DISK IS ALREADY SELECTED ON THIS MEDIUM ====================
@@ -482,7 +448,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # filesystem list, so this page needs no click beyond Next. The picture taken from the
         # hand run shows exactly that state.
         log_step("5 - install with the page as drawn (erase disk, btrfs)")
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("6 - users")
         async with budget(PAGE_BUDGET, "the users page") as step:
@@ -502,7 +468,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # into the hint text, and Space there does nothing. Their own coordinates are stable.
         await click_at(vm, AUTOLOGIN, settle=1.0)
         await click_at(vm, SAME_ROOT_PASSWORD, settle=1.0)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("7 - office suite: choose `No Office Suite` (first row, NOT preselected)")
         async with budget(PAGE_BUDGET, "the office suite page") as step:
@@ -510,15 +476,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # THE ROW MUST BE CLICKED: its highlight is not its selection, and Next stays grey until
         # the row is chosen. MEASURED on the local pod.
         await click_at(vm, NO_OFFICE, settle=2.0)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("8 - summary: Install, then the confirmation's own Install Now")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await wait_for_page(step, vm, "summary", work)
-        await press(vm, SUMMARY_INSTALL, settle=2.0)
+        await vm.click(*SUMMARY_INSTALL)
         async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
             await wait_for_page(step, vm, "confirm", work)
-        await press(vm, INSTALL_NOW, settle=2.0)
+        await vm.click(*INSTALL_NOW)
 
         # = THE END IS THE DISK, BECAUSE THIS WIZARD'S FINISH PAGE SLEEPS THE SCREEN ======
         #

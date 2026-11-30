@@ -171,12 +171,6 @@ def _diff_over(frame, name: str, rect) -> float:
 # THE CLICK IS NOW RETRIED UNTIL THE WIZARD ANSWERS.
 
 
-async def press(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
-    """Click a wizard button. NO SHIFTING: this medium's window does not move - see above."""
-    await asyncio.sleep(settle * SETTLE_SCALE)
-    await vm.click(*point)
-
-
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     if name == "confirm":
@@ -334,26 +328,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # it is set to en_US.UTF-8 whatever the medium booted as. See _set_locale_english.
         log_step("2 - location (set the numbers/dates locale to en_US)")
         async with budget(PAGE_BUDGET, "the location page") as step:
-            await press(vm, NEXT)
+            await vm.click(*NEXT)
             await wait_for_page(step, vm, "location", work)
         await _set_locale_english(vm)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("3 - keyboard")
         async with budget(PAGE_BUDGET, "the keyboard page") as step:
             await wait_for_page(step, vm, "keyboard", work)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("4 - bootloader (systemd-boot, the installer's own choice)")
         async with budget(PAGE_BUDGET, "the bootloader page") as step:
             await wait_for_page(step, vm, "bootloader", work)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("5 - partitions: choose `Erase disk`")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
             await wait_for_page(step, vm, "partitions", work)
         await click_at(vm, ERASE_DISK_RADIO, settle=2.0)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         # = USERS: ONE CLICK, THEN TAB ===================================================
         #
@@ -381,17 +375,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.key("ctrl+a"); await vm.key("backspace")
         await vm.type(password)
         await asyncio.sleep(2 * SETTLE_SCALE)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("7 - summary: `Install`, then the confirmation's own `Install Now`")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await wait_for_page(step, vm, "summary", work)
-        await press(vm, SUMMARY_INSTALL, settle=2.0)
+        await vm.click(*SUMMARY_INSTALL)
         # THE CONFIRMATION IS A MODAL AND ITS BUTTON IS NOT THE PAGE'S. MEASURED: the disk stays at
         # 0 MiB until `Install Now` is pressed.
         async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
             await wait_for_page(step, vm, "confirm", work)
-        await press(vm, INSTALL_NOW, settle=2.0)
+        await vm.click(*INSTALL_NOW)
 
         log_step("8 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches All done") as step:

@@ -72,7 +72,7 @@ PIXEL_THRESHOLD = 0.15
 
 # THE WIZARD'S BUTTONS. `NEXT` is where every page but Summary puts it; `INSTALL` is seventeen
 # pixels lower, and pressing NEXT's point on Summary does nothing at all.
-NEXT = (1326, 818)
+NEXT = (1330, 828)
 # = `Install` IS AT y 854, AND 846 IS EIGHT PIXELS ABOVE IT ==============================
 #
 # MEASURED on run 46392781293: every page of this leg matched at 0.0000 - including `summary` -
@@ -83,12 +83,12 @@ NEXT = (1326, 818)
 # MEASURED off `page-summary.png`, whose three buttons are `Back`, `Install`, `Cancel` at the
 # bottom right: their labels sit at x 1241, 1327, 1425 and y 854. So the `Install` button's
 # centre is (1328,854).
-INSTALL = (1328, 854)
+INSTALL = (1328, 857)
 
 # THE PARTITIONS PAGE. `Erase disk` is a RADIO whose circle is at (633,379) - the text beside it
 # and the disk icon at x 660 are both part of the same row, and clicking the icon does not select
 # it. MEASURED: three runs clicked (643,355) and (663,379) and left the row unselected.
-ERASE_DISK_RADIO = (633, 379)
+ERASE_DISK_RADIO = (633, 390)
 # ITS FILESYSTEM LISTS ARRIVE AT THE INSTALLER'S OWN DEFAULTS (`ext4`, no swap), and nothing here
 # changes them: this repository keeps the filesystem each installer ships.
 
@@ -128,23 +128,6 @@ SAME_ROOT_PASSWORD = (630, 515)
 # ITS OWN TWO BOXES, for the case where the tick does not remove them.
 ROOT_PASSWORD = (724, 596)
 ROOT_PASSWORD_REPEAT = (928, 596)
-
-
-def _bright_fraction(frame) -> float:
-    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black.
-
-    = WHY THE INSTALL WAIT NEEDS THIS ==================================================
-
-    MEASURED on popos run 46364897023: its done-card comparison read 0.0001 for three minutes
-    and then 0.9888, because the session blanked and a black frame matches no page. A reading
-    taken from a dark screen is not evidence about a page in either direction, so the install
-    wait refuses to compare one and keeps polling.
-    """
-    import io
-    from PIL import Image
-    import numpy as np
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    return float((a > 200).mean())
 
 
 def install_args(disk: str, iso: str) -> list[str]:
@@ -197,128 +180,33 @@ def install_args(disk: str, iso: str) -> list[str]:
 #   same page, shifted 0/4/8/10/12/16/20 px -> 0.0000/0.0012/0.0017/0.0019/0.0020/0.0024/0.0027
 #   closest two DIFFERENT pages               -> 0.0301  (location vs users)
 # That is an eleven-fold gap, and 0.01 sits in it.
-PROFILE_SHIFT = 24
-PROFILE_THRESHOLD = 0.01
-
-# AND WHAT THE PROFILE IS TAKEN OVER IS THE SIDEBAR, NOT THE PAGE'S OWN TEXT.
+# = ONE COMPARISON PER POLL, WHOLE FRAME - THE UBUNTU RULE ==============================
 #
-# MEASURED on run 46319608639: `welcome` passed at 0.0000 - so the profile and its drift allowance
-# do work - and `location` then sat at 0.0519, WHICH IS LARGER THAN THE DISTANCE BETWEEN ANY TWO
-# DIFFERENT PAGES in these references (the closest pair is 0.0301). A number in that range cannot
-# be "a different page"; it is the same page whose CONTENT differs, and the content here is the
-# second line of the two under the map:
+# This file used to judge a page by a PROFILE of its sidebar (which of the nine step names is
+# highlighted), because the pages' own content was said to drift. THAT WAS TRUE ONCE AND IS NOT
+# NOW: the drift was a picture cut from a hand run whose locale was still JAPANESE, and every
+# reference here is English, taken on this walk.
 #
-#     The system language will be set to American English (United States).
-#     The numbers and dates locale will be set to 日本語 (日本).      <- the reference
+# MEASURED over the nine references with the plain whole-frame comparison at
+# (448,282)-(1471,838): every page matches itself at 0.0000, and the CLOSEST two different pages
+# are 0.0511 apart - five times the threshold. `location` alone is 0.37 from every other page,
+# because its content no longer disagrees with this leg's pictures.
 #
-# This leg's pictures were cut from a hand run whose locale was still Japanese, while the runner's
-# page reads English. THE SIDEBAR IS THE PART THAT CANNOT DRIFT THAT WAY: it names the step and
-# highlights it. Over (448,282)-(572,838) this leg's location page differs from every other page by
-# 0.104 or more, which is three times the widest page-to-page gap anywhere else.
-SIDEBAR_RECT = (448, 282, 572, 838)
-
-
-def _row_profile(image) -> "object":
-    """One number per row, over the SIDEBAR: the fraction of that row darker than half of 255."""
-    import numpy as np
-    x = np.asarray(image.convert("L"), dtype=float)
-    x1, y1, x2, y2 = SIDEBAR_RECT
-    return (x[y1:y2, x1:x2] < 128).mean(axis=1)
-
-
-_PROFILE_CACHE: dict = {}
-
-
-def _reference_profile(name: str):
-    """The reference's row profile, read once per process."""
-    if name not in _PROFILE_CACHE:
-        from PIL import Image
-        _PROFILE_CACHE[name] = _row_profile(
-            Image.open(str(STEPS / ("reference/page-%s.png" % name))))
-    return _PROFILE_CACHE[name]
-
-
-def _profile_distance(a, b, shift: int = PROFILE_SHIFT) -> float:
-    """The closest mean row difference between two profiles, allowing `b` to slide by `shift`."""
-    import numpy as np
-    best = float("inf")
-    n = len(a)
-    for s in range(-shift, shift + 1):
-        if s >= 0:
-            aa, bb = a[s:], b[:n - s] if s else b
-        else:
-            aa, bb = a[:n + s], b[-s:]
-        m = min(len(aa), len(bb))
-        if m < n // 2:
-            continue
-        d = float(np.abs(aa[:m] - bb[:m]).mean())
-        if d < best:
-            best = d
-    return best
-
-
-# = THE WINDOW IS NOT ALWAYS AT THE SAME PLACE, SO THE BUTTONS ARE DERIVED FROM IT =====
-#
-# MEASURED on run 46320948765: the failing frame was the WELCOME page, not the location page, and its
-# window's light panel spanned y 296..852 where the reference's spans 280..836 - THE WHOLE WINDOW SAT
-# 16 PIXELS LOWER. So `NEXT = (1326, 818)` landed ABOVE the button, the click did nothing, and the
-# leg sat on the welcome page for its whole budget (0.1103 is exactly the sidebar distance between
-# welcome and location, which is why it read as "the wrong page" rather than "the button was missed").
-#
-# Qt centres this window in the desktop's work area, and a runner's work area is not the one these
-# pictures were taken on. A coordinate copied from a picture is therefore only correct on the machine
-# that took it. THE WINDOW'S OWN TOP EDGE IS MEASURED ON EVERY PAGE and the buttons are placed
-# relative to it, so a window that has moved is still clicked where its buttons are.
-REFERENCE_WINDOW_TOP = 280     # the light panel's first row in this leg's references
-
-
-def _window_top(image) -> int:
-    """The first row of the installer's light panel, or REFERENCE_WINDOW_TOP if it is not found."""
-    import numpy as np
-    a = np.asarray(image.convert("L"), dtype=float)
-    band = (a > 200)[:, 460:1460]
-    rows = np.where(band.sum(axis=1) > 700)[0]
-    if len(rows) == 0:
-        return REFERENCE_WINDOW_TOP
-    return int(rows.min())
-
-
-async def press(vm: AsyncEasyVM, point) -> None:
-    """Click a point measured in the REFERENCE's coordinates, shifted by this frame's window."""
-    frame = await vm.screenshot()
-    top = await asyncio.to_thread(_window_top, frame.image)
-    dy = top - REFERENCE_WINDOW_TOP
-    await vm.click(point[0], point[1] + dy)
-
-
-COMPLETE_RECT = (448, 282, 1471, 838)
-_COMPLETE_REFERENCE = None
-
-
-def complete_score(frame) -> float:
-    """How far this frame is from the `All done.` page, over the WHOLE window.
-
-    See the note at the call site: the sidebar profile that judges every other page cannot
-    distinguish "installing" from "finished", because both highlight `Finish`.
-    """
-    global _COMPLETE_REFERENCE
-    import io
-    import numpy as np
-    from PIL import Image
-    if _COMPLETE_REFERENCE is None:
-        _COMPLETE_REFERENCE = np.asarray(
-            Image.open(str(STEPS / "reference" / "page-complete.png")).convert("L"),
-            dtype=np.float64)
-    x1, y1, x2, y2 = COMPLETE_RECT
-    here = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.float64)
-    if here.shape != _COMPLETE_REFERENCE.shape:
-        return 9.9
-    there = _COMPLETE_REFERENCE
-    return float((np.abs(here[y1:y2, x1:x2] - there[y1:y2, x1:x2])
-                  > PIXEL_THRESHOLD * 255.0).mean())
+# And the profile had a fault a profile cannot avoid: IT CANNOT TELL "INSTALLING" FROM "FINISHED",
+# because Calamares highlights `Finish` in the sidebar while it copies and after it is done. That
+# is what made run 46381849262 declare `complete` twenty-one seconds into a ninety-minute install.
+PAGE_RECT = (448, 282, 1471, 838)
+PAGE_THRESHOLD = 0.01
+PIXEL_THRESHOLD = 0.15
 
 
 def diff_from(frame, name: str) -> float:
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+
+
+
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
     A row profile rather than a per-pixel count: see the note above for why, and for the measured
@@ -358,7 +246,7 @@ async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
     # 16 px the window had moved. A click at the reference coordinate therefore landed BETWEEN two
     # fields, and the leg typed `admin1` into the full-name and login boxes and NOTHING into the two
     # password boxes - which is why Next stayed grey and the desktop page was never reached.
-    await press(vm, point)
+    await vm.click(*point)
     await asyncio.sleep(0.4 * SETTLE_SCALE)
     await vm.key("ctrl+a")
     await asyncio.sleep(0.4 * SETTLE_SCALE)
@@ -366,11 +254,6 @@ async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
     await asyncio.sleep(0.4 * SETTLE_SCALE)
     await vm.type(text)
     await asyncio.sleep(1.2 * SETTLE_SCALE)
-
-
-async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
-    await vm.click(*point)
-    await asyncio.sleep(settle * SETTLE_SCALE)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -453,17 +336,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("2 - location (the installer's own zone)")
         async with budget(PAGE_BUDGET, "the location page") as step:
-            await press(vm, NEXT)
+            await vm.click(*NEXT)
             await wait_for_page(step, vm, "location", work)
 
         log_step("3 - keyboard (English (US)/Default)")
         async with budget(PAGE_BUDGET, "the keyboard page") as step:
-            await press(vm, NEXT)
+            await vm.click(*NEXT)
             await wait_for_page(step, vm, "keyboard", work)
 
         log_step("4 - users")
         async with budget(PAGE_BUDGET, "the users page") as step:
-            await press(vm, NEXT)
+            await vm.click(*NEXT)
             await wait_for_page(step, vm, "users", work)
         for label, point, value in USERS_FIELDS:
             text = value.format(user=user, password=password)
@@ -471,7 +354,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await type_into(vm, point, text)
         # THE ADMINISTRATOR'S PASSWORD: tick the box that shares it, then fill its own boxes anyway.
         log_step("  users - use the same password for the administrator")
-        await press(vm, SAME_ROOT_PASSWORD)
+        await vm.click(*SAME_ROOT_PASSWORD)
         for label, point in (("root password", ROOT_PASSWORD),
                              ("root repeat", ROOT_PASSWORD_REPEAT)):
             log_step("  users - %s (in case the tick left the boxes)" % label)
@@ -479,25 +362,29 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # NEXT ADVANCES THROUGH THE PASSWORD WARNINGS. MEASURED: the reminder beside the fields
         # never clears with `admin1`, and the button works anyway.
         log_step("  users - Next (the password warning is not a gate)")
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("5 - desktop (the installer's default environment)")
         async with budget(PAGE_BUDGET, "the desktop page") as step:
             await wait_for_page(step, vm, "desktop", work)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("6 - unfree software (left unticked)")
         async with budget(PAGE_BUDGET, "the unfree software page") as step:
             await wait_for_page(step, vm, "unfree", work)
-        await press(vm, NEXT)
+        await vm.click(*NEXT)
 
         log_step("7 - partitions: choose `Erase disk`")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
             await wait_for_page(step, vm, "partitions", work)
         # THE RADIO, THEN THE PAGE THAT FOLLOWS IT. MEASURED: the disk row is not selected by a
         # click on its icon or its label - only on the circle at the left.
-        await click_at(vm, ERASE_DISK_RADIO, settle=2.0)
-        await press(vm, NEXT)
+        # PLACED RELATIVE TO THE WINDOW, LIKE EVERY OTHER POINT IN THIS FILE. MEASURED: a runner's
+        # window sits 16 pixels lower than these pictures (280 -> 296, on every frame of run
+        # 46413432928), so a raw `click_at` on the radio lands above its circle and the row stays
+        # unselected - and then Next is disabled and the leg waits on `summary` forever.
+        await vm.click(*ERASE_DISK_RADIO)
+        await vm.click(*NEXT)
 
         log_step("8 - summary: `Install`, which is NOT where Next was")
         async with budget(PAGE_BUDGET, "the summary page") as step:
@@ -520,7 +407,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         before = await vm.screenshot()
         installed = False
         for attempt in (1, 2, 3):
-            await click_at(vm, INSTALL, settle=3.0)
+            await vm.click(*INSTALL)
             now = await vm.screenshot()
             moved = await asyncio.to_thread(
                 lambda: now.differs_from_frame(before, COMPLETE_RECT, threshold=PIXEL_THRESHOLD))

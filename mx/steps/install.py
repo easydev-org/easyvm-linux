@@ -135,23 +135,6 @@ AUTOLOGIN = (701, 557)
 INSTALL_MX = (726, 402)
 
 
-def _bright_fraction(frame) -> float:
-    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black.
-
-    = WHY THE INSTALL WAIT NEEDS THIS ==================================================
-
-    MEASURED on popos run 46364897023: its done-card comparison read 0.0001 for three minutes
-    and then 0.9888, because the session blanked and a black frame matches no page. A reading
-    taken from a dark screen is not evidence about a page in either direction, so the install
-    wait refuses to compare one and keeps polling.
-    """
-    import io
-    from PIL import Image
-    import numpy as np
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    return float((a > 200).mean())
-
-
 def install_args(disk: str, iso: str) -> list[str]:
     """THE INSTALLER'S OWN DISK AND MEDIA.
 
@@ -221,36 +204,6 @@ async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
     await asyncio.sleep(0.4 * SETTLE_SCALE)
     await vm.type(text)
     await asyncio.sleep(1.2 * SETTLE_SCALE)
-
-
-async def click_next(vm: AsyncEasyVM, point=NEXT) -> None:
-    """Press Next and CONFIRM that the page changed, up to three times.
-
-    = "CLICKED" IS NOT "MOVED", AND THIS LEG PAID FOR THAT ==============================
-
-    This used to click once and sleep a second. MEASURED on run 46381859168: the account page was
-    reached at 0.0096 (its own picture is a picture of INSTALLATION IN PROGRESS, not of the empty
-    form - see the note there), the fields were typed, `Next` was pressed, and the screen NEVER
-    CHANGED. The leg then waited fifty minutes for `Installation complete` at a constant 0.1844,
-    which is the frame it had been on since the click.
-
-    A click that lands nowhere and a click that lands are indistinguishable from the caller's
-    side unless the caller LOOKS. This looks: it takes the frame before the click, presses, and
-    checks that the window has moved before returning. If it has not, it presses again - a
-    button that is disabled on the first press (because a field was still settling) is enabled by
-    the second, and one that was already handled simply shows a changed page.
-    """
-    previous = await vm.screenshot()
-    for attempt in (1, 2, 3):
-        await vm.click(*point)
-        await asyncio.sleep(1.5 * SETTLE_SCALE)
-        now = await vm.screenshot()
-        moved = await asyncio.to_thread(
-            lambda: now.differs_from_frame(previous, PAGE_RECT, threshold=PIXEL_THRESHOLD))
-        if moved > PAGE_THRESHOLD:
-            return
-        log_step("  the page did not change after Next (attempt %d, %.4f)" % (attempt, moved))
-        previous = now
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -327,12 +280,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("2 - installation type (the whole disk, the installer's own default)")
         async with budget(PAGE_BUDGET, "the installation type page") as step:
-            await click_next(vm)
+            await vm.click(*NEXT)
+            await asyncio.sleep(1.5 * SETTLE_SCALE)
             await wait_for_page(step, vm, "install-type", work)
 
         log_step("3 - installation confirmation")
         async with budget(PAGE_BUDGET, "the confirmation page") as step:
-            await click_next(vm)
+            await vm.click(*NEXT)
+            await asyncio.sleep(1.5 * SETTLE_SCALE)
             await wait_for_page(step, vm, "confirmation", work)
 
         # = THE COPYING BEGINS HERE, AND THE WIZARD PAUSES THREE TIMES INSIDE IT =======
@@ -342,13 +297,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # `Paused for required operator input`, so the disk stops growing while each waits. That is
         # why the disk cannot be the progress signal on its own: the pages are.
         log_step("4 - start the install, and answer each page it pauses on")
-        await click_next(vm, START)
+        await vm.click(*START)
+        await asyncio.sleep(1.5 * SETTLE_SCALE)
 
         for n, page in enumerate(("swap", "identity", "localization"), 5):
             log_step("%d - %s" % (n, page))
             async with budget(PAGE_BUDGET, "the %s page" % page) as step:
                 await wait_for_page(step, vm, page, work)
-            await click_next(vm)
+            await vm.click(*NEXT)
+            await asyncio.sleep(1.5 * SETTLE_SCALE)
 
         log_step("8 - the account")
         async with budget(PAGE_BUDGET, "the account page") as step:
@@ -363,7 +320,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(*AUTOLOGIN)
 
         log_step("9 - finish the account page, then wait for Installation complete")
-        await click_next(vm)
+        await vm.click(*NEXT)
+        await asyncio.sleep(1.5 * SETTLE_SCALE)
 
         async with budget(INSTALL_BUDGET, "the install reaches Installation complete") as step:
             rounds = 0

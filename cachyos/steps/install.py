@@ -187,15 +187,6 @@ LOCALE_CHANGE = (1450, 746)
 FULL_NAME_FIELD = (580, 336)
 
 
-def _bright_fraction(frame) -> float:
-    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black."""
-    import io
-    from PIL import Image
-    import numpy as np
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    return float((a > 200).mean())
-
-
 def install_args(disk: str, iso: str) -> list[str]:
     """THE INSTALLER'S OWN DISK AND MEDIA."""
     return [
@@ -246,31 +237,6 @@ def install_args(disk: str, iso: str) -> list[str]:
 # to a y that had been measured from the installer, and NEXT=(1360,790) was clicked at y=888,
 # BELOW the window. MEASURED: `_window_top` returns 311 on both the reference and the runner's
 # frame, so the shift is now 0.
-REFERENCE_WINDOW_TOP = 311
-
-
-def _window_top(image) -> int:
-    """The first row of the installer's light panel, or REFERENCE_WINDOW_TOP if it is not found."""
-    import numpy as np
-    a = np.asarray(image.convert("L"), dtype=float)
-    # THE PANEL IS THE BRIGHTEST THING ON THE DESKTOP at these x's; a row belongs to it when most of
-    # that span is bright. Measured on this leg's own references and on two runner frames.
-    band = (a > 200)[:, 560:1360]
-    rows = np.where(band.sum(axis=1) > 600)[0]
-    if len(rows) == 0:
-        return REFERENCE_WINDOW_TOP
-    return int(rows.min())
-
-
-async def press(vm: AsyncEasyVM, point, settle: float = 0.0) -> None:
-    """Click a point measured in the REFERENCE's coordinates, shifted by this frame's window."""
-    if settle:
-        await asyncio.sleep(settle * SETTLE_SCALE)
-    frame = await vm.screenshot()
-    top = await asyncio.to_thread(_window_top, frame.image)
-    await vm.click(point[0], point[1] + (top - REFERENCE_WINDOW_TOP))
-
-
 def _sidebar_of(image, sidebar_rect):
     """The sidebar's own pixels, flattened - what "which step is highlighted" is asked of."""
     import numpy as np
@@ -302,7 +268,7 @@ async def advance(vm: AsyncEasyVM, point, sidebar_rect=(410, 780, 1520, 860)) ->
     for attempt in (1, 2, 3):
         before = await asyncio.to_thread(
             _sidebar_of, (await vm.screenshot()).image, sidebar_rect)
-        await press(vm, point)
+        await vm.click(*point)
         await asyncio.sleep(3 * SETTLE_SCALE)
         now = await asyncio.to_thread(
             _sidebar_of, (await vm.screenshot()).image, sidebar_rect)
@@ -500,7 +466,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 log_step("  the wizard is not up; clicking Launch installer again (attempt %d)"
                          % attempt)
             before = await vm.screenshot()
-            await press(vm, LAUNCH_INSTALLER)
+            await vm.click(*LAUNCH_INSTALLER)
             # = THE HELLO WINDOW STAYS ON TOP, AND THAT IS WHAT MADE EVERY PAGE UNREACHABLE ==
             #
             # MEASURED on the local pod, re-walked to collect this leg's pictures: `Launch installer`
@@ -616,10 +582,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("9 - summary: Install, then the confirmation's own Install Now")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await wait_for_page(step, vm, "summary", work)
-        await press(vm, SUMMARY_INSTALL, settle=2.0)
+        await vm.click(*SUMMARY_INSTALL)
         async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
             await wait_for_page(step, vm, "confirm", work)
-        await press(vm, INSTALL_NOW, settle=2.0)
+        await vm.click(*INSTALL_NOW)
 
         # = THE END IS JUDGED BY THE DISK, NOT ONLY BY A PICTURE OF "ALL DONE" ==============
         #

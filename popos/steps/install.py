@@ -85,15 +85,6 @@ PASSWORD_FIELD = (1177, 415)
 DONT_ENCRYPT = (1036, 692)
 
 
-def _bright_fraction(frame) -> float:
-    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black."""
-    import io
-    from PIL import Image
-    import numpy as np
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    return float((a > 200).mean())
-
-
 def install_args(disk: str, iso: str) -> list[str]:
     """THE INSTALLER'S OWN DISK AND MEDIA."""
     return [
