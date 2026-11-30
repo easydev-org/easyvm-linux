@@ -22,10 +22,6 @@ shared guess at them is exactly the kind of invention that made earlier runs fai
                      difference printed every time, and the pointer moved first so a session
                      that blanks cannot hide the page the wait is looking for.
 
-    click_at()       click an absolute point and let the application settle. No window-offset
-                     arithmetic: measured on nixos, the buttons do NOT move with a window's top
-                     edge, and shifting them put every click off its button.
-
     type_into()      click a field, replace its contents, type. The clear is not decoration -
                      these installers pre-fill the name fields from the live session.
 
@@ -113,19 +109,6 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
         await step.sleep(poll)
 
 
-async def click_at(vm, point, settle: float = 1.0, scale: float = 1.0) -> None:
-    """Click an ABSOLUTE point, then let the application settle.
-
-    NO WINDOW-OFFSET ARITHMETIC, and that is a measurement, not an omission. Three legs shifted
-    every click by the window's own top edge, on the theory that a runner's window sits lower
-    than the picture. MEASURED on nixos run 46413432928: the window IS 16 pixels lower, but its
-    buttons are NOT - it is also 34 pixels shorter, so its bottom bar sits where the picture
-    says. The shift put NEXT at 834, ERASE_DISK at 395 and INSTALL at 870, and that leg never
-    left the partitions page. The `.walk` files these replaced used absolute numbers too.
-    """
-    if settle:
-        await asyncio.sleep(settle * scale)
-    await vm.click(*point)
 
 
 async def type_into(vm, point, text: str, settle: float = 1.0, scale: float = 1.0) -> None:
