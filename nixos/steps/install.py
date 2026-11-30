@@ -301,6 +301,38 @@ async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
     await asyncio.sleep(1.2 * SETTLE_SCALE)
 
 
+async def wait_for_page_awake(step, vm: AsyncEasyVM, name: str, work=None) -> None:
+    """`wait_for_page`, but the pointer moves every round so the session cannot blank.
+
+    = WHY THIS EXISTS ===============================================================
+
+    MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the whole
+    900-second budget, AND THE FRAME IT UPLOADED HAS A MEAN OF 0.1 - a completely black screen.
+    A blanked session draws no page, so no picture can match, however long the wait runs.
+
+    This is ubuntu's rule, not a new one: ubuntu's install loop clicks the wallpaper every round
+    with the comment "keep the screensaver away (a blank is a still frame)". The click lands at
+    the bottom of the screen, under every panel and button of every installer here.
+
+    `wait_for_page` itself stays one comparison per poll - one function, one job - and this wraps
+    it where a page is waited for on a live desktop that blanks before it paints.
+    """
+    while True:
+        await vm.click(960, 1050)
+        frame = await vm.screenshot()
+        score = await asyncio.to_thread(diff_from, frame, name)
+        if score <= PAGE_THRESHOLD:
+            step.note("at page %r (%.4f differs)" % (name, score))
+            return
+        step.note("waiting for %r (%.4f differs)" % (name, score))
+        if work is not None:
+            try:
+                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
+            except OSError:
+                pass
+        await step.sleep(3)
+
+
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     disk = work / "disk.raw"
     iso = work / "nixos.iso"
@@ -377,7 +409,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("1 - welcome")
         async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
-            await wait_for_page(step, vm, "welcome", work)
+            await wait_for_page_awake(step, vm, "welcome", work)
 
         log_step("2 - location (the installer's own zone)")
         async with budget(PAGE_BUDGET, "the location page") as step:
