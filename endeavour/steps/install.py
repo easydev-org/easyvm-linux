@@ -74,7 +74,12 @@ DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
-PAGE_RECT = (330, 190, 1580, 935)
+# THE WIZARD'S CONTENT, MEASURED. (340,180)-(1570,780) excludes the italic TITAN NOVA branding in
+# the lower left, which is part of the wallpaper rather than the installer.
+#
+# MEASURED after the partitions picture was replaced with a runner's own frame (see that file's
+# note): the closest two different pages are 0.0205 apart, and the confirmation keeps its own box.
+PAGE_RECT = (340, 180, 1570, 780)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 # THE CONFIRMATION IS A BOX DRAWN ON TOP OF THE SUMMARY PAGE, so over the page's rectangle the two
