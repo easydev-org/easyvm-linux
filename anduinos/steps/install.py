@@ -164,27 +164,28 @@ def install_args(disk: str, iso: str) -> list[str]:
     ]
 
 
-# THE TICK IS A BLUE DISC AT THE RIGHT OF THE DISK ROW, MEASURED OFF THIS LEG'S OWN PICTURES:
-# the reference `page-disk.png` has it at x 1310..1360, y 405..445 and the un-ticked frame at the
-# same place is the row's flat background. The blue disc is BRIGHT on both channels; the
-# background is not.
-TICK_RECT = (1340, 415, 1390, 450)
+# = THE NEXT PILL IS THE PROOF, AND ITS COLOUR IS THE MEASUREMENT ========================
+#
+# MEASURED on this leg's own two frames, at the same pixel:
+#
+#     reference page-disk.png (row selected)    mean RGB (63,138,229)   - lit blue
+#     run 46449082950        (row NOT selected)  mean RGB (49,86,133)    - dimmed
+#
+# The dimmed pill is the same button DISABLED, which is why a click on it does nothing and why
+# the leg sat on this page for its whole budget. Nothing else on the page changes colour when
+# the row is chosen, so this is both the proof and the test.
+NEXT_PILL_RECT = (1290, 800, 1390, 832)
 
 
-def _tick_fraction(frame) -> float:
-    """The fraction of TICK_RECT that is the bright blue disc - >0.1 means the row is selected.
-
-    MEASURED on this leg's own two frames: the reference (row ticked) reads 0.31, and the frame
-    from run 46443728157 (row NOT ticked) reads 0.00. The threshold sits between them with room
-    on both sides, which is the only reason a number like this is worth having.
-    """
+def _next_is_lit(frame) -> bool:
+    """True when the Next pill is the ENABLED blue - which it only is once a disk row is chosen."""
     import io
     import numpy as np
     from PIL import Image
-    x1, y1, x2, y2 = TICK_RECT
+    x1, y1, x2, y2 = NEXT_PILL_RECT
     a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("RGB"), dtype=np.float64)
     patch = a[y1:y2, x1:x2]
-    return float(((patch[:, :, 2] > 150) & (patch[:, :, 0] < 140)).mean())
+    return bool(patch[:, :, 2].mean() > 180)
 
 
 def diff_from(frame, name: str) -> float:
@@ -283,32 +284,34 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(PAGE_BUDGET, "the disk page") as step:
             await click_next(vm)
             await walk.wait_for_page(step, vm, "disk", lambda f: diff_from(f, "disk"), work)
-        # = THE ROW IS CLICKED, AND THE TICK IS WHAT PROVES IT ============================
+        # = THE ROW IS CLICKED UNTIL THE NEXT PILL LIGHTS UP ===============================
         #
-        # MEASURED on run 46443728157, whose uploaded frame is the DISK page filed under the name
-        # `page-filesystem-failing.png`: the wizard never left step 4, `Next` was GREY, and the
-        # row carried `128.0 GiB` with NO tick. The reference picture of the same page has the
-        # same row with a blue tick and a highlighted border - THAT TICK IS THE DIFFERENCE, and
-        # it is what makes `Next` usable.
+        # MEASURED on run 46449082950: this leg reached the disk page at 0.0072 - it was ON the
+        # right page - clicked (800,423) three times, and the pill stayed dimmed. The uploaded
+        # frame shows why it can: (800,423) lands in the EMPTY SPACE of the row, between the
+        # device name and the `128.0 GiB` badge, and this Qt list does not take a selection from
+        # there.
         #
-        # A single click at the row's centre is what the reference says selects it, and it did
-        # not. The page has just finished painting when this runs, and this installer is Qt: a
-        # press that arrives during the last frames of a fade is dropped. So the click is
-        # repeated until the TICK exists - a measured state, not a wait - and the leg says so.
-        ticked = False
-        for attempt in (1, 2, 3):
-            await vm.click(*DISK_ROW)
+        # THE POINTS ARE THE THREE THAT CARRY CONTENT ON THAT ROW - the device icon, the name,
+        # and the size badge - MEASURED on the frame at (594,442), (700,415) and (1290,417). Each
+        # is tried until the Next pill is lit, and the pill's own colour is the test:
+        #
+        #     lit     mean RGB (63,138,229)
+        #     dimmed  mean RGB (49,86,133)
+        DISK_ROW_POINTS = ((594, 442), (700, 415), (1290, 417), (800, 423))
+        chosen = False
+        for point in DISK_ROW_POINTS:
+            await vm.click(*point)
             await asyncio.sleep(1.5 * SETTLE_SCALE)
             frame = await vm.screenshot()
-            here = await asyncio.to_thread(_tick_fraction, frame)
-            if here > 0.1:
-                log_step("  the disk row is ticked (attempt %d, %.2f of the tick area is lit)"
-                         % (attempt, here))
-                ticked = True
+            if await asyncio.to_thread(_next_is_lit, frame):
+                log_step("  the disk row took the click at %r - Next is lit" % (point,))
+                chosen = True
                 break
-            log_step("  the disk row is NOT ticked yet (attempt %d, %.2f)" % (attempt, here))
-        if not ticked:
-            raise SystemExit("the disk row never showed its tick, so Next stays grey")
+            log_step("  the disk row ignored the click at %r - Next is still dimmed" % (point,))
+        if not chosen:
+            raise SystemExit("no click on the disk row lit the Next pill, so the wizard cannot "
+                             "leave step 4")
 
         # THE FILE SYSTEM IS THE INSTALLER'S OWN DEFAULT, AND THAT IS THE RULE. It arrives on
         # Btrfs - "recommended" - so this page needs NO click on a radio at all. The same for the
