@@ -443,6 +443,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 log_step("  the wizard is not up; clicking Launch installer again (attempt %d)"
                          % attempt)
             before = await vm.screenshot()
+            # = HELLO IS RAISED BEFORE ITS BUTTON IS PRESSED, NOT AFTER =================
+            #
+            # MEASURED on run 46462779462: the saved frame is FIREFOX with four tabs, so the
+            # press at (960,747) did not reach Hello at all. Pressing Hello's title bar FIRST is
+            # what makes the button's own coordinate mean something - the same raise that fixed
+            # anduinos' disk row and popos' account card.
+            await walk.raise_window(vm, (960, 213))
             await vm.click(*LAUNCH_INSTALLER)
             # = THE HELLO WINDOW STAYS ON TOP, AND THAT IS WHAT MADE EVERY PAGE UNREACHABLE ==
             #
@@ -454,6 +461,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # That is why CI kept reporting `welcome` at 0.0107 and then sat on it: the frame it was
             # comparing WAS mostly the Hello window, and the Next it clicked was behind it. Closing
             # Hello is what puts the wizard in front.
+            # = HELLO IS RAISED BEFORE ITS CLOSE BUTTON IS PRESSED =======================
+            #
+            # MEASURED on run 46462779462: `attempt 1: the button area changed 0.1106` and the
+            # wizard never opened - and the frame the leg saved is FIREFOX, with four tabs
+            # (CachyOS Forum twice, reddit.com, a privacy notice) filling the screen. The
+            # `Launch installer` press had landed on Firefox, which then took the two
+            # `HELLO_CLOSE` presses as well: they are at (1339,100) and (1337,270), which on
+            # Firefox are its tab strip.
+            #
+            # THE SAME FAULT AS anduinos' Files window and popos' text editors - a window this
+            # leg never opened is in front, and the clicks go to it. So Hello's own title bar is
+            # pressed first, at (960,213) - MEASURED off this leg's frames: the `CachyOS Hello`
+            # title text sits at y 205..222 and the bar is between the window's traffic lights
+            # and its actions.
+            await walk.raise_window(vm, (960, 213))
             log_step("  closing the CachyOS Hello window")
             for point in HELLO_CLOSE:
                 await vm.click(*point)
