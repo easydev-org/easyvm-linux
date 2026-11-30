@@ -145,6 +145,28 @@ async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: fl
     while True:
         frame = await vm.screenshot()
         score = await asyncio.to_thread(diff_from, frame, name)
+        # = A BLACK FRAME IS WOKEN HERE ==================================================
+        #
+        # MEASURED on run 46347233895: the desktop was proven live - `the clock moved 1.0000
+        # over 70 s` - the installer's icon was clicked and Return pressed, and every poll for
+        # `welcome` then read 0.8865. THE FRAME WAS COMPLETELY BLACK: THIS LIVE SESSION BLANKS
+        # ITS DISPLAY, and a blanked screen draws nothing, so no page can be matched on it.
+        #
+        # The wake is the POINTER, not a key: the cursor lands on the wallpaper and cannot press
+        # anything. Two moves, because a pointer already where the last one left it may not count.
+        if frame.width == 1920:
+            import io
+            from PIL import Image
+            import numpy as _np
+            lit = float((_np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"),
+                                     dtype=_np.uint8) > 140).mean())
+            if lit < 0.02:
+                step.note("the screen has blanked (%.4f lit); moving the pointer" % lit)
+                await vm.click(700, 400)
+                await asyncio.sleep(0.5 * SETTLE_SCALE)
+                await vm.click(1150, 500)
+                await step.sleep(1)
+                continue
         if score <= PAGE_THRESHOLD:
             step.note("at page %r (%.4f of its pixels differs)" % (name, score))
             return
