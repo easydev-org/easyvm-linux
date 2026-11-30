@@ -168,7 +168,17 @@ HELLO_CLOSE = ((1339, 100), (1337, 270))
 # was the tab strip, 100 pixels above the button, which is why the confirmation never appeared.
 NEXT = (1360, 790)
 SUMMARY_INSTALL = (1364, 882)
-INSTALL_NOW = (984, 614)
+# = `Install Now` IS AT (1061,629), AND (984,614) WAS 77 PIXELS LEFT OF IT ====================
+#
+# MEASURED on run 46393438733, and it is why the disk never moved: every page of this leg matched
+# at 0.0000 - summary, then the confirmation, both - and then `10 - installing` sat on a disk
+# that stayed at 0 MiB for the rest of the budget, with the frame matching `complete` because the
+# screen was still the summary page behind a dialog nobody had answered.
+#
+# (984,614) IS NOT ON THE BUTTON. The `Install Now` pill spans x 1015..1107 at y 600..659, so its
+# centre is (1061,629). 77 pixels to the left and 15 above is the dialog's body text, which takes
+# a click without doing anything.
+INSTALL_NOW = (1061, 629)
 # THE PARTITIONS PAGE'S `ディスクの消去` RADIO.
 ERASE_DISK_RADIO = (444, 366)
 # THE LOCATION PAGE'S SECOND `Change...`, for the numbers/dates locale.
