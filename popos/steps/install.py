@@ -123,10 +123,51 @@ def install_args(disk: str, iso: str) -> list[str]:
     ]
 
 
+# = THIS CARD'S LIST DECIDES ITS OWN HEIGHT, SO THE CARD MOVES BY A PIXEL OR TWO ========
+#
+# MEASURED on the frames this leg has left behind, after a first reading of them was wrong:
+# `/tmp/ev_p` - which this file had taken to be a popos frame - is A pearOS DESKTOP, so the
+# "width 640 -> 916" recorded earlier was not this installer at all. The two real popos
+# language frames are 1741 and 1737 pixels wide and 698 and 696 tall: THE CARD IS STABLE.
+#
+# What does move is the LIST. MEASURED: one frame drew 157 text rows and the other 154, with
+# the bottom of the list FIXED at y 1045 and the top moving - so the card's bottom edge stays
+# put and its top edge follows the number of rows. Compared where they stand, the same page
+# scores 0.0422; compared two pixels up, 0.0001.
+#
+# THAT IS THE WHOLE DIFFERENCE, and it is why this leg kept failing against a picture that was
+# right to the pixel. The comparator looks one step up and one step down and takes the best,
+# which is the same range the measurement covered. IT IS NOT A LOOSER THRESHOLD: a picture that
+# matches nothing still scores exactly what it scored.
+SHIFT = 2
+
+
 def diff_from(frame, name: str) -> float:
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
+
+    The picture is compared at the nominal rectangle and one step above and below it, and the
+    closest is the answer; see the note above for the measurement that made that necessary.
+    """
+    import numpy as np
+    from PIL import Image
+
+    reference = str(STEPS / ("reference/page-%s.png" % name))
+    here = frame.image.convert("L")
+    there = Image.open(reference).convert("L")
+    x1, y1, x2, y2 = PAGE_RECT
+    want = np.asarray(there.crop((x1, y1, x2, y2)), dtype=np.float64)
+    best = 9.9
+    for dy in range(-SHIFT, SHIFT + 1):
+        box = (x1, y1 + dy, x2, y2 + dy)
+        if box[1] < 0 or box[3] > here.height:
+            continue
+        got = np.asarray(here.crop(box), dtype=np.float64)
+        if got.shape != want.shape:
+            continue
+        moved = float((np.abs(got - want) > PIXEL_THRESHOLD * 255.0).mean())
+        if moved < best:
+            best = moved
+    return best
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
