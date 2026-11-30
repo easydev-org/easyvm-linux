@@ -231,37 +231,45 @@ PIXEL_THRESHOLD = 0.15
 #     vs users     0.1001        vs unfree   0.1065   vs summary    0.1876
 #
 # - the page it IS, at zero, and everything else nine times the threshold away.
-REFERENCE_HEADER_TOP = 280
-
-
-def _header_top(image) -> int:
-    """The window's title bar in THIS frame - a full-width strip, or REFERENCE_HEADER_TOP."""
-    import numpy as np
-    a = np.asarray(image.convert("L"), dtype=float)
-    for y in range(150, 700):
-        if (a[y, 460:1460] > 245).mean() > 0.95:
-            return int(y)
-    return REFERENCE_HEADER_TOP
+# = THE WINDOW SITS 16 PIXELS LOWER ON A RUNNER THAN IN THESE PICTURES ========================
+#
+# MEASURED ON THREE SEPARATE RUNS, and the number is the same every time - this is a CONSTANT
+# OFFSET, not a window that wanders:
+#
+#     8 frames from run 46422914923      title bar at y=296
+#     1 frame  from run 46426659587      title bar at y=296
+#     the reference pictures             title bar at y=280
+#
+# And the FRAMES THEMSELVES ARE THE SAME PICTURE, shifted: row 296 of a runner frame has the
+# same brightness as row 280 of the reference (0.52 lit against 0.52), and row 280 of the runner
+# is bare desktop (0.00).
+#
+# SO THIS IS A FIXED NUMBER, NOT A MEASUREMENT TAKEN PER FRAME. An earlier version found the
+# title bar in each frame and compared at that height, and it was worse: a frame that holds no
+# wizard has no title bar to find, and the fallback silently compared the wrong rows.
+#
+# WHERE THE 16 PIXELS COME FROM: this window cannot be moved or maximised - MEASURED on the pod,
+# `meta_l+pgup`, a double-click on its title and a drag to the top edge all leave it exactly
+# where it is - so its position is whatever the session's work area gives it, and the pod's and
+# the runner's differ by this much.
+WINDOW_OFFSET = 16
 
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
-    The picture is compared at the window's own height in this frame. The shift is the title
-    bar's position, measured in the frame, minus its position in the pictures - and it is only
-    trusted when it is small, because a frame with no wizard in it has no title bar to find.
+    The picture is compared 16 rows lower, because that is where the window is on a runner. See
+    WINDOW_OFFSET above: the offset is the SAME on every run measured, which is what makes a
+    constant the right answer here.
     """
     import numpy as np
     from PIL import Image
     import io
-    dy = _header_top(frame.image) - REFERENCE_HEADER_TOP
-    if dy < -40 or dy > 120:
-        dy = 0
     here = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=float)
     there = np.asarray(Image.open(str(STEPS / ("reference/page-%s.png" % name))).convert("L"),
                        dtype=float)
     x1, y1, x2, y2 = PAGE_RECT
-    a = here[y1 + dy:y2 + dy, x1:x2]
+    a = here[y1 + WINDOW_OFFSET:y2 + WINDOW_OFFSET, x1:x2]
     b = there[y1:y2, x1:x2]
     if a.shape != b.shape:
         return 9.9

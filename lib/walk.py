@@ -59,11 +59,6 @@ PAGE_THRESHOLD = 0.01
 # few thousand pixels, and a threshold below that counts repaint noise as a page change.
 PIXEL_THRESHOLD = 0.15
 
-# THE POINT THAT KEEPS A SESSION AWAKE. The bottom edge of the screen, under every panel, dock
-# and button of all twelve installers, so a click there cannot press anything.
-AWAKE_POINT = (960, 1050)
-
-
 def one_picture(frame, reference: pathlib.Path, rect, *, threshold: float = PIXEL_THRESHOLD) -> float:
     """THE FRACTION OF PIXELS THAT MOVED between this frame and one reference picture.
 
@@ -84,7 +79,7 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
     THE POINTER MOVES BEFORE EVERY SCREENSHOT. MEASURED on pearos run 46426659587: a first-page
     wait read a constant 0.0560 for its whole 900-second budget and the frame it uploaded had a
     MEAN OF 0.1 - a completely black screen. A blanked session draws no page, so no picture can
-    match it however long the wait runs. The click is at AWAKE_POINT, where nothing can be
+    match it however long the wait runs. The click is at the bottom edge of the frame, where nothing can be
     pressed. This is ubuntu's own rule, taken from its install loop: "keep the screensaver away
     (a blank is a still frame)".
 
@@ -94,8 +89,17 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
     which page it was, because every poll already printed that.
     """
     while True:
-        await vm.click(*AWAKE_POINT)
+        # THE AWAKE POINT IS MEASURED FROM THIS FRAME, NOT FROM A CONSTANT.
+        #
+        # MEASURED on run 46436108827: the first poll of every leg ran before the guest had
+        # switched to 1920x1080, so the frame was the firmware's 1280x800 and a click at y=1050
+        # was REFUSED by the daemon - "outside a 1280x800 frame, so this coordinate cannot name a
+        # pixel" - and the leg died in nine seconds without ever looking at a page.
+        #
+        # The bottom edge of whatever frame is on screen is the same place - under every panel and
+        # button - at either size, and it is always a valid coordinate.
         frame = await vm.screenshot()
+        await vm.click(frame.width // 2, frame.height - 30)
         score = await asyncio.to_thread(diff, frame)
         if score <= PAGE_THRESHOLD:
             step.note("at page %r (%.4f differs)" % (name, score))
