@@ -189,6 +189,19 @@ PAGE_RECTS = {
 }
 
 
+def _bright_fraction(frame) -> float:
+    """The fraction of a frame brighter than 200/255 - to tell a drawn desktop from black.
+
+    This leg blanks quickly and boots through a firmware menu; a screen that has drawn nothing
+    cannot be clicked on, so the desktop is waited for by its light. See the call site.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float((a > 200).mean())
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
@@ -242,24 +255,40 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(15 * SETTLE_SCALE)
         await vm.key("ret")
 
-        # = THE DESKTOP IS REACHED BY THE POINTER, AND THE WIZARD BY A CLICK ==============
+        # = THE DESKTOP IS WAITED FOR BY ITS LIGHT, AND THE POINTER IS MOVED (NEVER CLICKED) =
         #
-        # There is no "is the desktop up" measurement and no picture for it: ubuntu measures no
-        # light anywhere, moves the pointer so the session cannot blank, and reaches its first
-        # page by CLICKING whatever opens it, then waiting for that page.
+        # THIS WAS AN UNCONDITIONAL `for _ in range(40): move(...)` AND THAT IS A FIXED 120-SECOND
+        # SLEEP, NOT A WAIT. MEASURED on run 46490255132, whose uploaded recording is EMPTY (403
+        # bytes, no frame in it) and whose log is the only evidence left:
         #
-        # MEASURED on run 46422914923, which is why no desktop picture is used here: a wait built
-        # on one read a constant 0.4086 and would have read it until its budget ended, because
-        # THE INSTALLER HAD NEVER BEEN OPENED - the picture it waited for was `welcome`, and
-        # `welcome` only appears after `Launch installer` is pressed, which happens below.
+        #     [19:03:29] === wait for the live desktop
+        #     [19:06:09] === open the installer from the welcome window
+        #     [19:06:10] not the wizard yet (0.6801 from `welcome`)
+        #     [19:06:14] not the wizard yet (0.6799 from `welcome`)     <- and never changed again
+        #
+        # 0.6799 for the WHOLE 723 seconds, from the first frame. The screen never changed, so
+        # `Launch installer` was pressed three times into whatever was actually there - the same
+        # number every poll is the signature of a frame that is not the live desktop at all.
+        #
+        # THE GREEN BUILD (rev 6909b33, artifact linux-manjaro 2026-11-30T08:27:38Z) MADE THIS A
+        # MEASUREMENT: it read the frame's light and only proceeded once the desktop was drawn,
+        # moving the pointer on every round so the session could not blank. That is restored - the
+        # CLICKS in it are moves (b3bf915's rule), and the light gate is why the click after it can
+        # land on a Hello window instead of on a desktop that has not appeared.
         log_step("wait for the live desktop")
+        steady = 0
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
-            # = MOVES, NOT CLICKS: FORTY CLICKS ON A DESKTOP OPEN WHATEVER IS UNDER THEM =====
-            #
-            # MEASURED on cachyos run 46476529479, where the same forty-click loop opened FIREFOX
-            # and every later press went to the browser. The pointer still travels, which is what
-            # keeps the session awake, and no button is sent, so nothing can be activated.
-            for _ in range(40):
+            while True:
+                frame = await vm.screenshot()
+                lit = await asyncio.to_thread(_bright_fraction, frame)
+                if frame.width == 1920 and lit > 0.06:
+                    steady += 1
+                    step.note("the desktop is up (%.4f lit), %d/3" % (lit, steady))
+                    if steady >= 3:
+                        break
+                else:
+                    steady = 0
+                    step.note("the screen is dark (%.4f); moving the pointer" % lit)
                 await vm.move(700, 400)
                 await asyncio.sleep(0.6 * SETTLE_SCALE)
                 await vm.move(960, 540)
