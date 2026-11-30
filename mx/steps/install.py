@@ -98,27 +98,36 @@ FINISH = (1477, 893)
 #     Confirm user password      y 430
 #
 # AND `Autologin` at (701,557), which is why the published disk boots to a desktop.
+# = EVERY ONE OF THESE IS THE CENTRE OF ITS BOX, MEASURED ON THE PICTURE =====================
+#
+# THE OLD VALUES WERE 17 TO 18 PIXELS OUT ON THREE OF THEM, and the frame from run 46399071857
+# shows what that costs:
+#
+#     Default user login name:  admin1        <- the PASSWORD, in the login box
+#     Default user password:    (empty)
+#     Confirm user password:    (empty)
+#
+# A click that misses a field leaves the PREVIOUS one focused, so every subsequent `type` lands
+# in it: `vmuser`, then `admin1`, `admin1`, `admin1` all went into the login box, and the
+# installer then asked `You did not provide a passphrase for admin1` because that really was the
+# user name it had been given.
+#
+# MEASURED off `page-account.png` by scanning the column at x=1200 for the light boxes:
+#
+#     login name        y 330..354   centre 342
+#     user password     y 365..389   centre 377
+#     confirm password  y 400..424   centre 412
+#     root password     y 471..495   centre 483
+#     confirm root      y 506..530   centre 518
+#
+# The boxes run from x 870 to 1545, so x=1209 - the column the old values used - is inside all
+# of them; it was the ROWS that were wrong.
 ACCOUNT_FIELDS = (
-    ("login name", (1209, 346), "vmuser"),
-    ("password", (1209, 394), "admin1"),
-    ("confirm password", (1209, 430), "admin1"),
-    # = AND THE ROOT PASSWORD, WHICH IS NOT OPTIONAL IN PRACTICE ======================
-    #
-    # MEASURED on run 46399071857, at 93% `Setting system configuration`: the installer
-    # stopped and asked
-    #
-    #     You did not provide a passphrase for admin1.
-    #     Are you sure you want to continue?
-    #     [No] [Yes]
-    #
-    # and sat there for twenty-three minutes, because nothing in this file answers it. The
-    # account page has SIX fields, not three: `Root password` (y 485) and `Confirm root
-    # password` (y 527) are the other two, and leaving them empty is what raises the dialog.
-    #
-    # MEASURED off `page-account.png`, which shows the empty form: both boxes start at x 870
-    # and run to 1545, so (1209, y) is inside them, the same column as the user's fields.
-    ("root password", (1209, 485), "admin1"),
-    ("confirm root password", (1209, 527), "admin1"),
+    ("login name", (1209, 342), "vmuser"),
+    ("password", (1209, 377), "admin1"),
+    ("confirm password", (1209, 412), "admin1"),
+    ("root password", (1209, 483), "admin1"),
+    ("confirm root password", (1209, 518), "admin1"),
 )
 AUTOLOGIN = (701, 557)
 
