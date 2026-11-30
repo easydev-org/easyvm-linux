@@ -217,7 +217,27 @@ def diff_from(frame, name: str) -> float:
 
 
 
+# = THE INSTALLER IS BROUGHT FORWARD WITH A KEY, NOT A CLICK ==============================
+#
+# MEASURED on run 46475818206, whose saved frame `page-disk-unselected.png` is FILES ON TOP OF
+# THE INSTALLER, with the installer's Back/Next and step dots showing around its edges. Four
+# presses on the disk icon selected nothing because they went to Files.
+#
+# A CLICK ON THE TITLE BAR WAS TRIED AND IS NOT SAFE: when the installer is not where the click
+# expects, that press lands on the desktop and OPENS THINGS - a Files window, a text editor, a
+# terminal. That is exactly how the windows in these frames got there (the account values were
+# once found typed into a Files search box).
+#
+# `alt+tab` asks the window manager to raise the next window in its own list. IT PRESSES NOTHING
+# ON THE DESKTOP, so it cannot open an application whatever the current state is, and it does not
+# depend on a coordinate that a moved window would invalidate.
+async def raise_installer(vm) -> None:
+    await vm.key("alt+tab")
+    await asyncio.sleep(0.8 * SETTLE_SCALE)
+
+
 async def click_next(vm: AsyncEasyVM, seconds: float = 1.0) -> None:
+    await raise_installer(vm)
     await vm.click(*NEXT)
     await asyncio.sleep(seconds * SETTLE_SCALE)
 
@@ -318,6 +338,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # bar carries no button but its window actions, and (960,172) is between them on this
         # installer's 1920-wide window (measured off the failing frame: the bar's text row is at
         # y 170..186 and the window's top edge is y 160).
+        await raise_installer(vm)
         DISK_ICON = (594, 442)
         chosen = False
         for attempt in (1, 2, 3, 4):
