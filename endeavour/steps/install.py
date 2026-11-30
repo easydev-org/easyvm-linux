@@ -180,10 +180,33 @@ def _diff_over(frame, name: str, rect) -> float:
 # THE CLICK IS NOW RETRIED UNTIL THE WIZARD ANSWERS.
 
 
+# = THE KEYBOARD PAGE'S TWO LISTS SCROLL WITH THE SELECTION, SO THEY CANNOT BE COMPARED =====
+#
+# MEASURED on run 46501661106, whose `page-keyboard-best.png` IS the keyboard page - the sidebar
+# has `Keyboard` highlighted, the model row says `Generic 105-key PC`, the key drawing is drawn -
+# and it read 0.0107, just over the 0.01 threshold, for its whole budget.
+#
+# The difference is WHICH PART OF EACH LIST IS SHOWING. The left list is scrolled so that
+# `English (US)` - the selected layout - is its bottom row; the picture was cut with the list at
+# its top, so the picture's top row is `English (US)` and the runner's is `Croatian`. Every row
+# below that is shifted, and that shift is the 0.0107.
+#
+# That is the SELECTION showing through, not a different page: the layout is already the one this
+# leg wants. So the comparison uses the keyboard's OWN DRAWING and model row,
+# (700,205)-(1420,400), which do not scroll.
+#
+# MEASURED against that run's frame: keyboard 0.0000, nearest other page 0.2764. (confirm/summary
+# are within 0.0000 of each other over this strip, but each has its own rectangle and neither is
+# ever asked by this name, so it cannot confuse them.)
+KEYBOARD_RECT = (700, 205, 1420, 400)
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     if name == "confirm":
         return _diff_over(frame, name, CONFIRM_RECT)
+    if name == "keyboard":
+        return _diff_over(frame, name, KEYBOARD_RECT)
     return _diff_over(frame, name, PAGE_RECT)
 
 
