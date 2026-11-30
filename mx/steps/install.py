@@ -93,6 +93,23 @@ AUTOLOGIN = (701, 557)
 INSTALL_MX = (726, 402)
 
 
+def _bright_fraction(frame) -> float:
+    """The fraction of a frame brighter than 200/255 - to tell a drawn screen from black.
+
+    = WHY THE INSTALL WAIT NEEDS THIS ==================================================
+
+    MEASURED on popos run 46364897023: its done-card comparison read 0.0001 for three minutes
+    and then 0.9888, because the session blanked and a black frame matches no page. A reading
+    taken from a dark screen is not evidence about a page in either direction, so the install
+    wait refuses to compare one and keeps polling.
+    """
+    import io
+    from PIL import Image
+    import numpy as np
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float((a > 200).mean())
+
+
 def install_args(disk: str, iso: str) -> list[str]:
     """THE INSTALLER'S OWN DISK AND MEDIA.
 
@@ -302,12 +319,28 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # because nothing had been written yet. The picture still decides; this only
                 # asks whether the install can be over, and uses the same floor the publish
                 # step enforces, so a leg that passes here cannot fail there.
+                lit = await asyncio.to_thread(_bright_fraction, frame)
+                if lit < 0.02:
+                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
+                              % (rounds * 15 / 60.0, lit))
+                    await step.sleep(15)
+                    continue
                 written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
                 if written < 512:
                     step.note("the frame looks finished but the disk has only %d MiB written"
                               % written)
                     await step.sleep(15)
                     continue
+                # = AND A MATCHING PICTURE ON A WRITTEN DISK IS THE END =====================
+                #
+                # THERE WAS A `break` HERE THAT COULD NEVER RUN: it sat after a `continue`, so a
+                # finished install - picture matched, disk written - fell through to the line
+                # below, logged "not done yet", and polled until its budget expired. MEASURED on
+                # popos run 46364897023, the same shape: `DONE (0.0001)` nine times and never an
+                # exit. The wait ends HERE, where both conditions are known to hold.
+                if score <= PAGE_THRESHOLD:
+                    step.note("minute %.1f: the install is over (%.4f) and the disk has %d MiB" 
+                              % (rounds * 15 / 60.0, score, written))
                     break
                 step.note("minute %.1f: not complete yet (%.4f)" % (rounds * 15 / 60.0, score))
                 if work is not None:
