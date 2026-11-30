@@ -221,7 +221,7 @@ def _sidebar_of(image, sidebar_rect):
     return a[sidebar_rect[1]:sidebar_rect[3], sidebar_rect[0]:sidebar_rect[2]]
 
 
-async def advance(vm: AsyncEasyVM, point, sidebar_rect=CONTENT_RECT) -> None:
+async def advance(vm: AsyncEasyVM, point, sidebar_rect=(410, 780, 1520, 860)) -> None:
     """Click a page's Next AND SEE THE SIDEBAR MOVE, retrying when the click did not take.
 
     = A CLICK THAT DOES NOT MOVE THE SIDEBAR DID NOT LAND ==============================
@@ -232,8 +232,14 @@ async def advance(vm: AsyncEasyVM, point, sidebar_rect=CONTENT_RECT) -> None:
     # 48.9 against 49.1, 3.8% bright against 4.4%), so it was enabled and drawn normally: THE PRESS
     # ITSELF WAS LOST, the same fault endeavour's launch row had.
     #
-    # The sidebar is the witness: it highlights the current step, does not scroll, and cannot vary
-    # with a locale. "Did the click work" is a question about one small band.
+    # THE WITNESS IS THE BOTTOM STRIP - the step tabs AND the button row - and that is a measured
+    # correction to what this function first used. MEASURED on run 46342338978: `advance` was given
+    # CONTENT_RECT, which starts at y 460 and therefore EXCLUDES the tabs at y 786..812 and the
+    # buttons at y 730..790 entirely. It reported 0.0000 on every attempt - truthfully, since the
+    # area it watched does not change when a page turns - and the leg sat on keyboard forever.
+    #
+    # Over (410,780)-(1520,860) the closest two different pages of this leg are 0.0529 apart, and a
+    # page that turns always changes this band, because the highlight moves.
     """
     import numpy as np
     for attempt in (1, 2, 3):
