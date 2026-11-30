@@ -69,6 +69,9 @@ def one_picture(frame, reference: pathlib.Path, rect, *, threshold: float = PIXE
     return frame.differs_from(str(reference), rect, threshold=threshold)
 
 
+_closest: dict = {}
+
+
 async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2.0) -> None:
     """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - one comparison per poll, printed every time.
 
@@ -124,6 +127,17 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
         step.note("waiting for %r (%.4f differs)" % (name, score))
         if work is not None:
             try:
+                # THE CLOSEST FRAME IS KEPT, NOT THE LAST ONE.
+                #
+                # MEASURED on pearos run 46470145947: `recovery` read 0.0417 on the first polls -
+                # close enough to be worth looking at - and the frame the leg finally saved read
+                # 0.3691, the desktop, because by then the installer had gone. A failure picture
+                # of where the leg ENDED is not a picture of where it came closest, and the
+                # second is what says whether the page ever arrived.
+                best_file = work / ("page-%s-best.png" % name)
+                if not best_file.exists() or _closest.get(name, 9.9) > score:
+                    best_file.write_bytes(frame.png)
+                    _closest[name] = score
                 (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
             except OSError:
                 pass
