@@ -551,7 +551,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await vm.click(700, 400)
                 await vm.click(1200, 520)
                 frame = await vm.screenshot()
-                score = await asyncio.to_thread(diff_from, frame, "booted")
+                # = THE END IS THE WIZARD'S OWN `All done.`, NOT THE DESKTOP BEHIND IT ========
+                #
+                # MEASURED on run 46369701592: this loop compared against `page-booted.png` - and
+                # THAT PICTURE IS THE MANJARO HELLO WELCOME WINDOW, the floating `Welcome to
+                # Manjaro!` panel with its six pill rows that greets the LIVE session before the
+                # installer is ever opened. It is not what a finished install looks like, so the
+                # comparison sat at 0.6987 from minute 3.3 to minute 53 and would have sat there
+                # until the budget ended. The install had been over since minute 3.
+                #
+                # This leg carries the real finish page as `page-complete.png` - `All done.`
+                # with `Manjaro Linux 26.1.0 Bian-May has been installed on your computer.` -
+                # captured on the pod from a completed run.
+                lit = await asyncio.to_thread(_bright_fraction, frame)
+                if lit < 0.02:
+                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
+                              % (rounds / 3.0, lit))
+                    await step.sleep(15)
+                    continue
+                score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
                     # AND THE DISK MUST HAVE BEEN WRITTEN. MEASURED on runs 46347168775 and
                     # 46347207905: both legs reported a finished page at two and seven minutes and
