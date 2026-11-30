@@ -188,35 +188,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         else:
             raise SystemExit("the pearOS installer never opened after three clicks")
 
-        # = THE ARROW IS PRESSED UNTIL ITS PAGE LEAVES =====================================
+        # = THE ARROW IS PRESSED ONCE, THEN THE INSTALLER'S OWN LOADING SCREEN IS WAITED OUT ==
         #
-        # MEASURED on run 46452920406, and it is a TIMING fault, not a coordinate one: the
-        # language page matched at 0.0098 (against 0.0000 on the pod - the picture is right, the
-        # page was still settling), the arrow was clicked ONCE, and the very next line began
-        # waiting for `recovery` at 0.3691 for the whole 150-second budget.
+        # MEASURED on run 46462778875, whose saved frames settle this: `page-language-stuck-1/2/3`
+        # are ALL THE SAME PICTURE - a black screen with pearOS' pear logo and a loading bar,
+        # mean 0.5, and the three are identical. That is the installer RESTARTING INTO ITS NEXT
+        # STAGE, not the language card refusing to move.
         #
-        # The arrow's position is right - MEASURED on the pod at (1341,843), and this file has
-        # (1340,846). What was missing is a check that the press did anything: a card still
-        # fading answers a click with nothing, which this repository has measured on five other
-        # installers. So the press is repeated until the language card's own picture is GONE.
-        for attempt in (1, 2, 3):
-            await vm.click(*LANGUAGE_NEXT)
-            await asyncio.sleep(2.0 * SETTLE_SCALE)
-            frame = await vm.screenshot()
-            still_there = await asyncio.to_thread(diff_from, frame, "language")
-            if still_there > PAGE_THRESHOLD:
-                log_step("  the language card is gone (%.4f from it) after press %d"
-                         % (still_there, attempt))
-                break
-            log_step("  the language card is still up (%.4f) after press %d"
-                     % (still_there, attempt))
-            if work is not None:
-                try:
-                    (work / ("page-language-stuck-%d.png" % attempt)).write_bytes(frame.png)
-                except OSError:
-                    pass
-        else:
-            raise SystemExit("three presses on the language arrow did not leave the card")
+        # The old check was "is the language card still within 0.01 of its picture", and it was
+        # answered YES by the loading screen: the language card is also a dark page (mean 5.3),
+        # and over this leg's comparison rectangle the two differ by 0.0098. So the leg pressed
+        # the arrow three times at a screen that was already doing what it was asked.
+        #
+        # THE ARROW IS NOW PRESSED ONCE. What follows is the recovery chooser, waited for by its
+        # own picture - which cannot be confused with a loading screen, because it has four
+        # labelled rows. If it never arrives the budget says so, and the frame it leaves shows
+        # which screen it actually stopped on.
+        log_step("2 - language (`English` is already first)")
+        await vm.click(*LANGUAGE_NEXT)
+        await asyncio.sleep(2.0 * SETTLE_SCALE)
 
         # = THE RECOVERY CHOOSER: ITS FIRST ROW IS `Restore from Time Machine` ===============
         log_step("3 - the recovery chooser: choose `Install pearOS NiceC0re`")

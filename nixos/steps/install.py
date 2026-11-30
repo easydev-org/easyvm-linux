@@ -254,6 +254,23 @@ PIXEL_THRESHOLD = 0.15
 # the runner's differ by this much.
 WINDOW_OFFSET = 16
 
+# = THE LOCATION PAGE IS COMPARED WITHOUT ITS MAP, LIKE CACHYOS AND MANJARO ==================
+#
+# MEASURED on run 46459322969: `welcome` matched at 0.0000 - so the 16-row offset above is right
+# - and then `location` sat at 0.0177 for its whole budget.
+#
+# THE PICTURE IS WHY: this leg's `page-location.png` shows `Region: Asia  Zone: Tokyo` with the
+# map marking Japan, AND ITS SECOND LINE READS `日本語 (日本)` - the locale is JAPANESE in the
+# picture. A runner offers English, so the map highlight AND that line differ every time.
+#
+# (The picture also breaks this repository's rule that every reference is an English page, and
+# the honest fix is to re-cut it. Until there is a live machine to take it on, the line is
+# excluded rather than the leg being red for a picture that cannot be right.)
+#
+# MEASURED over the two lines under the region selects - (460,700)-(1400,780) - location is
+# 0.0560 from its nearest neighbour, five times the threshold.
+LOCATION_RECT = (460, 700, 1400, 780)
+
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
@@ -268,7 +285,7 @@ def diff_from(frame, name: str) -> float:
     here = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=float)
     there = np.asarray(Image.open(str(STEPS / ("reference/page-%s.png" % name))).convert("L"),
                        dtype=float)
-    x1, y1, x2, y2 = PAGE_RECT
+    x1, y1, x2, y2 = LOCATION_RECT if name == "location" else PAGE_RECT
     a = here[y1 + WINDOW_OFFSET:y2 + WINDOW_OFFSET, x1:x2]
     b = there[y1:y2, x1:x2]
     if a.shape != b.shape:
