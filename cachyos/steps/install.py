@@ -107,6 +107,20 @@ PIXEL_THRESHOLD = 0.15
 # 0.0240 instead of 0.0097.
 CONFIRM_RECT = (720, 470, 1145, 705)
 
+# = THE LOCATION PAGE IS COMPARED WITHOUT ITS MAP, BECAUSE THE MAP IS THE TIME ZONE ==========
+#
+# MEASURED across two runs whose location frames were otherwise identical - same window, x
+# 409..1510, y 223..1071 on both - the ONLY difference was the highlighted region of the map:
+# a runner's IP says Denver, another says Tokyo, and the installer selects the zone from it.
+#
+#     over the whole window            one run scored 0.0222 against the picture
+#     over (410,645)-(1510,790)        0.0000 and 0.0017 for the two different zones
+#
+# That band is everything under the map: the `Region:` and `Zone:` selects and the two lines
+# that say what the language and the numbers/dates locale will be set to. THE POLICY IS TO
+# ACCEPT THE INSTALLER'S OWN ZONE, so the map cannot be part of the test.
+LOCATION_RECT = (410, 645, 1510, 790)
+
 # THE BOTTOM BAR, MEASURED off this installer's own frames. Every page's `次へ(N)` sits at
 # (1360,788); Summary's `インストール` sits lower and further right at (1376,880); and the
 # confirmation's own `今すぐインストール(S)` is at (1024,610).
@@ -283,7 +297,12 @@ async def advance(vm: AsyncEasyVM, point, sidebar_rect=(410, 780, 1520, 860)) ->
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    rect = CONFIRM_RECT if name == "confirm" else CONTENT_RECT
+    if name == "confirm":
+        rect = CONFIRM_RECT
+    elif name == "location":
+        rect = LOCATION_RECT
+    else:
+        rect = CONTENT_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
                               rect, threshold=PIXEL_THRESHOLD)
 
