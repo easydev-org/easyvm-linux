@@ -196,6 +196,12 @@ async def select_and_wait(vm, step, name: str, diff, work=None) -> None:
             return
         except StepTimeout:
             log_step("  the `Select` click did not change the card (attempt %d)" % attempt)
+            if work is not None:
+                try:
+                    stuck = await vm.screenshot()
+                    (work / ("page-%s-stuck-%d.png" % (name, attempt))).write_bytes(stuck.png)
+                except OSError:
+                    pass
     raise SystemExit("three `Select` clicks did not open the %r card" % name)
 
 

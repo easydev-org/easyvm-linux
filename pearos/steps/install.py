@@ -210,6 +210,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 break
             log_step("  the language card is still up (%.4f) after press %d"
                      % (still_there, attempt))
+            if work is not None:
+                try:
+                    (work / ("page-language-stuck-%d.png" % attempt)).write_bytes(frame.png)
+                except OSError:
+                    pass
         else:
             raise SystemExit("three presses on the language arrow did not leave the card")
 
