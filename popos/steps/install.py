@@ -199,9 +199,7 @@ async def select_and_wait(vm, step, name: str, diff, work=None) -> None:
     # A click on the card's own TITLE BAR raises it: `Install Pop!_OS` is drawn at the top of the
     # card, and (960,145) is inside that strip - MEASURED off `page-language.png`, whose window
     # starts at y 124 and whose title text sits at y 138..152.
-    for _raise in (1,):
-        await vm.click(960, 145)
-        await asyncio.sleep(0.8 * SETTLE_SCALE)
+    await walk.raise_window(vm, (960, 145))
     for attempt in (1, 2, 3):
         await vm.click(*SELECT)
         try:

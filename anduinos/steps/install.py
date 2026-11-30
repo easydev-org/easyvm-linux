@@ -239,8 +239,7 @@ WIZARD_TITLE = (960, 172)
 
 async def raise_wizard(vm) -> None:
     """Put the installer's window in front, so the next press or keystroke is aimed at IT."""
-    await vm.click(*WIZARD_TITLE)
-    await asyncio.sleep(0.5 * SETTLE_SCALE)
+    await walk.raise_window(vm, WIZARD_TITLE)
 
 
 async def click_next(vm: AsyncEasyVM, seconds: float = 1.0) -> None:
