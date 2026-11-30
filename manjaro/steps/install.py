@@ -67,25 +67,49 @@ DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
-PAGE_RECT = (440, 180, 1345, 780)
+# = THE MAXIMISED WIZARD FILLS THE SCREEN, SO THE RECTANGLE IS THE SCREEN ===============
+#
+# MEASURED: after `meta_l+pgup` the window's light panel spans the whole 1920x1080 - the
+# pictures in this directory are of exactly that - so the comparison rectangle is the frame
+# itself. It was (440,180)-(1345,780), which is the FLOATING window's panel.
+PAGE_RECT = (0, 0, 1920, 1040)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
 # THE WIZARD'S CONTROLS, MEASURED off its own frames. Next on every page at (1321,801); the
 # Summary page's `Install` at (1324,804), three pixels right; and the confirmation's own
 # `Install Now` at (1058,544).
-NEXT = (1321, 801)
-SUMMARY_INSTALL = (1324, 804)
-INSTALL_NOW = (1058, 544)
+# = THE BUTTONS OF THE MAXIMISED WIZARD, MEASURED ON ITS OWN FRAMES =======================
+#
+# THESE WERE THE FLOATING WINDOW'S COORDINATES. `NEXT = (1321,801)` is where Next sits in a
+# 799-pixel-wide window; after `meta_l+pgup` the wizard is 1920 wide and Next is at (1770,1013).
+#
+# MEASURED on run 46365527285, which is what that costs: the welcome page was reached and
+# drawn perfectly at the full-screen geometry - the uploaded frame is that page, 0.0176 from
+# this leg's own picture - and then `2 - location` waited 120 seconds for a page that one
+# click would have reached. THE CLICK LANDED ON EMPTY CANVAS 450 PIXELS LEFT AND 212 ABOVE
+# the button.
+NEXT = (1770, 1013)
+# THE SUMMARY PAGE'S `Install` SITS IN THE SAME PLACE, and the confirmation's button is
+# measured on its own dialog.
+SUMMARY_INSTALL = (1770, 1013)
+INSTALL_NOW = (1051, 524)
 # THE OFFICE SUITE PAGE'S `No Office Suite` ROW, first in its list.
-NO_OFFICE = (660, 293)
+# MEASURED on the maximised wizard: the `No Office Suite` row is at the TOP LEFT of its list.
+NO_OFFICE = (250, 47)
 # THE USERS PAGE'S FIRST FIELD; everything after it is reached by Tab.
-FULL_NAME_FIELD = (730, 324)
+# MEASURED on the maximised wizard: the first field of the users form.
+FULL_NAME_FIELD = (295, 80)
 # ITS TWO CHECKBOXES: autologin, and use-the-same-password-for-root.
-AUTOLOGIN = (654, 566)
-SAME_ROOT_PASSWORD = (654, 598)
+# MEASURED on the maximised wizard: the two checkboxes at the bottom of the users form.
+AUTOLOGIN = (203, 322)
+SAME_ROOT_PASSWORD = (203, 346)
 # THE LIVE DESKTOP'S `Launch installer` BUTTON.
-LAUNCH_INSTALLER = (960, 757)
+# `Launch installer` IS CLICKED WHILE THE WIZARD IS STILL FLOATING - this is the one point
+# in this file that is measured on the FLOATING window, because the button is the thing that
+# opens it and `meta_l+pgup` happens afterwards. MEASURED: the pill spans x 850..1086 at
+# y 742..770 in Manjaro Hello.
+LAUNCH_INSTALLER = (968, 756)
 
 
 def _bright_fraction(frame) -> float:
