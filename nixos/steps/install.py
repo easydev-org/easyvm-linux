@@ -281,6 +281,33 @@ async def press(vm: AsyncEasyVM, point) -> None:
     await vm.click(point[0], point[1] + dy)
 
 
+COMPLETE_RECT = (448, 282, 1471, 838)
+_COMPLETE_REFERENCE = None
+
+
+def complete_score(frame) -> float:
+    """How far this frame is from the `All done.` page, over the WHOLE window.
+
+    See the note at the call site: the sidebar profile that judges every other page cannot
+    distinguish "installing" from "finished", because both highlight `Finish`.
+    """
+    global _COMPLETE_REFERENCE
+    import io
+    import numpy as np
+    from PIL import Image
+    if _COMPLETE_REFERENCE is None:
+        _COMPLETE_REFERENCE = np.asarray(
+            Image.open(str(STEPS / "reference" / "page-complete.png")).convert("L"),
+            dtype=np.float64)
+    x1, y1, x2, y2 = COMPLETE_RECT
+    here = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.float64)
+    if here.shape != _COMPLETE_REFERENCE.shape:
+        return 9.9
+    there = _COMPLETE_REFERENCE
+    return float((np.abs(here[y1:y2, x1:x2] - there[y1:y2, x1:x2])
+                  > PIXEL_THRESHOLD * 255.0).mean())
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
@@ -479,7 +506,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await vm.click(700, 400)
                 await vm.click(1200, 520)
                 frame = await vm.screenshot()
-                score = await asyncio.to_thread(diff_from, frame, "complete")
+                # THE FINISH IS JUDGED BY THE WHOLE PAGE, NOT BY THE SIDEBAR.
+                #
+                # MEASURED on run 46381849262: this loop declared `complete` TWENTY-ONE SECONDS into
+                # a ninety-minute install, and the disk still had 0 MiB - the frame it matched was
+                # Calamares' own INSTALLING page, which highlights `Finish` in the sidebar exactly as
+                # the finished page does. A sidebar-step profile cannot tell those apart, and this
+                # leg's `diff_from` is a sidebar profile.
+                #
+                # The finish page says `All done.` over `NixOS has been installed on your computer.`
+                # - content, not a highlight. MEASURED over the whole window (448,282)-(1471,838),
+                # its closest neighbour among the other pages is 0.0511, five times the threshold.
+                score = await asyncio.to_thread(complete_score, frame)
                 if score <= PAGE_THRESHOLD:
                     step.note("minute %.1f: ALL DONE (%.4f)" % (rounds * 20 / 60.0, score))
                 # A FRAME THAT LOOKS FINISHED ON AN UNWRITTEN DISK IS NOT A FINISHED INSTALL.
