@@ -287,24 +287,45 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # `Continue with Installation?` dialog - the disk grew from 0 to 2,647 MiB within twenty
         # seconds of the click. A leg that waited for a confirmation picture here would wait for a
         # page that does not exist.
-        log_step("9 - installing", "watched by the disk, up to %d minutes"
-                 % (INSTALL_BUDGET // 60))
-        async with budget(INSTALL_BUDGET, "the install finishes") as step:
-            previous, still, rounds = 0, 0, 0
+        # = THE END IS A PICTURE: THE DESKTOP THE INSTALLER LEAVES BEHIND ==================
+        #
+        # THERE IS NO DISK TEST HERE. This leg has no `page-complete.png` - its own install was
+        # driven by hand and the frame taken at the end was a LOCK SCREEN, not a wizard - so the
+        # picture that says "finished" is the one this installer actually leaves: THE WELCOME
+        # WINDOW CLOSES AND THE BARE DESKTOP IS BEHIND IT. That is the same picture the leg already
+        # carries as `page-booted`, whose brightness (1.8% of pixels above 140, mean 38.7) is
+        # nothing like any wizard page.
+        #
+        # AND THE POINTER IS MOVED ON EVERY POLL, because this medium blanks its screen and a
+        # picture of a dark screen is not a picture of a finished install.
+        log_step("9 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
+        async with budget(INSTALL_BUDGET, "the installer closes") as step:
+            rounds = 0
+            with_hello = 0
             while True:
                 rounds += 1
                 await step.sleep(20)
-                size = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
-                step.note("minute %.1f: %d MiB allocated" % (rounds / 3.0, size))
-                if size == previous:
-                    still += 1
+                # KEEP THE DISPLAY AWAKE, always before the shot that reads it.
+                await vm.click(700, 400)
+                await vm.click(1200, 520)
+                frame = await vm.screenshot()
+                score = await asyncio.to_thread(diff_from, frame, "booted")
+                if score <= PAGE_THRESHOLD:
+                    # THE WELCOME WINDOW IS GONE. Two in a row, so one repaint is not mistaken
+                    # for the end.
+                    with_hello += 1
+                    step.note("minute %.1f: the installer's window is gone (%d/2, %.4f)"
+                              % (rounds / 3.0, with_hello, score))
+                    if with_hello >= 2:
+                        break
                 else:
-                    still = 0
-                previous = size
-                # WRITTEN AND STILL: copying, the bootloader and the teardown are all over.
-                if size > 3000 and still >= 24:
-                    step.note("the disk has been still for eight minutes at %d MiB" % size)
-                    break
+                    with_hello = 0
+                    step.note("minute %.1f: installing (%.4f)" % (rounds / 3.0, score))
+                if work is not None:
+                    try:
+                        (work / "page-complete-failing.png").write_bytes(frame.png)
+                    except OSError:
+                        pass
 
         await asyncio.sleep(25 * SETTLE_SCALE)
     finally:

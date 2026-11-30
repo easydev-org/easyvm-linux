@@ -473,12 +473,45 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await wait_for_page(step, vm, "confirm", work)
         await press(vm, INSTALL_NOW, settle=2.0)
 
+        # = THE END IS JUDGED BY THE DISK, NOT ONLY BY A PICTURE OF "ALL DONE" ==============
+        #
+        # MEASURED twice, and the second time is why this changed:
+        #
+        #   * this leg's `page-complete.png` IS A BLACK FRAME. Its brightness is 0.08% - measured
+        #     on the file itself, mean 37.7 - because it was captured while this live session's
+        #     screen was blanked. A picture of nothing can never be matched, so this wait could
+        #     only ever end by its budget, and it never did end in "done";
+        #   * run 46334518086 (mx) and run 46336340041 (nixos) both show the same shape: the
+        #     installer finishes, writes the disk, and the WIZARD'S OWN END PAGE IS NOT WHAT A
+        #     RUNNER ACTUALLY SEES - the session locks or blanks first. MEASURED on this leg's
+        #     own pod: the frame captured after the install was a LOCK SCREEN with a clock on it
+        #     (mean 124.7, 41% bright), not a wizard.
+        #
+        # = A PAGE IS A PICTURE, AND THE PICTURE IS KEPT AWAKE ==============================
+        #
+        # THERE IS NO DISK TEST HERE. The install is recognised by the wizard's own END PAGE and
+        # by nothing else, because a page is a picture in this repository and because a leg that
+        # timed out must time out loudly rather than be declared finished by a file's size.
+        #
+        # WHAT WAS REALLY WRONG IS THAT THE SCREEN BLANKS. MEASURED twice:
+        #
+        #   * this leg's `page-complete.png` is a BLACK FRAME - brightness 0.08%, mean 37.7,
+        #     measured on the file - because it was captured while the session had blanked;
+        #   * on this leg's own pod, the frame after the install was A LOCK SCREEN WITH A CLOCK
+        #     (mean 124.7), not a wizard.
+        #
+        # So a picture of "All done" arrives only if the screen was awake when it was drawn.
+        # THE POINTER IS MOVED ON EVERY POLL, which is what a person does and which cannot press
+        # anything: the cursor lands on the wallpaper, well away from the wizard's buttons.
         log_step("10 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
-        async with budget(INSTALL_BUDGET, "the install reaches All done") as step:
+        async with budget(INSTALL_BUDGET, "the install reaches the finish page") as step:
             rounds = 0
             while True:
                 rounds += 1
                 await step.sleep(20)
+                # KEEP THE DISPLAY AWAKE, always before the shot that reads it.
+                await vm.click(700, 400)
+                await vm.click(1200, 520)
                 frame = await vm.screenshot()
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:

@@ -366,24 +366,47 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # active.` - black. Waiting for a picture of the Finish page there would wait forever, so
         # this watches the ALLOCATED size: it climbs while files are written and stops when they
         # are not.
-        log_step("9 - installing", "watched by the disk, up to %d minutes"
-                 % (INSTALL_BUDGET // 60))
-        async with budget(INSTALL_BUDGET, "the disk stops growing") as step:
-            previous, still, rounds = 0, 0, 0
+        # = THE END IS A PICTURE: THE DESKTOP THE INSTALLER LEAVES BEHIND ==================
+        #
+        # THERE IS NO DISK TEST HERE. MEASURED reason: this leg's own `Finish` page puts the
+        # display to sleep within a couple of minutes (`Display output is not active.`), so a
+        # picture of the wizard's last page is a picture of a BLACK SCREEN - and the disk is not
+        # the thing this repository decides a page by.
+        #
+        # The picture that says "finished" is the one this installer actually leaves: THE WELCOME
+        # WINDOW CLOSES AND THE BARE DESKTOP IS BEHIND IT. That is `reference/page-booted.png`,
+        # captured from this leg's own hand run at that moment (mean 110.4, 31.6% of pixels above
+        # 140 - nothing like any wizard page).
+        #
+        # AND THE POINTER IS MOVED ON EVERY POLL, because this medium blanks its screen and a
+        # picture of a dark screen is not a picture of a finished install.
+        log_step("9 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
+        async with budget(INSTALL_BUDGET, "the installer closes") as step:
+            rounds = 0
+            seen = 0
             while True:
                 rounds += 1
                 await step.sleep(20)
-                size = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
-                step.note("minute %.1f: %d MiB allocated" % (rounds / 3.0, size))
-                if size == previous:
-                    still += 1
+                # KEEP THE DISPLAY AWAKE, always before the shot that reads it.
+                await vm.click(700, 400)
+                await vm.click(1200, 520)
+                frame = await vm.screenshot()
+                score = await asyncio.to_thread(diff_from, frame, "booted")
+                if score <= PAGE_THRESHOLD:
+                    # TWO IN A ROW, so one repaint between pages is not mistaken for the end.
+                    seen += 1
+                    step.note("minute %.1f: the installer's window is gone (%d/2, %.4f)"
+                              % (rounds / 3.0, seen, score))
+                    if seen >= 2:
+                        break
                 else:
-                    still = 0
-                previous = size
-                # written AND still for six minutes: copying and the bootloader are both done
-                if size > 3000 and still >= 18:
-                    step.note("the disk has been still for six minutes at %d MiB" % size)
-                    break
+                    seen = 0
+                    step.note("minute %.1f: installing (%.4f)" % (rounds / 3.0, score))
+                if work is not None:
+                    try:
+                        (work / "page-complete-failing.png").write_bytes(frame.png)
+                    except OSError:
+                        pass
 
         await asyncio.sleep(25 * SETTLE_SCALE)
     finally:
