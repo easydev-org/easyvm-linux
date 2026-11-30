@@ -502,7 +502,37 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("8 - summary: `Install`, which is NOT where Next was")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await wait_for_page(step, vm, "summary", work)
-        await click_at(vm, INSTALL, settle=2.0)
+        # = `Install` IS PRESSED UNTIL THE PAGE ACTUALLY LEAVES `summary` ==================
+        #
+        # MEASURED on runs 46392781293 and 46411725223, two runs of two different commits, the
+        # same shape each time: every page matched at 0.0000, `9 - installing` began, and TWENTY
+        # SECONDS later the loop was already printing
+        #
+        #     the frame looks finished but the disk has only 0 MiB written
+        #
+        # and went on printing it for the rest of the budget. A disk at 0 MiB after the Install
+        # click means THE CLICK NEVER STARTED THE INSTALL - and a single click that no one checks
+        # cannot tell "the page moved" from "the button was not ready yet".
+        #
+        # So the click is now confirmed: the frame before it is taken, `Install` is pressed, and
+        # the page must change before this leg moves on. A button that was still settling is
+        # enabled by the second press; one that worked leaves a changed screen.
+        before = await vm.screenshot()
+        installed = False
+        for attempt in (1, 2, 3):
+            await click_at(vm, INSTALL, settle=3.0)
+            now = await vm.screenshot()
+            moved = await asyncio.to_thread(
+                lambda: now.differs_from_frame(before, COMPLETE_RECT, threshold=PIXEL_THRESHOLD))
+            if moved > PAGE_THRESHOLD:
+                log_step("  the summary page moved (%.4f) - the install has started" % moved)
+                installed = True
+                break
+            log_step("  the summary page did not move after Install (attempt %d, %.4f)"
+                     % (attempt, moved))
+            before = now
+        if not installed:
+            raise SystemExit("Install was pressed three times and the summary page never moved")
 
         log_step("9 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches All done") as step:
