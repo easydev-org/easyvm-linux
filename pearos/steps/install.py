@@ -170,27 +170,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         #
         # ubuntu waits for the installer's FIRST PAGE by the same whole-frame comparison it uses
         # for every other page, and so does this leg now: `welcome` is pearOS's first page.
-        # = THE POINTER MOVES EVERY ROUND, THE PAGE IS THE PROOF - THE UBUNTU RULE ========
-        #
-        # MEASURED on run 46426659587: this wait read a constant 0.0560 for its whole 900-second
-        # budget, and the frame it uploaded has a MEAN OF 0.1 - IT IS COMPLETELY BLACK. This live
-        # session blanks, and a blanked screen draws no page, so no picture can match it.
-        #
-        # A BLANK WINDOW IS KEPT AWAKE BY THE POINTER, not by testing whether it is blank: ubuntu
-        # does exactly this in its install loop - an unconditional click every round - and it is
-        # one rule instead of two. The click lands on the wallpaper, well away from any button.
-        log_step("1 - the welcome window: Install pearOS")
-        async with budget(FIRST_PAGE_BUDGET, "the welcome window") as step:
-            while True:
-                await vm.click(960, 1050)         # the wallpaper, under the panels
-                frame = await vm.screenshot()
-                score = await asyncio.to_thread(diff_from, frame, "welcome")
-                if score <= PAGE_THRESHOLD:
-                    step.note("the welcome window is up (%.4f differs)" % score)
-                    break
-                step.note("waiting for the welcome window (%.4f differs)" % score)
-                await step.sleep(3)
-
         # = THE WELCOME WINDOW, AND ITS `Install pearOS` ====================================
         log_step("1 - the welcome window: Install pearOS")
         await asyncio.sleep(8 * SETTLE_SCALE)
