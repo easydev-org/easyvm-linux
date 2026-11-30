@@ -70,7 +70,28 @@ DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
-PAGE_RECT = (0, 300, 1920, 1000)
+# = WHAT A PAGE IS COMPARED OVER, AND WHY IT IS NOT THE WHOLE SCREEN ===================
+#
+# THIS LEG'S PAGES ARE DARK CARDS ON A BLACK SCREEN. Over (0,300)-(1920,1000) - the whole area
+# below the menu bar - a black screen is only 0.0076 from `page-language.png`, UNDER the 0.01
+# threshold, so "nothing has been drawn" reads as "the language page is here".
+#
+# MEASURED, which is the whole argument:
+#
+#     the language card, faded towards black by  0%   30%   50%   70%   85%  100%
+#     difference from the picture, WHOLE SCREEN   0.000 0.002 0.003 0.007 0.008 0.008
+#     difference from the picture, CARD RECT      0.000 0.025 0.032 0.078 0.079 0.080
+#
+# The whole-screen number DOES NOT MOVE as the page disappears, because the dark card fills most
+# of it; the card rectangle does. So the comparison is taken over the card ITSELF.
+#
+# MEASURED over (780,390)-(1140,700): black is 0.0795 away, the nearest OTHER page 0.0329, and
+# the card 0.0000 - the separation the threshold needs, in both directions.
+#
+# This is also the answer to `0.0098` after three arrow presses in run 46491417216 and d9dd999:
+# that reading was a screen on its way up (or still blank), not the card, and it could not change
+# because the arrow was pressed at nothing.
+PAGE_RECT = (780, 390, 1140, 700)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
