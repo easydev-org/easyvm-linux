@@ -77,6 +77,8 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 # desktop's clock lives above it and changes every minute, which is the other reason this is a
 # rectangle rather than the frame.
 PAGE_RECT = (525, 212, 1408, 816)
+# THE FINISH PAGE'S OWN CARD - see the note in diff_from for the run that needed it.
+COMPLETE_RECT = (700, 390, 1200, 560)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -163,8 +165,22 @@ def diff_from(frame, name: str) -> float:
     asks "is this the disk page", and comparing the other twelve would be work the answer does not
     need.
     """
+    # THE FINISH PAGE IS JUDGED BY ITS OWN CARD, AND THAT IS A MEASURED CORRECTION.
+    #
+    # MEASURED on run 46350011090: this leg reported
+    #
+    #     [04:03:41] minute 3.0: INSTALLATION COMPLETE (0.0000 differs, 3923 MiB on disk)
+    #
+    # THREE MINUTES INTO THE INSTALL, with the disk floor satisfied and the picture an exact
+    # match. Over the page's full rectangle the finish page and the WELCOME page are only 0.0670
+    # apart - both are a dark window with a pale card in the middle and a progress bar under it -
+    # so the wrong page can score 0.0000.
+    #
+    # Over the finish page's OWN CARD, (700,390)-(1200,560), the two are 0.1709 apart and the
+    # closest two pages of this leg are 0.0390.
+    rect = COMPLETE_RECT if name == "complete" else PAGE_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+                              rect, threshold=PIXEL_THRESHOLD)
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
