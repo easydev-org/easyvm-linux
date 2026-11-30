@@ -76,8 +76,20 @@ PIXEL_THRESHOLD = 0.15
 
 # THE WELCOME WINDOW'S `Install pearOS`, MEASURED off the live frame.
 INSTALL_PEAROS = (897, 321)
-# THE LANGUAGE PAGE'S arrow, bottom-right.
-LANGUAGE_NEXT = (1340, 846)
+# THE LANGUAGE PAGE'S ARROW, MEASURED OFF ITS OWN PIXELS ==================================
+#
+# MEASURED on run 46491417216, where the arrow was pressed three times and the card's picture did
+# not change by a single thousandth: `still up (0.0098)` after every press. A click that lands on
+# the arrow moves the page; a click that lands beside it changes nothing, and 0.0098 three times
+# is that.
+#
+# MEASURED off `page-language.png`, the arrow's own pixels (level above 40) span x 1331..1353,
+# y 837..850 - a right-pointing arrow whose SHAFT is the row at y=844 (x 1331..1353) and whose
+# HEAD is the widening rows at y 838..850. The old point, (1340,846), IS PIXEL VALUE 8 (black):
+# on the row below the shaft, where only the head reaches, seven pixels short of it.
+#
+# The centre of the arrow's bounding box is (1342,844), and the shaft's own middle is (1342,844).
+LANGUAGE_NEXT = (1342, 844)
 # THE RECOVERY CHOOSER: the `Install pearOS NiceC0re` row, then `Continue`.
 RECOVERY_ROW = (982, 482)
 RECOVERY_CONTINUE = (1179, 797)
