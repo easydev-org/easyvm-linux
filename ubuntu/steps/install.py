@@ -323,8 +323,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # was disabled. The passed runs show the same page taking TWO clicks, the first of
                 # which only SELECTED the row. So the row is clicked here, on purpose, and its colour
                 # is the proof: the selected row is orange (R-G about 31) and an unselected one grey.
+                # = (1139,528) WAS EIGHT PIXELS BELOW THE CARD, ON THE NEXT ROW ==============
+                #
+                # MEASURED on run 46451301643, whose uploaded frame is filed as
+                # `page-summary-failing.png` and is a picture of MANUAL PARTITIONING - the page
+                # that follows choosing `Manual installation`. So the click selected the wrong
+                # row and the wizard went down the manual road, where every page is a table and
+                # `Next` is grey.
+                #
+                # MEASURED off `page-disk.png`: the `Erase disk and install Ubuntu` card (the
+                # orange one) spans y 485..519 at x 907..1383, so its centre is (1145,502).
+                # (1139,528) is NINE PIXELS BELOW that card - on the top edge of the
+                # `Manual installation` row underneath it.
                 log_step("  disk - choose `Erase disk and install Ubuntu`")
-                await vm.click(1139, 528)
+                await vm.click(1145, 502)
                 await asyncio.sleep(3)
             await vm.click(*NEXT)
 
