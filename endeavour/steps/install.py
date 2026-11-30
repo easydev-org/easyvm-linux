@@ -211,15 +211,6 @@ async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
     await asyncio.sleep(settle * SETTLE_SCALE)
 
 
-async def _bright_fraction(frame) -> float:
-    """The fraction of the frame brighter than 200/255 - used to tell a drawn screen from black."""
-    import io
-    from PIL import Image
-    import numpy as np
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    return float((a > 200).mean())
-
-
 async def _set_locale_english(vm: AsyncEasyVM) -> None:
     """Press the numbers/dates locale's `Change...` and pick en_US.UTF-8 BY TYPING.
 
@@ -264,24 +255,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     try:
         # = THE LIVE DESKTOP AND ITS WELCOME WINDOW ======================================
+        # = THE DESKTOP IS A PICTURE - THE UBUNTU RULE ==================================
+        #
+        # This used to poll the frame's brightness until it held above 0.002 for three reads.
+        # ubuntu measures no light anywhere: it waits for a PICTURE and keeps the pointer moving
+        # so the session cannot blank. This leg's first page is `welcome`, so that is the wait.
         log_step("wait for the live desktop, then press Start the Installer")
-        steady_lit = 0
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
             while True:
+                await vm.click(960, 540)          # keep the screensaver away
                 frame = await vm.screenshot()
-                lit = await _bright_fraction(frame)
-                # THE LIGHT MUST HOLD FOR THREE POLLS, because a window on its way UP also passes
-                # the threshold. MEASURED on kubuntu run 46311280655: a gate at 0.006 fired at 0.0066
-                # while the window was still fading in, and the click that followed started nothing.
-                if frame.width == 1920 and lit > 0.002:
-                    steady_lit += 1
-                    step.note("lit (%.4f), %d/3" % (lit, steady_lit))
-                    if steady_lit >= 3:
-                        step.note("the screen is up and steady (%.4f)" % lit)
+                if frame.width == 1920:
+                    score = await asyncio.to_thread(diff_from, frame, "welcome")
+                    if score <= PAGE_THRESHOLD:
+                        step.note("the desktop is up (%.4f differs)" % score)
                         break
-                else:
-                    steady_lit = 0
-                step.note("waiting (%.4f lit)" % lit)
+                    step.note("waiting for the desktop (%.4f differs)" % score)
                 await step.sleep(3)
         # THE WELCOME WINDOW'S `Start the Installer`, PLACED FROM THE WINDOW ITSELF.
         #

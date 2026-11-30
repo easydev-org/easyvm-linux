@@ -246,30 +246,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # SO THE LAUNCHER IS RECOGNISED BY ITS OWN LIGHT. MEASURED on the real frame: the launcher
         # fills most of the screen with a dark navy panel and a white wordmark, so the fraction of
         # pixels brighter than 200 is around 1-2%; a black boot screen is under 0.1%.
-        steady_lit = 0
+        # = THE LAUNCHER IS A PICTURE, LIKE EVERY OTHER PAGE - THE UBUNTU RULE ============
+        #
+        # This used to poll the frame's brightness until it held above 0.006 for three reads,
+        # because the launcher "is dark with a white wordmark" and a black screen is darker
+        # still. ubuntu measures no light anywhere: it waits for a PICTURE and keeps the pointer
+        # moving so the session cannot blank. This leg already carries `launcher.png`, taken on
+        # this installer, so that is what is waited for now.
         async with budget(FIRST_PAGE_BUDGET, "the launcher") as step:
             while True:
+                await vm.click(960, 540)          # keep the screensaver away
                 frame = await vm.screenshot()
-                lit = await asyncio.to_thread(_bright_fraction, frame)
-                step.note("bright fraction %.4f" % lit)
-                # THE THRESHOLD IS 0.006, AND THE FRAME MUST THEN HOLD ITS LIGHT.
-                #
-                # MEASURED twice. On run 46304164027 the launcher's own frame is 0.0076 lit, but
-                # the TRANSITION after a click is 0.0047, so 0.004 fired far too early.
-                #
-                # On run 46311280655 it fired at 0.0066 - which is ABOVE the threshold but still on
-                # the launcher's way UP - and the click went in while the window was fading in, so
-                # nothing started and the leg waited three minutes for a wizard that was never
-                # asked for. THE FIX IS A SECOND LOOK: the light must be ABOVE THE THRESHOLD on
-                # THREE consecutive polls, which is a window that has finished appearing.
-                if frame.width == 1920 and lit > 0.006:
-                    steady_lit += 1
-                    step.note("lit (%.4f), %d/3" % (lit, steady_lit))
-                    if steady_lit >= 3:
-                        step.note("the launcher is up and steady (%.4f)" % lit)
+                if frame.width == 1920:
+                    score = await asyncio.to_thread(
+                        lambda: frame.differs_from(str(STEPS / "reference/launcher.png"),
+                                                   (0, 0, 1920, 1080), threshold=PIXEL_THRESHOLD))
+                    if score <= PAGE_THRESHOLD:
+                        step.note("the launcher is up (%.4f differs)" % score)
                         break
-                else:
-                    steady_lit = 0
+                    step.note("waiting for the launcher (%.4f differs)" % score)
                 await step.sleep(3)
         # AND THE CLICK IS PROVEN BY THE WIZARD: a launcher click that missed leaves the launcher
         # up, and the wait for `welcome` is what says so.

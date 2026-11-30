@@ -251,20 +251,15 @@ async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: fl
     # the last pointer movement, and the installer is slow to draw, so the wait sits on a dark
     # screen printing the same number until its budget ends.
     #
-    # The wake has to be part of the WAIT, not only of the desktop step: any page of this wizard
-    # can be looked at while the display is off.
+    = THE POINTER IS KEPT MOVING ELSEWHERE, NOT HERE ===================================
+
+    A blanked screen draws nothing, and this session does blank. But a wait that WAKES and also
+    compares is two things at once: ubuntu's rule, and this one now, is that `wait_for_page` does
+    exactly one thing - compare one picture. The keep-awake click belongs to the long waits, and
+    those have it on every round (see the install loop).
     """
     while True:
         frame = await vm.screenshot()
-        if frame.width == 1920:
-            lit = await asyncio.to_thread(_bright_fraction, frame)
-            if lit < 0.02:
-                step.note("the screen has blanked (%.4f lit); moving the pointer" % lit)
-                await vm.click(700, 400)
-                await asyncio.sleep(0.5 * SETTLE_SCALE)
-                await vm.click(1100, 500)
-                await step.sleep(1)
-                continue
         score = await asyncio.to_thread(diff_from, frame, name)
         if score <= PAGE_THRESHOLD:
             step.note("at page %r (%.4f of its pixels differs)" % (name, score))
@@ -327,17 +322,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # click nobody asked for.
         await asyncio.sleep(15 * SETTLE_SCALE)
         await vm.key("ret")
+
+        # = THE DESKTOP IS REACHED BY WAKING IT, NOT BY MEASURING ITS LIGHT ===============
+        #
+        # This used to poll the frame's brightness until it passed 0.06, and move the pointer
+        # only when it had not. ubuntu does not measure light anywhere: it keeps the pointer
+        # moving and waits for the first PAGE. So does this now - the pointer moves on every
+        # round, which is what stops the session blanking, and the answer to "is the desktop up"
+        # is the installer's own first page arriving below.
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
             while True:
-                frame = await vm.screenshot()
-                lit = await asyncio.to_thread(_bright_fraction, frame)
-                if frame.width == 1920 and lit > 0.06:
-                    step.note("the desktop is up (%.4f lit)" % lit)
-                    break
-                step.note("the screen is dark (%.4f); moving the pointer" % lit)
                 await vm.click(700, 400)
                 await asyncio.sleep(0.6 * SETTLE_SCALE)
                 await vm.click(960, 540)
+                frame = await vm.screenshot()
+                if frame.width == 1920:
+                    score = await asyncio.to_thread(diff_from, frame, "welcome")
+                    if score <= PAGE_THRESHOLD:
+                        step.note("the welcome window is up (%.4f differs)" % score)
+                        break
+                    step.note("waiting for the welcome window (%.4f differs)" % score)
                 await step.sleep(3)
 
         # = THE LAUNCH IS RETRIED UNTIL THE WIZARD ITSELF IS UP ==========================

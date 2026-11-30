@@ -227,21 +227,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # window is given the keyboard, and full-screen is pressed.
         log_step("1 - full-screen the installer, then read its first card")
         async with budget(FIRST_PAGE_BUDGET, "the installer's window") as step:
-            import io
-            import numpy as np
-            from PIL import Image
+            # = THE INSTALLER'S WINDOW IS A PICTURE - THE UBUNTU RULE =================
+            #
+            # This used to poll the frame's brightness until a window was "up" (0.02 lit), then
+            # full-screen it. ubuntu measures no light anywhere: it waits for a PICTURE and keeps
+            # the pointer moving. The card that follows is this leg's `language` page, so the wait
+            # below already answers "is the installer up" - and the full-screen key is pressed on
+            # the frame that shows it.
             while True:
+                await vm.click(960, 540)          # keep the screensaver away
                 frame = await vm.screenshot()
-                lit = await asyncio.to_thread(
-                    lambda: float((np.asarray(
-                        Image.open(io.BytesIO(frame.png)).convert("L"),
-                        dtype=np.uint8) > 140).mean()))
-                if frame.width == 1920 and lit > 0.02:
-                    step.note("a window is up (%.4f lit); full-screening it" % lit)
-                    await vm.key("meta_l+pgup")
-                    await asyncio.sleep(4 * SETTLE_SCALE)
-                    break
-                step.note("waiting for the installer's window (%.4f lit)" % lit)
+                if frame.width == 1920:
+                    score = await asyncio.to_thread(diff_from, frame, "language")
+                    if score <= PAGE_THRESHOLD:
+                        step.note("the installer's card is up (%.4f differs) - full-screening it"
+                                  % score)
+                        await vm.key("meta_l+pgup")
+                        await asyncio.sleep(4 * SETTLE_SCALE)
+                        break
+                    step.note("waiting for the installer (%.4f differs)" % score)
                 await step.sleep(3)
 
         async with budget(FIRST_PAGE_BUDGET, "the installer's first card") as step:
