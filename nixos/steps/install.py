@@ -206,17 +206,6 @@ def diff_from(frame, name: str) -> float:
                               PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
 
-
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
-
-    A row profile rather than a per-pixel count: see the note above for why, and for the measured
-    gap between a shifted page (0.0027 at 20 px) and the closest two different pages (0.0301).
-    """
-    here = _row_profile(frame.image)
-    there = _reference_profile(name)
-    return _profile_distance(here, there)
-
-
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
     """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
     while True:

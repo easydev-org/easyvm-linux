@@ -174,23 +174,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         step.note("qemu answered")
 
     try:
-        # = THE LIVE DESKTOP, WHICH IS DARK: ITS LIGHT COMES FROM THE PANELS ==================
-        log_step("wait for the live desktop")
-        async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
-            steady = 0
-            while True:
-                frame = await vm.screenshot()
-                lit = await asyncio.to_thread(_bright_fraction, frame)
-                if frame.width == 1920 and lit > 0.004:
-                    steady += 1
-                    step.note("lit (%.4f), %d/3" % (lit, steady))
-                    if steady >= 3:
-                        step.note("the desktop is up and steady (%.4f)" % lit)
-                        break
-                else:
-                    steady = 0
-                    step.note("waiting (%.4f lit)" % lit)
-                await step.sleep(3)
+        # = THE FIRST PAGE IS THE WITNESS - THE UBUNTU RULE ================================
+        #
+        # There is no separate "is the desktop up yet" gate here. This file used to count bright
+        # pixels until the session stopped being black (three reads above 0.004), which is a rule
+        # for exactly one moment and cannot be debugged against any picture.
+        #
+        # ubuntu waits for the installer's FIRST PAGE by the same whole-frame comparison it uses
+        # for every other page, and so does this leg now: `welcome` is pearOS's first page.
+        log_step("1 - the welcome window: Install pearOS")
+        async with budget(FIRST_PAGE_BUDGET, "the welcome window") as step:
+            await wait_for_page(step, vm, "welcome", work)
 
         # = THE WELCOME WINDOW, AND ITS `Install pearOS` ====================================
         log_step("1 - the welcome window: Install pearOS")
