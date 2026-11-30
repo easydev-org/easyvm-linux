@@ -192,7 +192,13 @@ def install_args(disk: str, iso: str) -> list[str]:
 # pictures were taken on. A coordinate copied from a picture is therefore only correct on the machine
 # that took it. THE WINDOW'S OWN TOP EDGE IS MEASURED ON EVERY PAGE and the points are placed
 # relative to it.
-REFERENCE_WINDOW_TOP = 213
+# MEASURED against the ENGLISH pictures: the installer window's own top edge is y 311, not the
+# 213 this constant carried. 213 was measured when the CACHYOS HELLO WINDOW was still in front -
+# Hello's own title bar is at 213 and the installer's is at 311 - so every `press` added +98 px
+# to a y that had been measured from the installer, and NEXT=(1360,790) was clicked at y=888,
+# BELOW the window. MEASURED: `_window_top` returns 311 on both the reference and the runner's
+# frame, so the shift is now 0.
+REFERENCE_WINDOW_TOP = 311
 
 
 def _window_top(image) -> int:
