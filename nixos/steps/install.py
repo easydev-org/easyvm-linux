@@ -291,6 +291,23 @@ WINDOW_OFFSET = 16
 # location is 0.0933 from its nearest neighbour, nine times the threshold.
 LOCATION_RECT = (660, 745, 1180, 775)
 
+# = AND THE SUMMARY PAGE CARRIES THE SAME TWO LINES =========================================
+#
+# MEASURED on run 46475856284: `summary` aligned at its best offset but read 0.0340, over three
+# times the threshold. The frame and the picture are the same page - and the DIFFERENT LINES are
+# the ones Location also has:
+#
+#     Set timezone to Asia/Tokyo.                              <- picture; a runner picks it from
+#                                                                 its IP
+#     The numbers and dates locale will be set to 日本語（日本）. <- picture; a runner shows English
+#
+# So this page is compared over its KEYBOARD section instead - (660,450)-(1470,545), two lines
+# that say the model and layout and are the same on every machine.
+#
+# MEASURED over it, summary is 0.0000 and its nearest neighbour is 0.0329 - three times the
+# threshold.
+SUMMARY_RECT = (660, 450, 1470, 545)
+
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
@@ -305,12 +322,39 @@ def diff_from(frame, name: str) -> float:
     here = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=float)
     there = np.asarray(Image.open(str(STEPS / ("reference/page-%s.png" % name))).convert("L"),
                        dtype=float)
-    x1, y1, x2, y2 = LOCATION_RECT if name == "location" else PAGE_RECT
-    a = here[y1 + WINDOW_OFFSET:y2 + WINDOW_OFFSET, x1:x2]
+    # = THE OFFSET IS SEARCHED, BECAUSE IT IS NOT THE SAME ON EVERY PAGE ===============
+    #
+    # MEASURED on run 46475856284, from one summary frame against this leg's own pictures:
+    #
+    #     summary     best dy = 12   at 0.0340
+    #     welcome     best dy = 16   (on ITS own frame)
+    #     partitions  best dy = 16   (on ITS own frame)
+    #
+    # A SINGLE CONSTANT CANNOT BE RIGHT FOR ALL OF THEM. It was 16, measured from the title bar
+    # of a welcome frame; on the summary frame the content aligns at 12. That is Calamares
+    # sizing its window from its own content, so the panels are not all the same height.
+    #
+    # So the offset is measured per frame and per page: the search runs WINDOW_OFFSET +/- 6 rows
+    # and takes the closest. THE THRESHOLD IS UNCHANGED - a page that really is different stays
+    # different at every offset, which is why this cannot turn a wrong page into a right one:
+    # MEASURED on the same frame, summary aligns at 0.0340 while every other page stays 0.13 or
+    # worse at its own best offset.
+    if name == "location":
+        x1, y1, x2, y2 = LOCATION_RECT
+    elif name == "summary":
+        x1, y1, x2, y2 = SUMMARY_RECT
+    else:
+        x1, y1, x2, y2 = PAGE_RECT
     b = there[y1:y2, x1:x2]
-    if a.shape != b.shape:
-        return 9.9
-    return float((np.abs(a - b) > PIXEL_THRESHOLD * 255.0).mean())
+    best = 9.9
+    for dy in range(WINDOW_OFFSET - 6, WINDOW_OFFSET + 7):
+        a = here[y1 + dy:y2 + dy, x1:x2]
+        if a.shape != b.shape:
+            continue
+        moved = float((np.abs(a - b) > PIXEL_THRESHOLD * 255.0).mean())
+        if moved < best:
+            best = moved
+    return best
 
 
 
