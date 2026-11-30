@@ -191,15 +191,37 @@ def title_diff(frame, name: str) -> float:
                               TITLE_RECT, threshold=PIXEL_THRESHOLD)
 
 
+# = THE TIME ZONE IS ONE PAGE WHATEVER ZONE IT IS SHOWING ====================================
+#
+# MEASURED on run 46490255124, whose `page-timezone-best.png` is the page with
+#
+#     Location  Los Angeles (California, United States)     Timezone  America/Los_Angeles
+#
+# while `page-timezone.png` has `Shanghai / Asia/Shanghai`. The comment at the call site already
+# said the page has to be recognised "by its title because its body is allowed to change", and
+# `PAGE_RECT` does not do that: it compares the whole dialog, map included, so the green
+# highlight on China against the one on California is the difference - and the leg sat at 0.0264
+# for its whole budget on a page it had actually reached.
+#
+# The rectangle below is the TITLE ROW ONLY: `Select your timezone`, (490,210)-(1430,250).
+# MEASURED over it: timezone is 0.0000 from itself, and its nearest neighbour is 0.0180 (account)
+# - nearly twice the threshold.
+TIMEZONE_RECT = (490, 210, 1430, 250)
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
     A WAIT COMPARES ONE PICTURE PER POLL, because it is waiting for one page: `wait_for_page("disk")`
     asks "is this the disk page", and comparing the other fourteen would be work the answer does not
     need. That is the whole measurement, in one function so every caller uses the same one.
+
+    `timezone` IS THE ONE PAGE WHOSE BODY IS ALLOWED TO CHANGE, because the zone it shows is chosen
+    from the runner's own IP; it is compared over its title row. See TIMEZONE_RECT.
     """
+    rect = TIMEZONE_RECT if name == "timezone" else PAGE_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+                              rect, threshold=PIXEL_THRESHOLD)
 
 
 
