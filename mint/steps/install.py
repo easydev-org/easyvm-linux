@@ -95,6 +95,24 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 # clock lives there and changes every minute, and a page test a clock can move is a page test that
 # fails at 12:00.
 PAGE_RECT = (543, 210, 1376, 765)
+
+# = THE TIME-ZONE PAGE IS COMPARED WITHOUT ITS MAP, FOR THE REASON cachyos MEASURED =========
+#
+# MEASURED on cachyos, which is the same Calamares and the same map widget: two runs whose
+# location frames were otherwise identical - same window, same size - differed ONLY in the
+# highlighted region of the map, because a runner's IP decides which zone the installer picks.
+# Over the whole window one of them scored 0.0222 against the picture; over the band BELOW the
+# map the same two scored 0.0000 and 0.0017.
+#
+# MEASURED here, on run 46355536168: this leg stopped at `location (0.0237)`, the same number
+# and the same cause - the first four pages of this wizard had already passed at 0.0000.
+#
+# THIS INSTALLER'S OWN MAP SITS AT y 315..645, so the band below it is y 645..765 and the
+# heading above it y 270..310. The page is judged on BOTH, taking the larger of the two: the
+# heading says which page this is and the band says it is the location page rather than the
+# keyboard one, and NEITHER CONTAINS A PIXEL OF THE MAP.
+LOCATION_HEAD = (543, 270, 1376, 310)
+LOCATION_BAND = (543, 650, 1376, 770)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -130,7 +148,16 @@ ACCOUNT_FIELDS = (
 
 
 def diff_from(frame, name: str) -> float:
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
+
+    The location page is asked two questions over two bands that contain no map - see the note
+    beside LOCATION_HEAD - and the larger of the two is its answer.
+    """
+    if name == "location":
+        return max(frame.differs_from(
+                       str(STEPS / "reference/page-location.png"), r,
+                       threshold=PIXEL_THRESHOLD)
+                   for r in (LOCATION_HEAD, LOCATION_BAND))
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
                               PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
