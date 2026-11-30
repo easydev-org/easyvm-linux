@@ -282,14 +282,38 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # It is the same fault as cachyos and endeavour: a click on a window that is still
         # settling is swallowed. The retry asks THE WIZARD'S OWN PICTURE whether it worked,
         # which is the only answer that matters.
+        # = THE WIZARD IS OPENED, FULL-SCREENED, AND ONLY THEN COMPARED ==================
+        #
+        # MEASURED on run 46361526978: THE ORDER THIS FILE USED WAS WRONG. It clicked
+        # `Launch installer`, then waited for the `welcome` PICTURE - and that picture is of a
+        # MAXIMISED window. The wizard was up and drawn perfectly (the uploaded frame shows
+        # `Welcome to the Manjaro Linux 26.1.0 "Bian-May" installer` with all nine steps), but
+        # it was a FLOATING window at that moment, so the comparison failed three times and the
+        # line that maximises it was never reached. The log said "the installer never opened"
+        # about an installer that had opened.
+        #
+        # SO THE OPENING IS DECIDED BY THE WINDOW, NOT BY THE PICTURE: the frame grows from the
+        # firmware's 1280x800 to the session's 1920x1080 and something is drawn on it. That is
+        # true of a floating window and of a maximised one alike. THEN the wizard is full-screened
+        # and the page picture is used, which is the only picture this leg has.
         log_step("open the installer from the welcome window")
         opened = False
         for attempt in (1, 2, 3):
             log_step("  launch attempt %d" % attempt)
             await click_at(vm, LAUNCH_INSTALLER, settle=2.0)
             try:
-                async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
-                    await wait_for_page(step, vm, "welcome", work)
+                async with budget(180, "the wizard's window (attempt %d)" % attempt) as step:
+                    while True:
+                        frame = await vm.screenshot()
+                        lit = await asyncio.to_thread(_bright_fraction, frame)
+                        # A FLOATING WIZARD IS ~40% BRIGHT; THE BARE DESKTOP IS ~25% AND THE
+                        # BOOT SCREEN IS BLACK. The window is up when the frame is 1920x1080
+                        # AND markedly brighter than the desktop it opened over.
+                        if frame.width == 1920 and lit > 0.33:
+                            step.note("something is drawn over the desktop (%.3f lit)" % lit)
+                            break
+                        step.note("waiting (%.3f lit)" % lit)
+                        await step.sleep(3)
                 opened = True
                 log_step("  the wizard is up")
                 # = AND THE WIZARD IS MAXIMISED, BECAUSE ITS SIZE DECIDES EVERY COORDINATE ====

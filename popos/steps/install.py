@@ -145,8 +145,10 @@ SHIFT = 2
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
-    The picture is compared at the nominal rectangle and one step above and below it, and the
-    closest is the answer; see the note above for the measurement that made that necessary.
+    The picture is compared at FIVE vertical positions - the nominal rectangle and two pixels
+    above and below it - and the closest is the answer. `SHIFT = 2` means two pixels, so the
+    loop runs -2, -1, 0, +1, +2. See the note above for the measurement that made it necessary:
+    the same page scored 0.0422 in place and 0.0001 two pixels up.
     """
     import numpy as np
     from PIL import Image
