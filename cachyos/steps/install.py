@@ -142,8 +142,13 @@ HELLO_CLOSE = ((1339, 100), (1337, 270))
 # are `戻る(B)` (Back), `次へ(N)` (Next) and `中止(C)` (Cancel), and NEXT'S CENTRE IS (1360,790) - not
 # the (1366,751) an earlier frame suggested, because that frame was mostly the HELLO window and its
 # geometry is not this window's. The step tabs are BELOW the buttons here, at y 832..845.
+# = THE BOTTOM BAR, MEASURED ON A RUNNER'S OWN FRAME (46364819571) =========================
+#
+# The `Install` pill on the summary page spans x 1328..1401 at y 869..896 - it sits LOWER than
+# Next, on the same row as Back and Cancel, because the summary is the last page. `(1360,790)`
+# was the tab strip, 100 pixels above the button, which is why the confirmation never appeared.
 NEXT = (1360, 790)
-SUMMARY_INSTALL = (1360, 790)
+SUMMARY_INSTALL = (1364, 882)
 INSTALL_NOW = (984, 614)
 # THE PARTITIONS PAGE'S `ディスクの消去` RADIO.
 ERASE_DISK_RADIO = (444, 366)
@@ -332,24 +337,31 @@ async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
 async def _set_locale_english(vm: AsyncEasyVM, step) -> None:
     """Pick en_US.UTF-8 in the numbers/dates locale list.
 
-    = THE KEYS ARE PACED, AND THAT IS A MEASUREMENT ====================================
-
-    MEASURED: 63 `down` events sent in one burst moved the highlight 27 entries - the widget drops
-    what arrives faster than it repaints. At 0.25 s between them every key lands. `Home` first, so
-    the starting point is the list's own first entry and the count is deterministic.
-    """
+    = A FIXED COUNT OF KEYS WAS WRONG, AND THE RUN THAT PROVED IT IS 46364819571 ====
+    #
+    # MEASURED on that run's own frame: the summary page said
+    #
+    #     The numbers and dates locale will be set to čeština (Česko).
+    #
+    # - CZECH. This helper walked `Home` then SIXTY-THREE Down presses, on the recorded
+    # observation that en_US.UTF-8 was 63 entries from the top of that list. It is not: the
+    # roster is a locale package's contents, and a different medium or a package update moves
+    # the count, so sixty-three presses landed on whatever happened to be there.
+    #
+    # TYPING IS POSITIONAL AND DOES NOT COUNT: the list is searched by what is typed, so `en`
+    # jumps to the first entry whose text starts with `en`, whatever its index. That is the
+    # method this project already settled on for the same widget on the WELCOME page.
+    #
+    # THE THREE TYPED CHARACTERS MATTER. `en` alone lands on `en_AG`; the United States entry
+    # sorts after `en_SE` and `en_SG` in that group, so `en_US` is typed directly.
     await vm.click(*LOCALE_CHANGE)
     await asyncio.sleep(3 * SETTLE_SCALE)
-    await vm.key("home")
-    await asyncio.sleep(1 * SETTLE_SCALE)
-    # FROM `aa_DJ` TO `en_US.UTF-8` IS 63 ENTRIES, measured by walking it by hand.
-    for _ in range(63):
-        await vm.key("down")
-        await asyncio.sleep(0.25)
-    await asyncio.sleep(1 * SETTLE_SCALE)
+    await vm.type("en_US")
+    await asyncio.sleep(2 * SETTLE_SCALE)
     await vm.key("ret")
     await asyncio.sleep(2 * SETTLE_SCALE)
     step.note("the locale is set; the page's own line now says en_US")
+    """
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
