@@ -62,11 +62,6 @@ PAGE_BUDGET = 120
 HANG_BUDGET = 90
 INSTALL_BUDGET = 50 * 60
 
-# THE INSTALLER'S OWN `Skip`, MEASURED OFF RUN 46490255177's FRAME: a light pill whose own edge
-# spans x 1252..1307, y 786..817 - centre (1280,801). It sits beside the progress line while the
-# installer fetches language packs; see the install loop for why that can cost hours.
-SKIP = (1280, 801)
-
 DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
@@ -106,59 +101,10 @@ CONFIRM_CONTINUE = (1293, 674)
 # THE WELCOME PAGE'S `Install Zorin OS`, which is the right-hand of its two tiles.
 INSTALL_ZORIN = (1222, 592)
 # THE UPDATES PAGE'S FIRST CHECKBOX - `Download updates while installing`.
-DOWNLOAD_UPDATES_BOX = (540, 379)
 # THE ACCOUNT PAGE'S FIRST FIELD; the rest are reached by Tab.
 YOUR_NAME_FIELD = (900, 386)
 # ITS `Log in automatically` RADIO. The page arrives with `Require my password` selected.
 LOG_IN_AUTOMATICALLY = (798, 590)
-
-
-# THE PIXEL STRIP THAT CARRIES THE PROGRESS LINE'S WORDS: `Downloading language packs (...)` on
-# the pathological frame, `Copying installation logs...` on the green one. Both sit on the same
-# baseline, so the test is a TEMPLATE of the words that only the first has - see `_skip_on_screen`.
-PROGRESS_STRIP = (618, 782, 1150, 812)
-
-
-def _skip_on_screen(frame) -> bool:
-    """True when the progress line says the installer is FETCHING, which is the state to skip out of.
-
-    = WHY THIS IS A TEMPLATE AND NOT "NOT THE DIALOG" ==================================
-    MEASURED, two runs of this leg:
-        rev 9b76f6c GREEN    `not complete yet (0.8914)`, unbroken from minute 0.3 to 13.0,
-                            then INSTALLATION COMPLETE (0.0000)
-        run 46490255177      `Downloading language packs (203:48 remaining)` for 47 minutes
-
-    0.8914 is what an INSTALLING page reads, and it holds for thirteen minutes. So "the finish
-    picture is not here" is not evidence that anything is wrong - a leg that pressed Skip on that
-    reading pressed it into a working install.
-
-    What IS evidence is the words themselves. `Downloading language packs` contains the letters
-    `Dwlnugagpc` at a spacing the other line does not; rather than OCR, this compares the strip
-    (PROGRESS_STRIP) against BOTH known lines as pictures, and answers True only when it is
-    clearly closer to the fetching one.
-    """
-    import io
-    import numpy as np
-    from PIL import Image
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    b = np.asarray(Image.open(str(STEPS / "reference" / "progress-fetching.png"))
-                   .convert("L"), dtype=np.uint8)
-    c = np.asarray(Image.open(str(STEPS / "reference" / "progress-copying.png"))
-                   .convert("L"), dtype=np.uint8)
-    # THE TEMPLATES ARE THE STRIP ITSELF (532x30), cropped from real runs - so the frame is cut
-    # to the same box and compared directly. An earlier version tested `a.shape != b.shape` on
-    # THE WHOLE FRAME against the strip, which is never equal and answered False everywhere.
-    x1, y1, x2, y2 = PROGRESS_STRIP
-    strip = a[y1:y2, x1:x2]
-    if strip.shape != b.shape or strip.shape != c.shape:
-        return False
-    if strip.size == 0:
-        return False
-    fetching = float(np.abs(strip.astype(int) - b.astype(int)).mean())
-    copying = float(np.abs(strip.astype(int) - c.astype(int)).mean())
-    # CLOSER TO THE FETCHING LINE THAN TO THE COPYING ONE, with a margin so a frame that is
-    # neither (a splash, a dialog) cannot qualify by being vaguely near both.
-    return fetching < copying * 0.6
 
 
 def install_args(disk: str, iso: str) -> list[str]:
@@ -240,16 +186,37 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await walk.wait_for_page(step, vm, "keyboard", lambda f: diff_from(f, "keyboard"), work)
         await vm.click(*CONTINUE)
 
-        # = THE UPDATES PAGE: `Download updates` IS TICKED AND MUST BE CLEARED ===========
+        # = THE UPDATES PAGE: NOTHING IS PRESSED, BECAUSE THE PICTURE IS THE STATE TO KEEP ==
         #
-        # MEASURED: this page arrives with BOTH boxes ticked - `Download updates while installing
-        # Zorin OS` and `Install third-party software for graphics and Wi-Fi`. A CI runner has no
-        # network, so the first is cleared and the second is left, because it is what gives the
-        # guest a working display and network stack.
-        log_step("4 - updates: clear `Download updates`, keep the drivers")
+        # THIS LEG USED TO PRESS `Download updates while installing Zorin OS` UNCONDITIONALLY,
+        # AND THAT IS WHAT MADE IT FETCH LANGUAGE PACKS FOR THREE HOURS. MEASURED on two runs
+        # whose code was identical (`git diff 9b76f6c -- zorin/steps/install.py` is empty):
+        #
+        #     rev 9b76f6c GREEN     language packs never mentioned; COMPLETE at 13.3 minutes
+        #     run 46490255177 RED   `Downloading language packs (203:48 remaining)` for 47 minutes
+        #
+        # The picture this leg compares against - `page-updates.png` - shows the box ALREADY
+        # CLEARED. Its own pixels, at the box:
+        #
+        #      378  .........######..................
+        #      379  .........#+..+##.................
+        #      380  .........#+....#+...####..+#..+#+     <- EMPTY square, (536..551, 378..386)
+        #      382  .........#+....+#..#....#..#+.#+#
+        #      385  .........#+..+##...##..##...##+.+
+        #      386  .........######.....####....+#...
+        #
+        # So the press TOGGLED IT ON: the page arrives clear, the click ticks it, and the installer
+        # then downloads everything it can reach. The picture is of the state AFTER the press, and
+        # pressing AGAIN is what turns a clear box into a ticked one.
+        #
+        # THEREFORE NOTHING IS PRESSED HERE. The page arrives in the state this leg wants, and
+        # `Continue` is the only control it touches. (An attempt to read whether the box was
+        # ticked was abandoned rather than guessed at: the square is drawn with its own fill, and
+        # a threshold that separated ticked from clear could not be found that was not also
+        # satisfied by the empty one. NOT PRESSING needs no threshold.)
+        log_step("4 - updates: leave both boxes as they arrive (the picture shows them wanted)")
         async with budget(PAGE_BUDGET, "the updates page") as step:
             await walk.wait_for_page(step, vm, "updates", lambda f: diff_from(f, "updates"), work)
-        await vm.click(*DOWNLOAD_UPDATES_BOX)
         await vm.click(*CONTINUE)
 
         # = THE INSTALLATION TYPE PAGE ARRIVES WITH `Erase disk` ALREADY SELECTED ========
@@ -295,7 +262,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("9 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches Installation Complete") as step:
             rounds = 0
-            skips = 0
             while True:
                 rounds += 1
                 await step.sleep(20)
@@ -317,31 +283,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     break
                 step.note("minute %.1f: not complete yet (%.4f)"
                           % (rounds * 20 / 60.0, score))
-                # = THE INSTALLER'S OWN `Skip` IS PRESSED ONLY WHEN IT SAYS IT IS FETCHING ==
+                # = NO `Skip` IS PRESSED, AND THAT WAS MEASURED TOO ==========================
                 #
-                # THIS WAS "IF THE FRAME IS NOT THE FINISHED DIALOG, PRESS SKIP", AND THAT WAS
-                # WRONG. MEASURED, the two runs side by side:
+                # A `Skip` pill sits beside the progress line and the pathological frame invites
+                # pressing it. MEASURED, it makes things worse: run d93e76c pressed it twice at
+                # 0.8914 - a WORKING install - and the page went to 0.9175 and never finished.
                 #
-                #     rev 9b76f6c, GREEN   0.8914 from minute 0.3 to 13.0, then COMPLETE (0.0000)
-                #     rev d93e76c, THIS    0.9175 from minute 1.0 past minute 25
+                #     0.8914  unbroken for 13 minutes -> INSTALLATION COMPLETE (0.0000) on a green
+                #             run of this same code
+                #     0.9175  what the page became after `Skip`, still there past minute 25
                 #
-                # 0.8914 IS A NORMAL INSTALLING PAGE - the same number, unbroken, for thirteen
-                # minutes, and then the dialog. The `not complete yet` reading is supposed to sit
-                # at one constant value while an install runs. So "not the dialog" is NOT evidence
-                # of anything, and pressing Skip on it pressed the installer's own button while it
-                # was legitimately installing.
-                #
-                # WHAT IS EVIDENCE IS THE WORD ON THE PAGE. The pathological run's frame
-                # (46490255177) reads `Downloading language packs (203:48 remaining)`; the green
-                # run's reads `Copying installation logs...`. So the press is made only when THE
-                # FRAME ITSELF DRAWS THE LANGUAGE-PACK LINE, found by template over a small strip
-                # of the progress text, and never twice on the same textual state.
-                if skips < 3 and _skip_on_screen(frame):
-                    skips += 1
-                    step.note("  the installer says `Downloading language packs` - pressing its "
-                              "own `Skip` (%d)" % skips)
-                    await vm.click(*SKIP)
-                    await asyncio.sleep(3 * SETTLE_SCALE)
+                # The three-hour fetch is prevented at its SOURCE instead - the `Download updates`
+                # box is no longer ticked by this leg (see step 4) - so the fetching page cannot
+                # arise, and a press that only ever ran on a screen already being fetched for is
+                # gone with it.
                 if work is not None:
                     try:
                         (work / "page-complete-failing.png").write_bytes(frame.png)

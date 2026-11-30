@@ -693,46 +693,6 @@ def test_every_wait_for_page_is_awaited() -> None:
     assert not missing, "\n    ".join(["a wait that does not wait:"] + missing)
 
 
-def test_zorin_skips_only_the_fetching_line() -> None:
-    """THE ZORIN `Skip` MUST FIRE ON THE FETCHING PAGE AND NOWHERE ELSE.
-
-    = WHY THIS IS A TEST AND NOT A READING OF THE FUNCTION ===========================
-
-    MEASURED, two runs of the same leg:
-
-        rev 9b76f6c GREEN       `not complete yet (0.8914)` UNBROKEN from minute 0.3 to 13.0, and
-                                then `INSTALLATION COMPLETE (0.0000)`. 0.8914 IS AN INSTALLING PAGE.
-        run 46490255177         `Downloading language packs (203:48 remaining)` for 47 minutes.
-
-    A first version pressed `Skip` whenever the frame was not the finished dialog - which pressed
-    the installer's own button DURING A WORKING INSTALL, and that run then sat at 0.9175 past
-    minute 25. So the predicate has to be the words, and those two frames are the fixtures.
-
-    The three cases below are the two real frames plus the finished dialog; the function must
-    answer True only for the first.
-    """
-    import importlib.util
-    path = HERE / "zorin/steps/install.py"
-    spec = importlib.util.spec_from_file_location("_zorin_skip", str(path))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    from easyvm import Frame
-    fixtures = [
-        (HERE / "tests/fixtures/zorin-fetching.png", True, "the fetching page"),
-        (HERE / "tests/fixtures/zorin-copying.png", False, "the copying page (a working install)"),
-        (HERE / "zorin/steps/reference/page-complete.png", False, "the finished dialog"),
-    ]
-    wrong = []
-    for png, want, label in fixtures:
-        assert png.exists(), "missing fixture %s - it is a crop of a real run" % png
-        frame = Frame(png=png.read_bytes(), width=1920, height=1080)
-        got = bool(mod._skip_on_screen(frame))
-        if got != want:
-            wrong.append("%s: answered %s, wanted %s" % (label, got, want))
-    assert not wrong, "; ".join(wrong)
-
-
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
