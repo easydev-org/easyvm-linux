@@ -1,0 +1,23 @@
+zstd -3 publish path, verified end to end on 2026-11-30
+
+artifact : ghcr.io/easydev-org/easyvm-linux:linux-anduinos
+           artifactType application/vnd.easydev.disk.qcow2+zstd
+           revision     86b6e6938   created 2026-11-30T04:16:07Z
+           layer        linux-anduinos.raw.zst   2,858,280,418 bytes (2.66 GiB)
+
+pull     : oci_pull.sh said "this layer is zstd-compressed; fetching the compressed
+           bytes and unpacking them" and fetched 2858280418 bytes.
+           THROUGH THE CLUSTER'S PROXY it took about three minutes; DIRECT it had
+           managed 7.4 MiB in the same time - the download itself was never the
+           problem, the route was.
+
+unpack   : logical 137,438,953,472 bytes (128 GiB)
+           allocated 3,964 MiB
+           `--sparse` held, so the holes did not become 128 GiB of writes.
+
+disk     : MBR signature 55aa, partition type 0xee (GPT protective), GPT header
+           "EFI PART" - a valid machine.
+
+boot     : AnduinOS' own first-run wizard, "Welcome Home. AnduinOS is ready. Just a
+           few steps to shape it into the perfect system tailored to your habits."
+           [Start Setup]
