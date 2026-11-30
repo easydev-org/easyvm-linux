@@ -695,6 +695,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                               % written)
                     await step.sleep(15)
                     continue
+                # = AND A MATCHING PICTURE ON A WRITTEN DISK IS THE END ====================
+                #
+                # THERE WAS NO `break` HERE. MEASURED on run 46397414469, which is this loop
+                # running with both conditions satisfied:
+                #
+                #     [10:47:11] minute 19.7: ALL DONE (0.0000)
+                #     [10:47:11] minute 19.7: not done yet (0.0000)
+                #
+                # - the finish page matched exactly and the disk held twenty minutes of writes,
+                # and the loop printed "not done yet" anyway and polled until its budget. That is
+                # the same dead end popos had (run 46364897023: `DONE (0.0001)` nine times and
+                # never an exit), in the same shape.
+                if score <= PAGE_THRESHOLD:
+                    step.note("minute %.1f: the install is over (%.4f) and the disk has %d MiB"
+                              % (rounds * 20 / 60.0, score, written))
+                    break
                 step.note("minute %.1f: not done yet (%.4f)" % (rounds * 20 / 60.0, score))
                 if work is not None:
                     try:
