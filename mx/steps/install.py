@@ -67,7 +67,18 @@ DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
-PAGE_RECT = (314, 190, 1578, 932)
+# = THE TOP 110 PIXELS ARE THE INSTALLER'S PROGRESS BAR, AND THE PROGRESS BAR MOVES ==========
+#
+# MEASURED on run 46371772899, from a frame it uploaded: at the `swap` page the installer was
+# ALREADY 46% THROUGH `Copying new system`. The uploaded frame and this leg's `page-swap.png`
+# differ by 0.0105 over (314,190)-(1578,932) - one two-thousandth over the threshold - AND THE
+# DIFFERENCE IS ENTIRELY IN ROWS 258..285: the `Installation in progress` strip at the top of
+# the window, whose fill width is the percentage. Everything below it is identical.
+#
+# A page picture cannot hold a progress bar, so the bar is not part of the comparison. MEASURED
+# from row 300 down: the same real frame matches its picture at 0.0000, and the closest two
+# different pages of this leg are 0.0307 apart.
+PAGE_RECT = (314, 300, 1578, 932)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
