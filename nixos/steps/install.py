@@ -73,7 +73,17 @@ PIXEL_THRESHOLD = 0.15
 # THE WIZARD'S BUTTONS. `NEXT` is where every page but Summary puts it; `INSTALL` is seventeen
 # pixels lower, and pressing NEXT's point on Summary does nothing at all.
 NEXT = (1326, 818)
-INSTALL = (1331, 846)
+# = `Install` IS AT y 854, AND 846 IS EIGHT PIXELS ABOVE IT ==============================
+#
+# MEASURED on run 46392781293: every page of this leg matched at 0.0000 - including `summary` -
+# and `9 - installing` then read "the frame looks finished but the disk has only 0 MiB" for
+# twenty-four minutes. The disk never moved because THE INSTALL NEVER STARTED: the click at
+# (1331,846) landed on the button's top border, eight pixels above the label's centre.
+#
+# MEASURED off `page-summary.png`, whose three buttons are `Back`, `Install`, `Cancel` at the
+# bottom right: their labels sit at x 1241, 1327, 1425 and y 854. So the `Install` button's
+# centre is (1328,854).
+INSTALL = (1328, 854)
 
 # THE PARTITIONS PAGE. `Erase disk` is a RADIO whose circle is at (633,379) - the text beside it
 # and the disk icon at x 660 are both part of the same row, and clicking the icon does not select
