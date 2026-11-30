@@ -309,8 +309,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # rearranges itself at full width and its `Launch installer` row disappears behind
                 # an `Applications` panel. The wizard is the window that needs a fixed size, and it
                 # is maximised after it is up, not before.)
-                log_step("  maximise the wizard, so its size is the screen's and not its content's")
-                await vm.key("meta_l+up")
+                # = FULL SCREEN, NOT HALF: `meta_l+up` TILES TO THE TOP HALF ON KDE ==========
+                #
+                # MEASURED BY HAND ON THE POD, one key at a time:
+                #
+                #     meta_l+up    the wizard covered y 0..533 - KDE's half-screen tile - and
+                #                  Manjaro Hello stayed visible BELOW it, which is the window
+                #                  whose bottom toolbar changes height between runs.
+                #     meta_l+pgup  the wizard covered the whole 1920x1080, Hello was completely
+                #                  hidden, AND THREE SCREENSHOTS TAKEN SECONDS APART DIFFERED BY
+                #                  0.00000.
+                #
+                # So this is not a maximised-window gesture, it is the one that removes the
+                # other window from the picture - which is the point: a picture cannot contain
+                # a window whose own height is decided at runtime.
+                log_step("  full-screen the wizard, so nothing behind it is in the picture")
+                await vm.key("meta_l+pgup")
                 await asyncio.sleep(3 * SETTLE_SCALE)
                 break
             except StepTimeout:

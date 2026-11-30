@@ -175,7 +175,41 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         #
         # There is no icon and no launcher to find: the live session opens the installer on its
         # own a minute or two in. So the first wait is for the first card, which is a picture.
-        log_step("1 - language (`English` is already first)")
+        # = THE CARD IS FULL-SCREENED BEFORE IT IS PHOTOGRAPHED, NOT AFTER =================
+        #
+        # MEASURED, four runs of this same page: THE CARD'S WIDTH WAS 640, then 851, 851, 916.
+        # A floating card sizes itself from its content, so the same page comes out a different
+        # width on every run and no fixed rectangle can describe it - which is why this leg kept
+        # "not matching its own picture" while the picture was correct to the pixel.
+        #
+        # MEASURED BY HAND ON MANJARO, one key at a time, on the same class of window:
+        #
+        #     meta_l+up    tiles to the TOP HALF (y 0..533), other windows still in the picture
+        #     meta_l+pgup  the window covers all 1920x1080 AND THREE SCREENSHOTS SECONDS APART
+        #                  DIFFERED BY 0.00000
+        #
+        # SO THE CARD IS FULL-SCREENED FIRST and only then compared. This installer opens by
+        # itself, so there is nothing to click: the desktop is polled until a window is up, the
+        # window is given the keyboard, and full-screen is pressed.
+        log_step("1 - full-screen the installer, then read its first card")
+        async with budget(FIRST_PAGE_BUDGET, "the installer's window") as step:
+            import io
+            import numpy as np
+            from PIL import Image
+            while True:
+                frame = await vm.screenshot()
+                lit = await asyncio.to_thread(
+                    lambda: float((np.asarray(
+                        Image.open(io.BytesIO(frame.png)).convert("L"),
+                        dtype=np.uint8) > 140).mean()))
+                if frame.width == 1920 and lit > 0.02:
+                    step.note("a window is up (%.4f lit); full-screening it" % lit)
+                    await vm.key("meta_l+pgup")
+                    await asyncio.sleep(4 * SETTLE_SCALE)
+                    break
+                step.note("waiting for the installer's window (%.4f lit)" % lit)
+                await step.sleep(3)
+
         async with budget(FIRST_PAGE_BUDGET, "the installer's first card") as step:
             await wait_for_page(step, vm, "language", work)
 
