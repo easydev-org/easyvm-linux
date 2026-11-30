@@ -475,6 +475,31 @@ def test_every_click_helper_is_called_the_way_it_is_defined():
                     % (d, name, kw, sig))
 
 
+def test_every_leg_imports():
+    """EVERY install.py MUST ACTUALLY LOAD, not merely parse.
+
+    MEASURED in this session: a commit went in where `SIDEBAR_RECT` had been renamed and one
+    default argument still named it, so the module raised `NameError` at import time - AND THE TESTS
+    PASSED, because they only read the source as text. CI would have failed the whole leg at once.
+
+    `ast.parse` is not enough: a name error is not a syntax error. This imports each module for
+    real, which is what the runner does.
+    """
+    import importlib.util
+    import sys as _sys
+
+    for d in sorted(p.name for p in HERE.iterdir() if (p / "steps/install.py").exists()):
+        path = HERE / d / "steps/install.py"
+        spec = importlib.util.spec_from_file_location("_imp_" + d, str(path))
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as e:
+            raise AssertionError("%s/steps/install.py does not import: %s: %s"
+                                 % (d, type(e).__name__, e))
+        assert hasattr(mod, "run"), "%s/steps/install.py has no run()" % d
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

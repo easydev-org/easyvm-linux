@@ -200,7 +200,7 @@ def _sidebar_of(image, sidebar_rect):
     return a[sidebar_rect[1]:sidebar_rect[3], sidebar_rect[0]:sidebar_rect[2]]
 
 
-async def advance(vm: AsyncEasyVM, point, sidebar_rect=SIDEBAR_RECT) -> None:
+async def advance(vm: AsyncEasyVM, point, sidebar_rect=CONTENT_RECT) -> None:
     """Click a page's Next AND SEE THE SIDEBAR MOVE, retrying when the click did not take.
 
     = A CLICK THAT DOES NOT MOVE THE SIDEBAR DID NOT LAND ==============================
