@@ -276,12 +276,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # more attempts, each followed by a short wait for the wizard's first page, cost ninety
         # seconds when the first one works and save the leg when it does not.
         log_step("1 - welcome")
+        # = INSTALL KUBUNTU IS CLICKED, THEN THE WIZARD IS WAITED FOR - IN THAT ORDER =====
+        #
+        # MEASURED on run 46371785977's own log: every attempt printed "no wizard after attempt 1",
+        # because THE FIRST ATTEMPT CLICKED NOTHING - the click sat inside `if attempt > 1`, so the
+        # loop's first pass only waited. The launcher was up and answered a click perfectly well on
+        # attempts 2 and 3; the leg simply never asked on 1.
+        #
+        # ubuntu's order is the one that works: click the thing that opens the next page, THEN wait
+        # for that page's picture. The retry is kept for a click that lands while the launcher is
+        # still fading out, but the FIRST attempt now clicks too.
         welcome = False
         for attempt in (1, 2, 3):
             if attempt > 1:
                 log_step("  the wizard has not appeared; clicking Install Kubuntu again "
                          "(attempt %d)" % attempt)
-                await click_at(vm, INSTALL_KUBUNTU)
+            await click_at(vm, INSTALL_KUBUNTU)
             try:
                 async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
                     await wait_for_page(step, vm, "welcome", work)

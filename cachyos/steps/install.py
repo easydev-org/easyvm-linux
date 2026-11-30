@@ -423,26 +423,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # The window opens by itself and carries `Launch installer`. A blank framebuffer satisfies
         # "the screen is still", so the test is the frame's own LIGHT - the Hello window's white
         # wordmark puts it above 0.4% of pixels brighter than 200.
-        # = THE DESKTOP IS A PICTURE, LIKE EVERY OTHER PAGE - THE UBUNTU RULE =============
+        # = THE LIVE DESKTOP IS REACHED BY THE POINTER, NOT BY A PICTURE =================
         #
-        # This used to poll the frame's brightness until it held above 0.006 for three reads,
-        # because the Hello window's white wordmark "puts it above 0.4% of pixels brighter than
-        # 200". ubuntu measures no light anywhere: it waits for a PICTURE and keeps the pointer
-        # moving so the session cannot blank. This leg carries `desktop.png`, taken on this
-        # installer's own live session, so that is what is waited for now.
+        # ubuntu measures no light and needs no desktop picture: it moves the pointer so the
+        # session cannot blank, and its first wait is for the installer's FIRST PAGE, which is
+        # reached by clicking whatever opens it. So does this leg now.
+        #
+        # MEASURED, and it is why no desktop picture is used here: `desktop.png` is a picture of
+        # CACHYOS HELLO - the floating `Welcome to CachyOS!` panel - and that panel is sized by
+        # its own content, so it sits at a different place on a runner. Run 46422914923's wait
+        # against it read a constant 0.3789 and would have read that until its budget ended.
+        # The lie about "the desktop is up" is the wizard's own first page, below.
         log_step("wait for the live desktop")
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
-            while True:
+            for _ in range(40):
                 await vm.click(960, 540)          # keep the screensaver away
-                frame = await vm.screenshot()
-                if frame.width == 1920:
-                    score = await asyncio.to_thread(
-                        lambda: frame.differs_from(str(STEPS / "reference/desktop.png"),
-                                                   (0, 0, 1920, 1080), threshold=PIXEL_THRESHOLD))
-                    if score <= PAGE_THRESHOLD:
-                        step.note("the desktop is up (%.4f differs)" % score)
-                        break
-                    step.note("waiting for the desktop (%.4f differs)" % score)
                 await step.sleep(3)
 
         log_step("open the installer from `CachyOS Hello`")
