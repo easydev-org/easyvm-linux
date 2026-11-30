@@ -559,7 +559,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # its closest neighbour among the other pages is 0.0511, five times the threshold.
                 score = await asyncio.to_thread(complete_score, frame)
                 if score <= PAGE_THRESHOLD:
-                    step.note("minute %.1f: ALL DONE (%.4f)" % (rounds * 20 / 60.0, score))
+                    step.note("minute %.1f: ALL DONE (%.4f), disk %d MiB"
+                              % (rounds * 20 / 60.0, score,
+                                 AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0))
                 # A FRAME THAT LOOKS FINISHED ON AN UNWRITTEN DISK IS NOT A FINISHED INSTALL.
                 # MEASURED on runs 46347168775 and 46347207905: both reported
                 # `INSTALLATION COMPLETE (0.0000)` at TWO AND SEVEN MINUTES, and the publish
