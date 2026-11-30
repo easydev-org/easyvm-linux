@@ -260,17 +260,19 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # This used to poll the frame's brightness until it held above 0.002 for three reads.
         # ubuntu measures no light anywhere: it waits for a PICTURE and keeps the pointer moving
         # so the session cannot blank. This leg's first page is `welcome`, so that is the wait.
+        # = THE DESKTOP IS REACHED BY THE POINTER, AND THE WIZARD BY A CLICK ==============
+        #
+        # MEASURED on run 46422914923: this wait was changed to compare against `welcome`, and it
+        # then read a constant 0.9944 - because `welcome` IS THE INSTALLER'S OWN FIRST PAGE, AND
+        # THE INSTALLER HAD NOT BEEN OPENED YET. The thing that opens it is
+        # `Start the Installer`, pressed just below.
+        #
+        # ubuntu's order, which this now follows: move the pointer so the session cannot blank,
+        # click whatever opens the next page, THEN wait for that page's picture.
         log_step("wait for the live desktop, then press Start the Installer")
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
-            while True:
+            for _ in range(40):
                 await vm.click(960, 540)          # keep the screensaver away
-                frame = await vm.screenshot()
-                if frame.width == 1920:
-                    score = await asyncio.to_thread(diff_from, frame, "welcome")
-                    if score <= PAGE_THRESHOLD:
-                        step.note("the desktop is up (%.4f differs)" % score)
-                        break
-                    step.note("waiting for the desktop (%.4f differs)" % score)
                 await step.sleep(3)
         # THE WELCOME WINDOW'S `Start the Installer`, PLACED FROM THE WINDOW ITSELF.
         #

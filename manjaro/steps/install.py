@@ -298,8 +298,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         step.note("qemu answered")
 
     try:
-        # = THE LIVE DESKTOP AND ITS WELCOME WINDOW ======================================
-        log_step("wait for the live desktop")
         # = TWO THINGS CAN BE IN FRONT OF THIS DESKTOP: THE FIRMWARE MENU, AND BLANKING =====
         #
         # MEASURED from run 46331652012's console.log: the guest reached
@@ -323,25 +321,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(15 * SETTLE_SCALE)
         await vm.key("ret")
 
-        # = THE DESKTOP IS REACHED BY WAKING IT, NOT BY MEASURING ITS LIGHT ===============
+        # = THE DESKTOP IS REACHED BY THE POINTER, AND THE WIZARD BY A CLICK ==============
         #
-        # This used to poll the frame's brightness until it passed 0.06, and move the pointer
-        # only when it had not. ubuntu does not measure light anywhere: it keeps the pointer
-        # moving and waits for the first PAGE. So does this now - the pointer moves on every
-        # round, which is what stops the session blanking, and the answer to "is the desktop up"
-        # is the installer's own first page arriving below.
+        # There is no "is the desktop up" measurement and no picture for it: ubuntu measures no
+        # light anywhere, moves the pointer so the session cannot blank, and reaches its first
+        # page by CLICKING whatever opens it, then waiting for that page.
+        #
+        # MEASURED on run 46422914923, which is why no desktop picture is used here: a wait built
+        # on one read a constant 0.4086 and would have read it until its budget ended, because
+        # THE INSTALLER HAD NEVER BEEN OPENED - the picture it waited for was `welcome`, and
+        # `welcome` only appears after `Launch installer` is pressed, which happens below.
+        log_step("wait for the live desktop")
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
-            while True:
+            for _ in range(40):
                 await vm.click(700, 400)
                 await asyncio.sleep(0.6 * SETTLE_SCALE)
                 await vm.click(960, 540)
-                frame = await vm.screenshot()
-                if frame.width == 1920:
-                    score = await asyncio.to_thread(diff_from, frame, "welcome")
-                    if score <= PAGE_THRESHOLD:
-                        step.note("the welcome window is up (%.4f differs)" % score)
-                        break
-                    step.note("waiting for the welcome window (%.4f differs)" % score)
                 await step.sleep(3)
 
         # = THE LAUNCH IS RETRIED UNTIL THE WIZARD ITSELF IS UP ==========================
