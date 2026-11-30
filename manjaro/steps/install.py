@@ -270,6 +270,18 @@ async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: fl
     those have it on every round (see the install loop).
     """
     while True:
+        # THE POINTER MOVES ON EVERY ROUND, SO THE SESSION CANNOT BLANK WHILE A PAGE IS WAITED FOR.
+        #
+        # MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the
+        # whole 900-second budget and the frame it uploaded had a MEAN OF 0.1 - a completely black
+        # screen. A blanked session draws no page, so no picture can match it however long the wait
+        # runs; the number is a comparison against nothing.
+        #
+        # THIS IS UBUNTU'S OWN RULE, taken from its install loop: "keep the screensaver away (a
+        # blank is a still frame)". The click lands at the bottom of the screen, under every panel
+        # and button of every installer here, so it cannot press anything. ubuntu did it in one
+        # place only; here it is in the wait itself, so every page of every leg gets it.
+        await vm.click(960, 1050)
         frame = await vm.screenshot()
         score = await asyncio.to_thread(diff_from, frame, name)
         if score <= PAGE_THRESHOLD:

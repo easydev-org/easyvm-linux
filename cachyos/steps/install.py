@@ -349,6 +349,18 @@ def diff_from(frame, name: str) -> float:
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
     """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
     while True:
+        # THE POINTER MOVES ON EVERY ROUND, SO THE SESSION CANNOT BLANK WHILE A PAGE IS WAITED FOR.
+        #
+        # MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the
+        # whole 900-second budget and the frame it uploaded had a MEAN OF 0.1 - a completely black
+        # screen. A blanked session draws no page, so no picture can match it however long the wait
+        # runs; the number is a comparison against nothing.
+        #
+        # THIS IS UBUNTU'S OWN RULE, taken from its install loop: "keep the screensaver away (a
+        # blank is a still frame)". The click lands at the bottom of the screen, under every panel
+        # and button of every installer here, so it cannot press anything. ubuntu did it in one
+        # place only; here it is in the wait itself, so every page of every leg gets it.
+        await vm.click(960, 1050)
         frame = await vm.screenshot()
         score = await asyncio.to_thread(diff_from, frame, name)
         if score <= PAGE_THRESHOLD:
@@ -396,38 +408,6 @@ async def _set_locale_english(vm: AsyncEasyVM, step) -> None:
     await asyncio.sleep(2 * SETTLE_SCALE)
     step.note("the locale is set; the page's own line now says en_US")
     """
-
-
-async def wait_for_page_awake(step, vm: AsyncEasyVM, name: str, work=None) -> None:
-    """`wait_for_page`, but the pointer moves every round so the session cannot blank.
-
-    = WHY THIS EXISTS ===============================================================
-
-    MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the whole
-    900-second budget, AND THE FRAME IT UPLOADED HAS A MEAN OF 0.1 - a completely black screen.
-    A blanked session draws no page, so no picture can match, however long the wait runs.
-
-    This is ubuntu's rule, not a new one: ubuntu's install loop clicks the wallpaper every round
-    with the comment "keep the screensaver away (a blank is a still frame)". The click lands at
-    the bottom of the screen, under every panel and button of every installer here.
-
-    `wait_for_page` itself stays one comparison per poll - one function, one job - and this wraps
-    it where a page is waited for on a live desktop that blanks before it paints.
-    """
-    while True:
-        await vm.click(960, 1050)
-        frame = await vm.screenshot()
-        score = await asyncio.to_thread(diff_from, frame, name)
-        if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f differs)" % (name, score))
-            return
-        step.note("waiting for %r (%.4f differs)" % (name, score))
-        if work is not None:
-            try:
-                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
-            except OSError:
-                pass
-        await step.sleep(3)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -512,7 +492,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await asyncio.sleep(2 * SETTLE_SCALE)
             try:
                 async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
-                    await wait_for_page_awake(step, vm, "welcome", work)
+                    await wait_for_page(step, vm, "welcome", work)
                 opened = True
                 break
             except StepTimeout:
