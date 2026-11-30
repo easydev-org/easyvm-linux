@@ -72,6 +72,18 @@ PAGE_RECT = (500, 240, 1440, 960)
 # part of the test. Over the title band (500,240)-(1440,380) the time-zone page differs from every
 # other page by 0.147 or more.
 TIMEZONE_RECT = (500, 240, 1440, 380)
+# = THE FINISH IS A SMALL DIALOG OVER A WALLPAPER THAT MOVES ==============================
+#
+# MEASURED on run 46355553728: `Installation Complete` was on screen and this leg read 0.4947
+# against its own picture for forty-six minutes. The picture and the frame are the same page -
+# but `PAGE_RECT` is (500,240)-(1440,960), which is far bigger than the dialog, so most of what
+# it compares is ZORIN'S WALLPAPER. That wallpaper is a photograph of mountains under a sky
+# whose clouds and whose clock both change: the only stable thing on the screen is the dialog.
+#
+# MEASURED on the picture: the dialog spans x 690..1228 at y 500..647. Over exactly that box,
+# the finish differs from every other page by 0.0247 or more, its own picture by 0.0000, and
+# from a black screen by 0.96 - so a blanked display cannot be mistaken for it.
+COMPLETE_RECT = (690, 495, 1230, 650)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -130,7 +142,12 @@ def install_args(disk: str, iso: str) -> list[str]:
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    rect = TIMEZONE_RECT if name == "timezone" else PAGE_RECT
+    if name == "timezone":
+        rect = TIMEZONE_RECT
+    elif name == "complete":
+        rect = COMPLETE_RECT
+    else:
+        rect = PAGE_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
                               rect, threshold=PIXEL_THRESHOLD)
 
