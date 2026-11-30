@@ -133,6 +133,23 @@ def install_args(disk: str, iso: str) -> list[str]:
     ]
 
 
+def _mean_grey(frame) -> float:
+    """The frame's MEAN LEVEL (0..255) - the test that works on a DARK page.
+
+    = WHY NOT "THE FRACTION BRIGHTER THAN 200" =========================================
+
+    MEASURED on this leg's own pictures: the brightest of them has 0.0106 of its pixels above
+    200/255, because pearOS's installer is a dark theme. A threshold in that units excludes every
+    real page, and did - see the note in the install loop. A black screen has a mean of 0 to 3
+    and every page here has 36 to 41, so the mean separates them by an order of magnitude.
+    """
+    import io
+    from PIL import Image
+    import numpy as np
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float(a.mean())
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
@@ -323,14 +340,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await vm.click(700, 400)
                 await vm.click(1200, 520)
                 frame = await vm.screenshot()
-                # A DARK FRAME IS NOT A PAGE. This session blanks, and the finish page's own
-                # picture is a dark window on a dark desktop, so without this a blanked screen
-                # could be read as either. MEASURED on the other legs of this repository: a
-                # black frame matched popos' finish and cachyos' several pages.
-                lit = await asyncio.to_thread(_bright_fraction, frame)
-                if lit < 0.02:
-                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
-                              % (rounds / 3.0, lit))
+                # = A DARK FRAME IS NOT A PAGE, AND THIS LEG'S THRESHOLD IS ITS OWN ==========
+                #
+                # MEASURED on run 46378870179, which is this guard with too high a threshold:
+                #
+                #     [08:16:23] minute 1.3: the screen is dark (0.0132 lit), not a page
+                #     [08:18:11] minute 2.3: the screen is dark (0.0132 lit), not a page
+                #
+                # 0.0132 was THE INSTALLER'S OWN `All done.` PAGE - this leg is a DARK theme.
+                # MEASURED on this leg's pictures, the fraction of pixels above 200/255:
+                #
+                #     complete 0.0086   welcome 0.0102   summary 0.0106   booted 0.0090
+                #
+                # so NO page here reaches 0.02 and a "brighter than 200" test excludes all of
+                # them. The test used here is MEAN GREY, which tells a drawn dark page from a
+                # black screen where a bright-pixel count cannot: every page above has a mean of
+                # 36 to 41, while a blanked frame is 0 to 3.
+                mean = await asyncio.to_thread(_mean_grey, frame)
+                if mean < 12.0:
+                    step.note("minute %.1f: the screen is dark (mean %.1f), not a page"
+                              % (rounds / 3.0, mean))
                     await step.sleep(15)
                     continue
                 score = await asyncio.to_thread(diff_from, frame, "complete")
