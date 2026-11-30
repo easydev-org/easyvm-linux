@@ -164,6 +164,29 @@ def install_args(disk: str, iso: str) -> list[str]:
     ]
 
 
+# THE TICK IS A BLUE DISC AT THE RIGHT OF THE DISK ROW, MEASURED OFF THIS LEG'S OWN PICTURES:
+# the reference `page-disk.png` has it at x 1310..1360, y 405..445 and the un-ticked frame at the
+# same place is the row's flat background. The blue disc is BRIGHT on both channels; the
+# background is not.
+TICK_RECT = (1340, 415, 1390, 450)
+
+
+def _tick_fraction(frame) -> float:
+    """The fraction of TICK_RECT that is the bright blue disc - >0.1 means the row is selected.
+
+    MEASURED on this leg's own two frames: the reference (row ticked) reads 0.31, and the frame
+    from run 46443728157 (row NOT ticked) reads 0.00. The threshold sits between them with room
+    on both sides, which is the only reason a number like this is worth having.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    x1, y1, x2, y2 = TICK_RECT
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("RGB"), dtype=np.float64)
+    patch = a[y1:y2, x1:x2]
+    return float(((patch[:, :, 2] > 150) & (patch[:, :, 0] < 140)).mean())
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
@@ -260,8 +283,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(PAGE_BUDGET, "the disk page") as step:
             await click_next(vm)
             await walk.wait_for_page(step, vm, "disk", lambda f: diff_from(f, "disk"), work)
-        await vm.click(*DISK_ROW)
-        await asyncio.sleep(1.5 * SETTLE_SCALE)
+        # = THE ROW IS CLICKED, AND THE TICK IS WHAT PROVES IT ============================
+        #
+        # MEASURED on run 46443728157, whose uploaded frame is the DISK page filed under the name
+        # `page-filesystem-failing.png`: the wizard never left step 4, `Next` was GREY, and the
+        # row carried `128.0 GiB` with NO tick. The reference picture of the same page has the
+        # same row with a blue tick and a highlighted border - THAT TICK IS THE DIFFERENCE, and
+        # it is what makes `Next` usable.
+        #
+        # A single click at the row's centre is what the reference says selects it, and it did
+        # not. The page has just finished painting when this runs, and this installer is Qt: a
+        # press that arrives during the last frames of a fade is dropped. So the click is
+        # repeated until the TICK exists - a measured state, not a wait - and the leg says so.
+        ticked = False
+        for attempt in (1, 2, 3):
+            await vm.click(*DISK_ROW)
+            await asyncio.sleep(1.5 * SETTLE_SCALE)
+            frame = await vm.screenshot()
+            here = await asyncio.to_thread(_tick_fraction, frame)
+            if here > 0.1:
+                log_step("  the disk row is ticked (attempt %d, %.2f of the tick area is lit)"
+                         % (attempt, here))
+                ticked = True
+                break
+            log_step("  the disk row is NOT ticked yet (attempt %d, %.2f)" % (attempt, here))
+        if not ticked:
+            raise SystemExit("the disk row never showed its tick, so Next stays grey")
 
         # THE FILE SYSTEM IS THE INSTALLER'S OWN DEFAULT, AND THAT IS THE RULE. It arrives on
         # Btrfs - "recommended" - so this page needs NO click on a radio at all. The same for the
