@@ -200,13 +200,39 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # and over this leg's comparison rectangle the two differ by 0.0098. So the leg pressed
         # the arrow three times at a screen that was already doing what it was asked.
         #
-        # THE ARROW IS NOW PRESSED ONCE. What follows is the recovery chooser, waited for by its
-        # own picture - which cannot be confused with a loading screen, because it has four
-        # labelled rows. If it never arrives the budget says so, and the frame it leaves shows
-        # which screen it actually stopped on.
+        # = THE PRESS IS CONFIRMED BY THE CARD LEAVING, AND REPEATED IF IT DID NOT =========
+        #
+        # THE ONE PRESS WAS WRONG, AND RUN 46490254967 MEASURED IT. That run's saved frames are
+        # both readable and they say two different things:
+        #
+        #     page-recovery-best.png     recovery 0.0417   language 0.0098   <- THE LANGUAGE CARD
+        #     page-recovery-failing.png  recovery 0.3691                     <- the Welcome window,
+        #                                                                      the installer exited
+        #
+        # So the arrow press WAS SWALLOWED - the card was still there at the closest frame - and
+        # with no second press the leg simply waited 150 seconds at a card it was done with, then
+        # found the installer gone. Rev 0145ccb had this right ("pressed until its card leaves")
+        # and c8d7b1d replaced it with one press on the theory that the loading screen was being
+        # mistaken for a stalled card.
+        #
+        # THE CONFIRMATION IS THE PICTURE, AND THE LOADING SCREEN CANNOT SATISFY IT: it asks
+        # whether the LANGUAGE card is STILL there, not whether the next page has arrived, so a
+        # pear logo on black answers "gone" and the loop stops - which is exactly what the one
+        # press needed. Three presses, each confirmed by the same measurement.
         log_step("2 - language (`English` is already first)")
-        await vm.click(*LANGUAGE_NEXT)
-        await asyncio.sleep(2.0 * SETTLE_SCALE)
+        for attempt in (1, 2, 3):
+            await vm.click(*LANGUAGE_NEXT)
+            await asyncio.sleep(2.0 * SETTLE_SCALE)
+            frame = await vm.screenshot()
+            still = await asyncio.to_thread(diff_from, frame, "language")
+            if still > PAGE_THRESHOLD:
+                log_step("  the language card is gone (%.4f from it) after press %d"
+                         % (still, attempt))
+                break
+            log_step("  the language card is still up (%.4f) after press %d - pressing again"
+                     % (still, attempt))
+        else:
+            raise SystemExit("three presses on the language arrow did not leave the card")
 
         # = THE RECOVERY CHOOSER: ITS FIRST ROW IS `Restore from Time Machine` ===============
         log_step("3 - the recovery chooser: choose `Install pearOS NiceC0re`")
