@@ -173,9 +173,30 @@ def diff_from(frame, name: str) -> float:
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
-    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
+    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll.
+
+    = A BLACK FRAME IS WOKEN HERE, NOT ONLY WHILE LOOKING FOR THE DESKTOP ================
+    #
+    # MEASURED on run 46335960842: the desktop was reached at 0.2617 lit - the pointer-wake
+    # works - and then, one log line later, every poll for `welcome` read 0.9512. The uploaded
+    # frame is 6,519 bytes: COMPLETELY BLACK. THIS LIVE SESSION BLANKS AGAIN within seconds of
+    # the last pointer movement, and the installer is slow to draw, so the wait sits on a dark
+    # screen printing the same number until its budget ends.
+    #
+    # The wake has to be part of the WAIT, not only of the desktop step: any page of this wizard
+    # can be looked at while the display is off.
+    """
     while True:
         frame = await vm.screenshot()
+        if frame.width == 1920:
+            lit = await asyncio.to_thread(_bright_fraction, frame)
+            if lit < 0.02:
+                step.note("the screen has blanked (%.4f lit); moving the pointer" % lit)
+                await vm.click(700, 400)
+                await asyncio.sleep(0.5 * SETTLE_SCALE)
+                await vm.click(1100, 500)
+                await step.sleep(1)
+                continue
         score = await asyncio.to_thread(diff_from, frame, name)
         if score <= PAGE_THRESHOLD:
             step.note("at page %r (%.4f of its pixels differs)" % (name, score))
