@@ -163,10 +163,40 @@ def install_args(disk: str, iso: str) -> list[str]:
     ]
 
 
+# = THIS LEG HAS TWO KINDS OF SCREEN, AND ONE RECTANGLE CANNOT DESCRIBE BOTH ============
+#
+# MEASURED off its own nine pictures:
+#
+#     the DARK CARD pages    language, recovery    the card sits at (780,390)-(1140,700)
+#                                                  and the rest of the screen is black
+#     the CALAMARES pages    welcome, location,    they fill the frame; over the card
+#                            keyboard, partitions, rectangle 0.000 of their pixels differ
+#                            summary, complete      from EACH OTHER - it is blank there
+#
+# That is not an opinion: `page-welcome.png` against `page-partitions.png` over the card
+# rectangle read 0.0000, so the two pages were indistinguishable, which is why run 46496562688
+# waited at `welcome` (0.0271) and could not have done better however long it ran.
+#
+# So each kind is compared where its own content is. MEASURED over each rectangle:
+#
+#     CARD pages       black 0.0795   the other card 0.2674
+#     CALAMARES pages  black 0.0667   nearest other page 0.0161   (over (0,200)-(1920,1080))
+#
+# Both are above the 0.01 threshold in both directions, which is what a page test has to be.
+CARD_RECT = (780, 390, 1140, 700)
+FULL_RECT = (0, 200, 1920, 1080)
+CARD_PAGES = ("language", "recovery")
+
+
 def diff_from(frame, name: str) -> float:
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
+
+    The rectangle depends on which kind of screen the page is; see CARD_RECT / FULL_RECT for the
+    measurement that says why one is not enough.
+    """
+    rect = CARD_RECT if name in CARD_PAGES else FULL_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+                              rect, threshold=PIXEL_THRESHOLD)
 
 
 
