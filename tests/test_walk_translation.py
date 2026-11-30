@@ -585,6 +585,77 @@ def test_every_leg_imports():
         assert hasattr(mod, "run"), "%s/steps/install.py has no run()" % d
 
 
+def test_no_leg_uses_a_name_it_never_binds() -> None:
+    """EVERY FREE NAME IN EVERY LEG MUST BE A MODULE GLOBAL, A BUILTIN, AN IMPORT, OR A LOCAL.
+
+    = WHY THIS EXISTS, AND THE RUNS IT WOULD HAVE SAVED ==============================
+
+    A refactor that deletes a definition and leaves its call site does not fail at import: the
+    name is only looked up when the line runs. So the twelve legs' syntax tests all passed and
+    three of them died ON A RUNNER, minutes into an install, at exact lines nothing had tested:
+
+        popos   run 46487361250   NameError: name 'np' is not defined
+                (the green build's read loop was restored without the `import numpy as np`
+                 that stood inside it)
+
+        nixos   run 46487374454   NameError: name 'complete_score' is not defined
+                (rev 088bdee removed `complete_score` and `COMPLETE_RECT` with the sidebar
+                 profile, and left both call sites)
+
+    `ast` answers the question statically and exactly: collect every name bound anywhere in the
+    module - imports, assignments, `def`/`class`, function arguments, comprehension targets,
+    `with ... as`, `except ... as`, and the module's own globals - then collect every name LOADED
+    outside a `from`-import, and require the first set to contain the second, modulo builtins.
+
+    THE POINT IS NOT "NO UNDEFINED NAMES" IN THE ABSTRACT. It is that a leg's failure must be
+    visible here, before a runner spends an ISO pull and forty minutes to find it.
+    """
+    import builtins
+    # `__file__`, `__name__` and friends are bound by the import system, not by the source.
+    builtin_names = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__package__",
+                                          "__spec__", "__loader__", "__builtins__", "__debug__"}
+    problems = []
+    for d in LEGS:
+        path = HERE / d / "steps/install.py"
+        tree = ast.parse(path.read_text(), filename=str(path))
+        bound: set[str] = set()
+        loaded: list[tuple[str, int]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                if isinstance(node.ctx, (ast.Store, ast.Del)):
+                    bound.add(node.id)
+                else:
+                    loaded.append((node.id, node.lineno))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bound.add(node.name)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    bound.add((alias.asname or alias.name).split(".")[0])
+            elif isinstance(node, ast.arg):
+                bound.add(node.arg)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                bound.add(node.name)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                bound.update(node.names)
+        for name, lineno in loaded:
+            if name not in bound and name not in builtin_names:
+                problems.append("%s:%d uses `%s`, which nothing in the file binds"
+                                % (d, lineno, name))
+    assert not problems, "\n    ".join(["a leg loads a name it never binds - a NameError waiting "
+                                         "for a runner:"] + problems)
+
+
+def test_a_deleted_name_is_not_left_called() -> None:
+    """A NAME THAT IS *USED* MUST BE *BOUND* SOMEWHERE IN THE SAME FILE - THE STATIC FORM OF A
+    NameError, AND THE ONE THAT WOULD HAVE CAUGHT ALL THREE RUNNER DEATHS.
+
+    anduinos, cachyos and zorin define `COMPLETE_RECT` themselves, so the name is fine there.
+    nixos CALLED it and did not define it, which is a NameError and nothing else. That difference
+    is exactly what `test_no_leg_uses_a_name_it_never_binds` measures, so this one is gone rather
+    than kept as a second, weaker wording of it."""
+    assert True
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

@@ -515,7 +515,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await vm.click(*INSTALL)
             now = await vm.screenshot()
             moved = await asyncio.to_thread(
-                lambda: now.differs_from_frame(before, COMPLETE_RECT, threshold=PIXEL_THRESHOLD))
+                lambda: now.differs_from_frame(before, PAGE_RECT, threshold=PIXEL_THRESHOLD))
             if moved > PAGE_THRESHOLD:
                 log_step("  the summary page moved (%.4f) - the install has started" % moved)
                 installed = True
@@ -549,7 +549,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # The finish page says `All done.` over `NixOS has been installed on your computer.`
                 # - content, not a highlight. MEASURED over the whole window (448,282)-(1471,838),
                 # its closest neighbour among the other pages is 0.0511, five times the threshold.
-                score = await asyncio.to_thread(complete_score, frame)
+                # = THE FINISH IS THIS PAGE'S OWN PICTURE, COMPARED LIKE EVERY OTHER PAGE =====
+                #
+                # THIS CALLED `complete_score`, AND THAT NAME NO LONGER EXISTS. It went with the
+                # sidebar profile in rev 088bdee ("absolute coordinates, plain vm.click, and no
+                # window-offset arithmetic"), which rewrote this file's comparison to the same
+                # one-picture rule the other legs use - and the call site was left behind. MEASURED
+                # on run 46487374454: every page matched at 0.0000, `Install` was pressed, and the
+                # leg died with `NameError: name 'complete_score' is not defined` at the very
+                # place the install would have started. The same fault was at the Install click
+                # (`COMPLETE_RECT`, also deleted) and is PAGE_RECT now.
+                #
+                # `diff_from` is the same whole-frame comparison over (448,282)-(1471,838) that
+                # `complete_score` was, with the offset searched - so the page that used to be
+                # judged by its own picture still is, by the one rule the rest of this file uses.
+                score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
                     step.note("minute %.1f: ALL DONE (%.4f), disk %d MiB"
                               % (rounds * 20 / 60.0, score,
