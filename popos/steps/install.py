@@ -285,6 +285,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # The green build (rev 6909b33, artifact linux-popos 2026-11-30T08:57:43Z) clicked
             # NOTHING here: it read the frame and required the light to pass 0.02 before doing
             # anything. That is restored.
+            import io
+            import numpy as np
+            from PIL import Image
             while True:
                 frame = await vm.screenshot()
                 lit = await asyncio.to_thread(
