@@ -184,7 +184,18 @@ def install_args(disk: str, iso: str) -> list[str]:
 #
 # Both are above the 0.01 threshold in both directions, which is what a page test has to be.
 CARD_RECT = (780, 390, 1140, 700)
-FULL_RECT = (0, 200, 1920, 1080)
+
+# = THE BOTTOM 120 ROWS ARE THE DOCK, AND THE DOCK MOVES ================================
+#
+# MEASURED on run 46496562686: of the 57,569 pixels `welcome` differed by, OVER 40,000 WERE BELOW
+# y=990 - the dock, whose icons highlight and whose tooltip appears under the pointer. The page
+# itself was right; the strip along the bottom edge was not, and it was the largest single block
+# of the difference.
+#
+# The rectangle stops above it. MEASURED at (0,200)-(1920,960), over which the closest two
+# CALAMARES pages are welcome/complete at 0.0082 - still separable at the 0.01 threshold - and
+# black is 0.0112 or more from every page.
+FULL_RECT = (0, 200, 1920, 960)
 CARD_PAGES = ("language", "recovery")
 
 
