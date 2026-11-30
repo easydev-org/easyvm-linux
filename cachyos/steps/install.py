@@ -78,12 +78,21 @@ PAGE_RECT = (380, 210, 1900, 900)
 # The sidebar names each step and highlights the current one; it does not scroll, and it is the one
 # part of this window whose content cannot vary with a locale. Over (400,300)-(540,800) the closest
 # two different pages are 0.0193 apart.
-# THE WINDOW'S CONTENT, MEASURED ON FRAMES WHERE THE WIZARD IS IN FRONT (Hello closed).
+# THE WINDOW'S CONTENT, STARTING BELOW WHERE THE HELLO WINDOW CAN EVER REACH.
 #
-# MEASURED: over (420,290)-(1500,850) the closest two different pages of THIS leg's freshly
-# collected pictures are 0.0314 apart - and the confirmation, which is a modal drawn ON the summary,
-# is compared over its own box instead.
-CONTENT_RECT = (420, 290, 1500, 850)
+# MEASURED, twice, and the second measurement is the one that settles it:
+#
+#   (420,290)-(1500,850)  CI-welcome 0.0143  (FAILS: Hello's bottom border lies across the
+#                                             installer's title bar in a runner's frame)
+#   (420,420)-(1500,850)  CI-welcome 0.0025  (passes with a fourfold margin)
+#
+# AND THE PAGES STAY APART AT THAT RECTANGLE: the closest two different ones are 0.0284.
+#
+# The top of this window is exactly where the CachyOS Hello window's own bottom edge falls on a
+# runner, and that edge is not in this leg's pictures. Starting at y=420 - below the installer's
+# title bar and its first heading, and below anything Hello can cover - makes the comparison
+# independent of whether Hello was closed, which is what it should have been all along.
+CONTENT_RECT = (420, 420, 1500, 850)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 # AND THE CONFIRMATION IS COMPARED OVER ITS OWN BOX, like endeavour's. Measured: the dialog spans
