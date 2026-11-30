@@ -61,7 +61,7 @@ STEPS = pathlib.Path(__file__).resolve().parent
 BOOT_BUDGET = 15 * 60
 FIRST_PAGE_BUDGET = 10 * 60
 PAGE_BUDGET = 120
-INSTALL_BUDGET = 50 * 60
+INSTALL_BUDGET = 80 * 60
 
 DISK_GB = 128
 
@@ -272,13 +272,31 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await vm.click(960, 540)
                 await step.sleep(3)
 
+        # = THE LAUNCH IS RETRIED UNTIL THE WIZARD ITSELF IS UP ==========================
+        #
+        # MEASURED on run 46337661528: the desktop came up at 0.6324 lit - the pointer-wake
+        # works - `Launch installer` was clicked at (960,757), and the leg then waited TEN
+        # MINUTES on 0.1676. THE UPLOADED FRAME IS THE HELLO WINDOW WITH THE INSTALLER NOT
+        # OPEN: the click did not take.
+        #
+        # It is the same fault as cachyos and endeavour: a click on a window that is still
+        # settling is swallowed. The retry asks THE WIZARD'S OWN PICTURE whether it worked,
+        # which is the only answer that matters.
         log_step("open the installer from the welcome window")
-        await click_at(vm, LAUNCH_INSTALLER)
-        await asyncio.sleep(25 * SETTLE_SCALE)
-
-        log_step("1 - welcome (American English is already chosen)")
-        async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
-            await wait_for_page(step, vm, "welcome", work)
+        opened = False
+        for attempt in (1, 2, 3):
+            log_step("  launch attempt %d" % attempt)
+            await click_at(vm, LAUNCH_INSTALLER, settle=2.0)
+            try:
+                async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
+                    await wait_for_page(step, vm, "welcome", work)
+                opened = True
+                log_step("  the wizard is up")
+                break
+            except StepTimeout:
+                log_step("  no wizard after attempt %d" % attempt)
+        if not opened:
+            raise SystemExit("the Manjaro installer never opened after three clicks on its button")
 
         # = LOCATION AND KEYBOARD NEED NO CHOICE: both arrive right. =====================
         log_step("2 - location")

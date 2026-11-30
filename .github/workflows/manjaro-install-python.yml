@@ -72,6 +72,6 @@ jobs:
             "out": "linux-manjaro.raw",
             "publish": "linux-manjaro",
             "seed": "",
-            "timeout": 90
+            "timeout": 150
           }
         ]

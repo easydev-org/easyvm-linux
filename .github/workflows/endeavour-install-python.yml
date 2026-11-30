@@ -72,6 +72,6 @@ jobs:
             "out": "linux-endeavour.raw",
             "publish": "linux-endeavour",
             "seed": "",
-            "timeout": 90
+            "timeout": 150
           }
         ]

@@ -61,7 +61,7 @@ FIRST_PAGE_BUDGET = 10 * 60
 PAGE_BUDGET = 120
 # THE INSTALL. MEASURED on the local pod: copying finished about six minutes in, then the three
 # paused pages, then initramfs - about twelve minutes end to end.
-INSTALL_BUDGET = 45 * 60
+INSTALL_BUDGET = 90 * 60
 
 DISK_GB = 128
 

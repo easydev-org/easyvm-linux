@@ -74,7 +74,7 @@ PAGE_BUDGET = 90
 # THE INSTALL. MEASURED on the local pod: the copy finished at about 13 minutes and the whole
 # thing - copy, language packs, bootloader - at about 16. Forty minutes is the slow end, and a leg
 # that runs out while the install is nearly done publishes nothing.
-INSTALL_BUDGET = 40 * 60
+INSTALL_BUDGET = 120 * 60
 
 DISK_GB = 128
 

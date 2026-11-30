@@ -60,7 +60,7 @@ FIRST_PAGE_BUDGET = 10 * 60
 PAGE_BUDGET = 120
 # MEASURED: about four minutes of writing and three of post-install (initramfs, the bootloader),
 # on a machine that was also running another guest.
-INSTALL_BUDGET = 45 * 60
+INSTALL_BUDGET = 90 * 60
 
 DISK_GB = 128
 

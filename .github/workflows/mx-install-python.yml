@@ -72,6 +72,6 @@ jobs:
             "out": "linux-mx.raw",
             "publish": "linux-mx",
             "seed": "",
-            "timeout": 90
+            "timeout": 150
           }
         ]

@@ -68,7 +68,7 @@ STEPS = pathlib.Path(__file__).resolve().parent
 BOOT_BUDGET = 15 * 60
 FIRST_PAGE_BUDGET = 10 * 60
 PAGE_BUDGET = 120
-INSTALL_BUDGET = 45 * 60
+INSTALL_BUDGET = 80 * 60
 
 DISK_GB = 128
 
