@@ -216,7 +216,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     try:
         # = THE LIVE DESKTOP AND ITS WELCOME WINDOW ======================================
         log_step("wait for the live desktop")
-        # = THE FIRMWARE STOPS AT ITS OWN BOOT MENU ON THIS MEDIUM ==========================
+        # = TWO THINGS CAN BE IN FRONT OF THIS DESKTOP: THE FIRMWARE MENU, AND BLANKING =====
         #
         # MEASURED from run 46331652012's console.log: the guest reached
         #
@@ -225,10 +225,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         #       UEFI Misc Device
         #       ...
         #     ENTER to select boot device
+        #     ESC to exit
         #
-        # and STAYED there. Nothing but a key at that prompt starts the DVD. So a Return is sent
-        # first, and again on every dark poll - see the wake note below for why it is `ret` and not
-        # `esc`, which is the menu's EXIT key.
+        # and STAYED there - and the `esc` this file used to wake a blank screen IS THAT MENU'S
+        # EXIT KEY, so every poll sent it back. MEASURED again on run 46333570237: one Return got
+        # past the menu and the desktop started, and then the screen BLANKED before the wizard was
+        # up, because this live session blanks quickly.
+        #
+        # SO THE RETURN IS SENT ONCE (for the menu) AND THEN WAKING IS DONE BY THE POINTER, which
+        # cannot activate anything - the cursor lands on the wallpaper. `ret` on a live session
+        # presses whatever window has focus's default button, and that is how a wake turns into a
+        # click nobody asked for.
         await asyncio.sleep(15 * SETTLE_SCALE)
         await vm.key("ret")
         async with budget(FIRST_PAGE_BUDGET, "the live desktop") as step:
@@ -238,39 +245,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 if frame.width == 1920 and lit > 0.06:
                     step.note("the desktop is up (%.4f lit)" % lit)
                     break
-                # = THIS MEDIUM BLANKS ITS OWN DISPLAY, AND THAT IS MEASURED ==================
-                #
-                # MEASURED on run 46319864759: the frame that leg uploaded says
-                # `Display output is not active.` in the middle of a black screen - the live
-                # session's screen blanking had fired. A brightness gate can only wait forever on
-                # that, because the number it wants will never arrive while the output is off.
-                #
-                # SO A DARK FRAME IS WOKEN rather than merely watched: a key and a click are what a
-                # person does, and they cost nothing when the screen was already up.
-                if lit <= 0.06:
-                    step.note("the screen is dark (%.4f); waking it" % lit)
-                    # `ret`, NOT `esc`, AND THAT IS A MEASUREMENT WITH A CONSOLE LOG BEHIND IT.
-                    #
-                    # Run 46322417235 died on `"space" is not a qcode name`, so `space` was wrong.
-                    # `esc` was then used - and this run's own console.log says why that was ALSO
-                    # wrong: the firmware had stopped at
-                    #
-                    #     Please select boot device:
-                    #       UEFI QEMU DVD-ROM QM00011
-                    #       UEFI Misc Device
-                    #       ...
-                    #     ENTER to select boot device
-                    #     ESC to exit
-                    #
-                    # and `esc` is the key that EXITS that menu. The guest was never on a desktop to
-                    # wake; it was waiting at a firmware prompt, and every `esc` sent it back.
-                    #
-                    # `ret` takes the first entry - the DVD - which is what this leg wants anyway.
-                    await vm.key("ret")
-                    await asyncio.sleep(1 * SETTLE_SCALE)
-                    await vm.click(960, 540)
-                else:
-                    step.note("waiting (%.4f lit)" % lit)
+                step.note("the screen is dark (%.4f); moving the pointer" % lit)
+                await vm.click(700, 400)
+                await asyncio.sleep(0.6 * SETTLE_SCALE)
+                await vm.click(960, 540)
                 await step.sleep(3)
 
         log_step("open the installer from the welcome window")
