@@ -449,7 +449,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # press at (960,747) did not reach Hello at all. Pressing Hello's title bar FIRST is
             # what makes the button's own coordinate mean something - the same raise that fixed
             # anduinos' disk row and popos' account card.
-            await walk.raise_window(vm, (960, 213))
             await vm.click(*LAUNCH_INSTALLER)
             # = THE HELLO WINDOW STAYS ON TOP, AND THAT IS WHAT MADE EVERY PAGE UNREACHABLE ==
             #
@@ -475,7 +474,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # pressed first, at (960,213) - MEASURED off this leg's frames: the `CachyOS Hello`
             # title text sits at y 205..222 and the bar is between the window's traffic lights
             # and its actions.
-            await walk.raise_window(vm, (960, 213))
             log_step("  closing the CachyOS Hello window")
             for point in HELLO_CLOSE:
                 await vm.click(*point)

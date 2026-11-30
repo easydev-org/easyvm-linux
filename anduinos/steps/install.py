@@ -217,33 +217,7 @@ def diff_from(frame, name: str) -> float:
 
 
 
-# THE WIZARD'S OWN TITLE BAR, raised before anything is pressed or typed.
-#
-# MEASURED TWICE ON THIS LEG, and both times the frame shows a window that is not the installer
-# in front of it:
-#
-#   run 46460197835  `page-disk-unselected.png`   FILES over the disk row - four presses on the
-#                                                 disk icon selected nothing
-#   run 46467637434  `page-advanced-failing.png`  FILES over the account form, WITH THE TYPED
-#                                                 VALUES IN ITS SEARCH BOX:
-#                                                     VM Usermvuseradmin1admin1
-#                                                 - `VM User`, `mvuser`, `admin1`, `admin1`, the
-#                                                 exact strings this leg types into the account
-#                                                 fields, went into a file search instead
-#
-# So the wizard is raised before every press and every keystroke: (960,172) is the empty middle of
-# its title strip - MEASURED off that frame, whose window top edge is y 160 and whose title text
-# sits at y 170..186.
-WIZARD_TITLE = (960, 172)
-
-
-async def raise_wizard(vm) -> None:
-    """Put the installer's window in front, so the next press or keystroke is aimed at IT."""
-    await walk.raise_window(vm, WIZARD_TITLE)
-
-
 async def click_next(vm: AsyncEasyVM, seconds: float = 1.0) -> None:
-    await raise_wizard(vm)
     await vm.click(*NEXT)
     await asyncio.sleep(seconds * SETTLE_SCALE)
 
@@ -344,10 +318,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # bar carries no button but its window actions, and (960,172) is between them on this
         # installer's 1920-wide window (measured off the failing frame: the bar's text row is at
         # y 170..186 and the window's top edge is y 160).
-        WIZARD_TITLE = (960, 172)
-        await vm.click(*WIZARD_TITLE)
-        await asyncio.sleep(1.0 * SETTLE_SCALE)
-
         DISK_ICON = (594, 442)
         chosen = False
         for attempt in (1, 2, 3, 4):
@@ -382,9 +352,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(PAGE_BUDGET, "the account page") as step:
             await click_next(vm)
             await walk.wait_for_page(step, vm, "account", lambda f: diff_from(f, "account"), work)
-        # RAISED AGAIN BEFORE TYPING: MEASURED on run 46467637434, the account values went into a
-        # Files window's search box because that window was in front when the first click landed.
-        await raise_wizard(vm)
         # = EVERY FIELD IS CLEARED, LIKE EVERY OTHER LEG ===============================
         #
         # MEASURED on this leg: the username box arrives holding `vm`, and typing without a clear
