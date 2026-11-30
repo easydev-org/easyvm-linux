@@ -100,6 +100,23 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
         # button - at either size, and it is always a valid coordinate.
         frame = await vm.screenshot()
         await vm.click(frame.width // 2, frame.height - 30)
+        # = A PAGE MATCH ONLY COUNTS AT 1920x1080 =========================================
+        #
+        # MEASURED on run 46437775628, pearos 26 seconds in: `language` matched at 0.0237 while
+        # the frame was still the FIRMWARE'S 1280x800, and the very next click - a coordinate
+        # measured on 1920x1080 - was refused:
+        #
+        #     EasyVMError: click: pointer to (1340, 846): outside a 1280x800 frame
+        #
+        # Every reference picture here is 1920x1080, so a "match" at another size compares two
+        # differently-sized images - the comparator RESIZES rather than refuses, and the answer
+        # means nothing. At 1280x800 the page has not arrived; the guest has not changed mode.
+        if frame.width != 1920 or frame.height != 1080:
+            step.note("waiting for the 1920x1080 desktop (this frame is %dx%d)"
+                      % (frame.width, frame.height))
+            await step.sleep(poll)
+            continue
+        frame = await vm.screenshot()
         score = await asyncio.to_thread(diff, frame)
         if score <= PAGE_THRESHOLD:
             step.note("at page %r (%.4f differs)" % (name, score))
