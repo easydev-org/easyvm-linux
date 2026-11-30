@@ -78,22 +78,21 @@ PAGE_RECT = (380, 210, 1900, 900)
 # The sidebar names each step and highlights the current one; it does not scroll, and it is the one
 # part of this window whose content cannot vary with a locale. Over (400,300)-(540,800) the closest
 # two different pages are 0.0193 apart.
-# THE WINDOW'S CONTENT, MEASURED AGAINST A FRAME THAT ACTUALLY CAME FROM A RUNNER.
+# THE WINDOW'S CONTENT, BELOW THE ONE STRIP THAT IS NOT ALWAYS THE SAME.
 #
-# MEASURED on run 46334247925's own location frame, which is the first time this leg has had a
-# reference taken from the SAME conditions the runner runs in:
+# MEASURED on run 46335882038's own frame, which is the fifth time this leg has taught the same
+# lesson: THE CACHYOS HELLO WINDOW'S BOTTOM EDGE SITS ACROSS THE INSTALLER'S TITLE BAR on a runner,
+# and it is not in this leg's pictures (they were taken with Hello closed). Over the full window
+# that edge alone is 0.0168:
 #
-#     the runner's location frame against every OTHER reference: 0.5124 or more
-#     the closest two different pages among the references:      0.0277
+#     (410,300)-(1510,770)   CI-welcome 0.0168   <- FAILS
+#     (410,420)-(1510,780)   CI-welcome 0.0029   <- passes, 3.4x margin
 #
-# THE EARLIER FAILURES WERE NOT A THRESHOLD PROBLEM. The reference had been cut from a hand run that
-# picked TOKYO, while a runner's IP says DENVER; over (420,420)-(1500,850) that difference alone was
-# 0.0222, which is LARGER than the gap between any two different pages of this medium (0.0284 at
-# best). A test cannot be tighter than the thing it is measuring.
+# and the pages stay apart: the closest two DIFFERENT ones are 0.0214.
 #
-# The location picture is now the runner's own frame - page in its INITIAL state, time zone as the
-# installer chose it - which is exactly what a reference is supposed to be.
-CONTENT_RECT = (410, 300, 1510, 770)
+# Starting at y=420 is the whole fix. It is below Hello's reach, so the comparison does not depend
+# on a window being shut - which is a click that can miss, as this leg has shown four times.
+CONTENT_RECT = (410, 420, 1510, 780)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 # AND THE CONFIRMATION IS COMPARED OVER ITS OWN BOX, like endeavour's. Measured: the dialog spans
