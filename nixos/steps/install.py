@@ -200,10 +200,66 @@ PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
 
+# = THE WINDOW CANNOT BE MOVED OR MAXIMISED, SO THE COMPARISON IS ALIGNED TO IT ==========
+#
+# MEASURED on the pod, one method at a time, and this is why the alignment exists rather than a
+# fixed rectangle or a maximised window:
+#
+#     meta_l+pgup        the window did not move
+#     double-click title the window did not move
+#     drag to the top    the window did not move
+#
+# This is Calamares with a fixed-size window; it answers none of KDE's move gestures. And it is
+# NOT at the same height on a runner: MEASURED over eight uploaded frames of run 46422914923,
+# the window's title bar is at y=296 in every one, against y=280 in every reference picture.
+# A fixed rectangle therefore compares 16 rows of desktop against 16 rows of window, and `welcome`
+# read a constant 0.1252 until its 600-second budget ended.
+#
+# THE ALIGNMENT IS MEASURED, NOT ASSUMED: the title bar is a full-width white strip, found by
+# scanning for a row that is almost entirely bright across the window's width. MEASURED, it gives
+# 280 on all nine references and 296 on all eight runner frames.
+#
+# VERIFIED on a real `welcome` frame from run 46426659587, aligned this way:
+#
+#     vs welcome   0.0000        vs complete 0.0899   vs partitions 0.1365
+#     vs users     0.1001        vs unfree   0.1065   vs summary    0.1876
+#
+# - the page it IS, at zero, and everything else nine times the threshold away.
+REFERENCE_HEADER_TOP = 280
+
+
+def _header_top(image) -> int:
+    """The window's title bar in THIS frame - a full-width strip, or REFERENCE_HEADER_TOP."""
+    import numpy as np
+    a = np.asarray(image.convert("L"), dtype=float)
+    for y in range(150, 700):
+        if (a[y, 460:1460] > 245).mean() > 0.95:
+            return int(y)
+    return REFERENCE_HEADER_TOP
+
+
 def diff_from(frame, name: str) -> float:
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
+
+    The picture is compared at the window's own height in this frame. The shift is the title
+    bar's position, measured in the frame, minus its position in the pictures - and it is only
+    trusted when it is small, because a frame with no wizard in it has no title bar to find.
+    """
+    import numpy as np
+    from PIL import Image
+    import io
+    dy = _header_top(frame.image) - REFERENCE_HEADER_TOP
+    if dy < -40 or dy > 120:
+        dy = 0
+    here = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=float)
+    there = np.asarray(Image.open(str(STEPS / ("reference/page-%s.png" % name))).convert("L"),
+                       dtype=float)
+    x1, y1, x2, y2 = PAGE_RECT
+    a = here[y1 + dy:y2 + dy, x1:x2]
+    b = there[y1:y2, x1:x2]
+    if a.shape != b.shape:
+        return 9.9
+    return float((np.abs(a - b) > PIXEL_THRESHOLD * 255.0).mean())
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:

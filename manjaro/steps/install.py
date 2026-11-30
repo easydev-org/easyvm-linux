@@ -231,6 +231,17 @@ def install_args(disk: str, iso: str) -> list[str]:
 PAGE_RECTS = {
     "users": (180, 30, 760, 420),
     "complete": (700, 400, 1250, 500),
+    # = THE LOCATION PAGE, WITHOUT ITS MAP OR ITS REGION FIELDS ======================
+    #
+    # MEASURED on run 46422914923: `location` read a constant 0.2050 until its budget ended.
+    # The picture says `Region: America  Zone: New York` with the map marking New York; A RUNNER
+    # SELECTS THE ZONE FROM ITS OWN IP ADDRESS, so both selects and the whole map differ.
+    #
+    # The two lines under them - `The system language will be set to American English (United
+    # States).` and the same for the numbers and dates - are what this page actually asserts, and
+    # they are the same on every runner. MEASURED over them alone, (180,920)-(1450,975), the page
+    # is 0.0464 from its nearest neighbour - 4.6x the threshold - and no part of it moves.
+    "location": (180, 920, 1450, 975),
 }
 
 
