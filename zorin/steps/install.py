@@ -128,50 +128,11 @@ def install_args(disk: str, iso: str) -> list[str]:
     ]
 
 
-# = THE WINDOW CAN BE A PIXEL OR TWO OFF, SO THE FRAME IS COMPARED WHERE IT IS =========
-#
-# MEASURED on popos run 46353200706: the same frame against the same picture scored 0.0422
-# where it stood and 0.0001 TWO PIXELS UP. THE PICTURE WAS RIGHT TO THE PIXEL AND THE
-# WINDOW HAD MOVED - this installer centres its card in a work area that a runner does
-# not share.
-#
-# Three attempts at the pictures before that, each replacing one runner frame with
-# another, because the diagnosis was "the picture does not match". It never was.
-#
-# THE REFERENCE IS ALWAYS CROPPED AT THE NOMINAL RECTANGLE AND ONLY THE FRAME MOVES,
-# because it is the WINDOW that can be off, not the picture of it. Nine looks: the
-# rectangle and the eight around it within `SHIFT`.
-SHIFT = 2
-
-
 def diff_from(frame, name: str) -> float:
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
-
-    The one picture is compared at nine places and the closest is the answer; see the note
-    above for the measurement that made this necessary.
-    """
-    import numpy as np
-    from PIL import Image
-
-    reference = str(STEPS / ("reference/page-%s.png" % name))
-    here = frame.image.convert("L")
-    there = Image.open(reference).convert("L")
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     rect = TIMEZONE_RECT if name == "timezone" else PAGE_RECT
-    x1, y1, x2, y2 = rect
-    want = np.asarray(there.crop((x1, y1, x2, y2)), dtype=np.float64)
-    best = 9.9
-    for dy in range(-SHIFT, SHIFT + 1):
-        for dx in range(-SHIFT, SHIFT + 1):
-            box = (x1 + dx, y1 + dy, x2 + dx, y2 + dy)
-            if box[0] < 0 or box[1] < 0 or box[2] > here.width or box[3] > here.height:
-                continue
-            got = np.asarray(here.crop(box), dtype=np.float64)
-            if got.shape != want.shape:
-                continue
-            moved = float((np.abs(got - want) > PIXEL_THRESHOLD * 255.0).mean())
-            if moved < best:
-                best = moved
-    return best
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              rect, threshold=PIXEL_THRESHOLD)
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
