@@ -120,7 +120,21 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
         # at the screen centre - forty of them - OPENED FIREFOX (run 46476529479's saved frame is
         # a browser with four tabs). Moving the pointer keeps a session awake exactly as well and
         # cannot press anything, because no button is sent.
-        await vm.move(frame.width // 2, frame.height - 30)
+        # = THE POINTER STOPS IN THE MIDDLE OF THE DESKTOP, NOT ON THE DOCK =============
+        #
+        # MEASURED on pearos run 46496562686. The awake point was `(width//2, height-30)` - the
+        # BOTTOM EDGE - and on this desktop the bottom edge is the DOCK: the pointer came to rest
+        # on an icon, the icon showed its tooltip, and the frame the wait compared carried
+        #
+        #     a `Notes` label above the dock
+        #
+        # which no reference picture has. `welcome` read 0.0341 for its whole budget, and the
+        # uploaded frame is the welcome page with that tooltip in the corner - the page HAD
+        # arrived and the accessory beside it was ours.
+        #
+        # The middle of the desktop is where no dock, panel or button is on any of the twelve
+        # installers. The pointer still travels, so the session still cannot blank.
+        await vm.move(frame.width // 2, frame.height // 2)
         # = A PAGE MATCH ONLY COUNTS AT 1920x1080 =========================================
         #
         # MEASURED on run 46437775628, pearos 26 seconds in: `language` matched at 0.0237 while
