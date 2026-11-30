@@ -96,8 +96,13 @@ CONFIRM_RECT = (720, 470, 1145, 705)
 # confirmation's own `今すぐインストール(S)` is at (1024,610).
 # THE LIVE DESKTOP'S `Launch installer`, at the centre of its pill - see the note at its use.
 LAUNCH_INSTALLER = (960, 747)
-# THE HELLO WINDOW'S OWN CLOSE BUTTON, top-right of its title bar.
-HELLO_CLOSE = (1339, 100)
+# THE HELLO WINDOW'S OWN CLOSE BUTTON, MEASURED TWICE BECAUSE IT MOVES WITH THE WINDOW'S HEIGHT.
+#
+# On the local pod the Hello window's title bar was near the top of the screen and its X was at
+# (1339,100). MEASURED on run 46331117060's own frame, the same X is at (1337,270) - the window is
+# TALLER there, so its title bar sits lower. Both are tried, because a miss costs one click and a
+# window left open in front of the wizard is what made this leg's pictures unusable.
+HELLO_CLOSE = ((1339, 100), (1337, 270))
 # THE BUTTON BAR, MEASURED ON A FRAME WHERE THE WIZARD IS ACTUALLY IN FRONT.
 #
 # MEASURED on the local pod, re-walked with the CachyOS Hello window CLOSED: the bar's three pills
@@ -361,7 +366,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # comparing WAS mostly the Hello window, and the Next it clicked was behind it. Closing
             # Hello is what puts the wizard in front.
             log_step("  closing the CachyOS Hello window")
-            await click_at(vm, HELLO_CLOSE, settle=3.0)
+            for point in HELLO_CLOSE:
+                await click_at(vm, point, settle=1.5)
+            await asyncio.sleep(2 * SETTLE_SCALE)
             try:
                 async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
                     await wait_for_page(step, vm, "welcome", work)
