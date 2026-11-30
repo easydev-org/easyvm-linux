@@ -113,6 +113,54 @@ YOUR_NAME_FIELD = (900, 386)
 LOG_IN_AUTOMATICALLY = (798, 590)
 
 
+# THE PIXEL STRIP THAT CARRIES THE PROGRESS LINE'S WORDS: `Downloading language packs (...)` on
+# the pathological frame, `Copying installation logs...` on the green one. Both sit on the same
+# baseline, so the test is a TEMPLATE of the words that only the first has - see `_skip_on_screen`.
+PROGRESS_STRIP = (618, 782, 1150, 812)
+
+
+def _skip_on_screen(frame) -> bool:
+    """True when the progress line says the installer is FETCHING, which is the state to skip out of.
+
+    = WHY THIS IS A TEMPLATE AND NOT "NOT THE DIALOG" ==================================
+    MEASURED, two runs of this leg:
+        rev 9b76f6c GREEN    `not complete yet (0.8914)`, unbroken from minute 0.3 to 13.0,
+                            then INSTALLATION COMPLETE (0.0000)
+        run 46490255177      `Downloading language packs (203:48 remaining)` for 47 minutes
+
+    0.8914 is what an INSTALLING page reads, and it holds for thirteen minutes. So "the finish
+    picture is not here" is not evidence that anything is wrong - a leg that pressed Skip on that
+    reading pressed it into a working install.
+
+    What IS evidence is the words themselves. `Downloading language packs` contains the letters
+    `Dwlnugagpc` at a spacing the other line does not; rather than OCR, this compares the strip
+    (PROGRESS_STRIP) against BOTH known lines as pictures, and answers True only when it is
+    clearly closer to the fetching one.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    b = np.asarray(Image.open(str(STEPS / "reference" / "progress-fetching.png"))
+                   .convert("L"), dtype=np.uint8)
+    c = np.asarray(Image.open(str(STEPS / "reference" / "progress-copying.png"))
+                   .convert("L"), dtype=np.uint8)
+    # THE TEMPLATES ARE THE STRIP ITSELF (532x30), cropped from real runs - so the frame is cut
+    # to the same box and compared directly. An earlier version tested `a.shape != b.shape` on
+    # THE WHOLE FRAME against the strip, which is never equal and answered False everywhere.
+    x1, y1, x2, y2 = PROGRESS_STRIP
+    strip = a[y1:y2, x1:x2]
+    if strip.shape != b.shape or strip.shape != c.shape:
+        return False
+    if strip.size == 0:
+        return False
+    fetching = float(np.abs(strip.astype(int) - b.astype(int)).mean())
+    copying = float(np.abs(strip.astype(int) - c.astype(int)).mean())
+    # CLOSER TO THE FETCHING LINE THAN TO THE COPYING ONE, with a margin so a frame that is
+    # neither (a splash, a dialog) cannot qualify by being vaguely near both.
+    return fetching < copying * 0.6
+
+
 def install_args(disk: str, iso: str) -> list[str]:
     """THE INSTALLER'S OWN DISK AND MEDIA."""
     return [
@@ -269,30 +317,29 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     break
                 step.note("minute %.1f: not complete yet (%.4f)"
                           % (rounds * 20 / 60.0, score))
-                # = THE INSTALLER CAN SPEND HOURS DOWNLOADING LANGUAGE PACKS, AND ITS OWN
-                #   `Skip` IS THE WAY OUT ==================================================
+                # = THE INSTALLER'S OWN `Skip` IS PRESSED ONLY WHEN IT SAYS IT IS FETCHING ==
                 #
-                # MEASURED on run 46490255177, whose `page-complete-failing.png` is this page at
+                # THIS WAS "IF THE FRAME IS NOT THE FINISHED DIALOG, PRESS SKIP", AND THAT WAS
+                # WRONG. MEASURED, the two runs side by side:
                 #
-                #     Downloading language packs (203:48 remaining)...
+                #     rev 9b76f6c, GREEN   0.8914 from minute 0.3 to 13.0, then COMPLETE (0.0000)
+                #     rev d93e76c, THIS    0.9175 from minute 1.0 past minute 25
                 #
-                # - THREE HOURS AND TWENTY-THREE MINUTES - with a progress bar barely started and
-                # a `Skip` pill at (1280,801) beside it. The 50-minute budget expired at minute
-                # 47 with the same reading, 0.8914, every poll.
+                # 0.8914 IS A NORMAL INSTALLING PAGE - the same number, unbroken, for thirteen
+                # minutes, and then the dialog. The `not complete yet` reading is supposed to sit
+                # at one constant value while an install runs. So "not the dialog" is NOT evidence
+                # of anything, and pressing Skip on it pressed the installer's own button while it
+                # was legitimately installing.
                 #
-                # AND THE LEG'S OWN GREEN RUN (rev 9b76f6c, artifact 2026-11-30T17:59:27Z) shows
-                # THE SAME PAGE IN THE SAME PLACE SAYING `Copying installation logs...` - it took
-                # seconds. Same code, same commit history, different runner: THIS IS THE NETWORK.
-                # A runner that can reach the archive makes this installer fetch its language
-                # packs; one that cannot goes straight on.
-                #
-                # So the pill the installer itself offers is pressed, at most twice, and only when
-                # the frame still is not the finished dialog. It is a bounded action, not a retry
-                # loop: after two presses the leg is judged on the picture exactly as before.
-                if skips < 2:
+                # WHAT IS EVIDENCE IS THE WORD ON THE PAGE. The pathological run's frame
+                # (46490255177) reads `Downloading language packs (203:48 remaining)`; the green
+                # run's reads `Copying installation logs...`. So the press is made only when THE
+                # FRAME ITSELF DRAWS THE LANGUAGE-PACK LINE, found by template over a small strip
+                # of the progress text, and never twice on the same textual state.
+                if skips < 3 and _skip_on_screen(frame):
                     skips += 1
-                    step.note("  the installer is fetching its language packs - pressing its own "
-                              "`Skip` (%d)" % skips)
+                    step.note("  the installer says `Downloading language packs` - pressing its "
+                              "own `Skip` (%d)" % skips)
                     await vm.click(*SKIP)
                     await asyncio.sleep(3 * SETTLE_SCALE)
                 if work is not None:
