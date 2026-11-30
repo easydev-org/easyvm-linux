@@ -69,6 +69,20 @@ def one_picture(frame, reference: pathlib.Path, rect, *, threshold: float = PIXE
     return frame.differs_from(str(reference), rect, threshold=threshold)
 
 
+def _blank(frame) -> bool:
+    """True when the frame has drawn essentially nothing - a blanked or still-blacking session.
+
+    A page can be dark (pearos' language card is) but never empty: text and a widget outline always
+    light some pixels. MEASURED: a drawn pearos card keeps 0.005 of the frame above 20/255, a black
+    1920x1080 frame 0.000, and the light pages of the other eleven legs 0.9.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float((a > 20).mean()) < 0.001
+
+
 _closest: dict = {}
 
 
@@ -124,6 +138,31 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
             await step.sleep(poll)
             continue
         frame = await vm.screenshot()
+        # = A BLANK FRAME IS NOT A PAGE, HOWEVER CLOSE A PICTURE SAYS IT IS ===============
+        #
+        # MEASURED on pearos run 46486861047, and it is the reason that leg never got past its
+        # third page:
+        #
+        #     a PURE BLACK 1920x1080 frame against pearos' `page-language.png`  ->  0.0076
+        #     the threshold is                                                    0.01
+        #
+        # pearos' language card and its recovery chooser are DARK PAGES - lit pixels above 20 are
+        # 0.5% and 2.7% of the frame - so a screen that has drawn nothing at all is closer to the
+        # picture than a different page would be. The leg therefore declared `language` reached
+        # while the session was still black, pressed its arrow into nothing, and spent the rest
+        # of the run waiting for `recovery` at 0.3691 (the desktop, the installer having exited).
+        #
+        # The eleven other legs never showed this because their pictures are LIGHT pages (0.9 of
+        # the frame is lit), where a black frame is nowhere near. The rule is not "pearos is dark":
+        # it is that A BLANK FRAME DRAWS NO PAGE, and no picture can be evidence about one. The
+        # test is on the FRAME, so it needs no per-leg number and cannot be wrong for a page.
+        #
+        # MEASURED: a drawn pearos card has 0.005 of its pixels above 20 and a black one 0.000;
+        # the gate at 0.001 sits between them, and every other leg's pages are far above it.
+        if await asyncio.to_thread(_blank, frame):
+            step.note("the screen is blank (nothing drawn) - not comparing it to a page")
+            await step.sleep(poll)
+            continue
         score = await asyncio.to_thread(diff, frame)
         if score <= PAGE_THRESHOLD:
             step.note("at page %r (%.4f differs)" % (name, score))
