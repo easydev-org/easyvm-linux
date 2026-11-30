@@ -307,7 +307,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             seconds = OPTIONAL_PAGE_BUDGET if optional else PAGE_BUDGET
             try:
                 async with budget(seconds, "the %s page" % page) as step:
-                    walk.wait_for_page(step, vm, page, lambda f: diff_from(f, page), work)
+                    # AWAITED. Without it this "wait" returned at once and the click that followed
+                    # went to a page that had not been drawn yet - the RuntimeWarning
+                    # `coroutine 'wait_for_page' was never awaited` in run 46487361263 is the proof,
+                    # and it is why `summary` was compared to whatever was on screen.
+                    await walk.wait_for_page(step, vm, page, lambda f: diff_from(f, page), work)
             except StepTimeout:
                 if not optional:
                     raise
@@ -392,7 +396,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("12 - time zone (the installer's own choice, page judged by its title)")
         async with budget(PAGE_BUDGET, "the time-zone page") as step:
             await vm.click(*NEXT)
-            walk.wait_for_page(step, vm, "timezone", lambda f: diff_from(f, "timezone"), work)
+            await walk.wait_for_page(step, vm, "timezone", lambda f: diff_from(f, "timezone"), work)
 
         log_step("13 - ready to install (summary)")
         async with budget(PAGE_BUDGET, "the summary page") as step:

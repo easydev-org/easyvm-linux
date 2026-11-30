@@ -656,6 +656,43 @@ def test_a_deleted_name_is_not_left_called() -> None:
     assert True
 
 
+def test_every_wait_for_page_is_awaited() -> None:
+    """A COROUTINE THAT IS NEVER AWAITED RETURNS AT ONCE, SO THE WAIT DOES NOT HAPPEN.
+
+    = MEASURED, AND IT COST UBUNTU A RUN ================================================
+
+    ubuntu run 46487361263 printed, in its own log:
+
+        RuntimeWarning: coroutine 'wait_for_page' was never awaited
+          walk.wait_for_page(step, vm, "timezone", ...)
+
+    Two call sites - the twelve-page wizard loop and the timezone page - were missing `await`. So
+    every "wait for this page" returned in the same instant, and the `Next` that followed was
+    pressed at whatever was on screen: the leg reached `disk`, chose `Erase disk`, and then went
+    straight through encryption and account without ever seeing them. Six minutes later it was
+    "waiting for 'summary'" at a frame that was MANUAL PARTITIONING.
+
+    The same fault was in mx (its three-page loop) and endeavour (its wizard wait). mx had been
+    PASSING because a 1.5-second sleep after each click happened to cover the page arrival - a
+    test that passes for a reason nobody wrote down.
+
+    THIS IS A STATIC CHECK: `ast.Call` to `wait_for_page` whose parent is not an `Await`.
+    """
+    missing = []
+    for d in LEGS:
+        path = HERE / d / "steps/install.py"
+        tree = ast.parse(path.read_text(), filename=str(path))
+        awaited = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Await):
+                awaited.add(id(node.value))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "wait_for_page" and id(node) not in awaited):
+                missing.append("%s:%d wait_for_page is not awaited" % (d, node.lineno))
+    assert not missing, "\n    ".join(["a wait that does not wait:"] + missing)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
