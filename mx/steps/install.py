@@ -69,15 +69,20 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
 # = THE TOP 110 PIXELS ARE THE INSTALLER'S PROGRESS BAR, AND THE PROGRESS BAR MOVES ==========
 #
-# MEASURED on run 46371772899, from a frame it uploaded: at the `swap` page the installer was
-# ALREADY 46% THROUGH `Copying new system`. The uploaded frame and this leg's `page-swap.png`
-# differ by 0.0105 over (314,190)-(1578,932) - one two-thousandth over the threshold - AND THE
-# DIFFERENCE IS ENTIRELY IN ROWS 258..285: the `Installation in progress` strip at the top of
-# the window, whose fill width is the percentage. Everything below it is identical.
+# THIS INSTALLER PAUSES FOR INPUT WHILE IT WORKS, so its pages are pictures of an install in
+# progress: MEASURED on run 46371772899, at the `swap` page it was ALREADY 46% THROUGH
+# `Copying new system`. The uploaded frame and this leg's `page-swap.png` differ by 0.0105 over
+# (314,190)-(1578,932) - one two-thousandth over the threshold - AND THE DIFFERENCE IS ENTIRELY
+# IN ROWS 258..285: the `Installation in progress` strip, whose fill width is the percentage.
+# Everything below it is identical.
 #
-# A page picture cannot hold a progress bar, so the bar is not part of the comparison. MEASURED
-# from row 300 down: the same real frame matches its picture at 0.0000, and the closest two
-# different pages of this leg are 0.0307 apart.
+# THAT MAKES THE STRIP A PART OF THE PICTURE THAT CAN NEVER MATCH, for any captured frame: the
+# bar is the installer's own state, not the page's content, and it moves between any two
+# moments. It is not that these pictures are the wrong moment - a pause page IS the moment it
+# appears - it is that the bar is not the page.
+#
+# So the comparison starts below it. MEASURED from row 300 down: the same real frame matches its
+# picture at 0.0000, and the closest two different pages of this leg are 0.0307 apart.
 PAGE_RECT = (314, 300, 1578, 932)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
