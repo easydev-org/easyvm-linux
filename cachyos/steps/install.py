@@ -235,6 +235,43 @@ def install_args(disk: str, iso: str) -> list[str]:
 #
 # Qt centres its window in the desktop's WORK AREA, and a runner's work area is not the one these
 # pictures were taken on. A coordinate copied from a picture is therefore only correct on the machine
+# = THE WINDOW'S OWN TOP EDGE, MEASURED ON EVERY FRAME ====================================
+#
+# THIS WAS DELETED IN THE "ONE CLICK STYLE" REFACTOR AND THAT WAS WRONG FOR THIS LEG. Its green
+# build - rev 50a8d27, artifact linux-cachyos 2026-11-30T11:39:25Z - used this offset, and the
+# run after it was deleted fails at the FIRST button:
+#
+#     [17:42:25] === 1 - welcome
+#     [17:45:30] ===   attempt 1: the button area changed 0.1105
+#     [17:45:30] ===   the wizard is not up; clicking Launch installer again
+#
+# - a click that does something (0.1105 = something changed) but does not open the wizard, which
+# is what a press landing on the desktop behind the Hello window does. The saved frame is
+# FIREFOX with four tabs, so the press went to something that is not Hello at all.
+#
+# The other legs click absolute points because their windows do not move; THIS window does, and
+# its own pictures show the top edge at y 311 while a runner's frame can differ.
+REFERENCE_WINDOW_TOP = 311
+
+
+def _window_top(image) -> int:
+    """The first row of the installer's light panel in THIS frame, or REFERENCE_WINDOW_TOP."""
+    import numpy as np
+    a = np.asarray(image.convert("L"), dtype=float)
+    band = (a > 200)[:, 560:1360]
+    rows = np.where(band.sum(axis=1) > 600)[0]
+    return int(rows.min()) if len(rows) else REFERENCE_WINDOW_TOP
+
+
+async def press(vm, point, settle: float = 0.0) -> None:
+    """Click a point in the REFERENCE's coordinates, shifted by this frame's window."""
+    if settle:
+        await asyncio.sleep(settle * SETTLE_SCALE)
+    frame = await vm.screenshot()
+    top = await asyncio.to_thread(_window_top, frame.image)
+    await vm.click(point[0], point[1] + (top - REFERENCE_WINDOW_TOP))
+
+
 def _sidebar_of(image, sidebar_rect):
     """The sidebar's own pixels, flattened - what "which step is highlighted" is asked of."""
     import numpy as np
@@ -449,7 +486,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # press at (960,747) did not reach Hello at all. Pressing Hello's title bar FIRST is
             # what makes the button's own coordinate mean something - the same raise that fixed
             # anduinos' disk row and popos' account card.
-            await vm.click(*LAUNCH_INSTALLER)
+            await press(vm, LAUNCH_INSTALLER)
             # = THE HELLO WINDOW STAYS ON TOP, AND THAT IS WHAT MADE EVERY PAGE UNREACHABLE ==
             #
             # MEASURED on the local pod, re-walked to collect this leg's pictures: `Launch installer`
@@ -476,7 +513,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # and its actions.
             log_step("  closing the CachyOS Hello window")
             for point in HELLO_CLOSE:
-                await vm.click(*point)
+                await press(vm, point)
             await asyncio.sleep(2 * SETTLE_SCALE)
             try:
                 async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
