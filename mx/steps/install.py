@@ -182,8 +182,33 @@ async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
 
 
 async def click_next(vm: AsyncEasyVM, point=NEXT) -> None:
-    await vm.click(*point)
-    await asyncio.sleep(1.0 * SETTLE_SCALE)
+    """Press Next and CONFIRM that the page changed, up to three times.
+
+    = "CLICKED" IS NOT "MOVED", AND THIS LEG PAID FOR THAT ==============================
+
+    This used to click once and sleep a second. MEASURED on run 46381859168: the account page was
+    reached at 0.0096 (its own picture is a picture of INSTALLATION IN PROGRESS, not of the empty
+    form - see the note there), the fields were typed, `Next` was pressed, and the screen NEVER
+    CHANGED. The leg then waited fifty minutes for `Installation complete` at a constant 0.1844,
+    which is the frame it had been on since the click.
+
+    A click that lands nowhere and a click that lands are indistinguishable from the caller's
+    side unless the caller LOOKS. This looks: it takes the frame before the click, presses, and
+    checks that the window has moved before returning. If it has not, it presses again - a
+    button that is disabled on the first press (because a field was still settling) is enabled by
+    the second, and one that was already handled simply shows a changed page.
+    """
+    previous = await vm.screenshot()
+    for attempt in (1, 2, 3):
+        await vm.click(*point)
+        await asyncio.sleep(1.5 * SETTLE_SCALE)
+        now = await vm.screenshot()
+        moved = await asyncio.to_thread(
+            lambda: now.differs_from_frame(previous, PAGE_RECT, threshold=PIXEL_THRESHOLD))
+        if moved > PAGE_THRESHOLD:
+            return
+        log_step("  the page did not change after Next (attempt %d, %.4f)" % (attempt, moved))
+        previous = now
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
