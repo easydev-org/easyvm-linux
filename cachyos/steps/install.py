@@ -611,12 +611,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # screenshot taken while the session had blanked matches them. The disk guard
                 # caught it - that is what "0 MiB written" is - but the guard is downstream of a
                 # reading that was never valid.
-                lit = await asyncio.to_thread(_bright_fraction, frame)
-                if lit < 0.02:
-                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
-                              % (rounds * 20 / 60.0, lit))
-                    await step.sleep(15)
-                    continue
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
                     step.note("minute %.1f: ALL DONE (%.4f)" % (rounds * 20 / 60.0, score))

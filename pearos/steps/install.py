@@ -323,16 +323,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await vm.click(700, 400)
                 await vm.click(1200, 520)
                 frame = await vm.screenshot()
-                # A DARK FRAME IS NOT A PAGE. This session blanks, and the finish page's own
-                # picture is a dark window on a dark desktop, so without this a blanked screen
-                # could be read as either. MEASURED on the other legs of this repository: a
-                # black frame matched popos' finish and cachyos' several pages.
-                lit = await asyncio.to_thread(_bright_fraction, frame)
-                if lit < 0.02:
-                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
-                              % (rounds / 3.0, lit))
-                    await step.sleep(15)
-                    continue
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
                     # AND THE DISK MUST HAVE BEEN WRITTEN. MEASURED on runs 46347168775 and

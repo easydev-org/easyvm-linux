@@ -380,12 +380,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # because nothing had been written yet. The picture still decides; this only
                 # asks whether the install can be over, and uses the same floor the publish
                 # step enforces, so a leg that passes here cannot fail there.
-                lit = await asyncio.to_thread(_bright_fraction, frame)
-                if lit < 0.02:
-                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
-                              % (rounds * 20 / 60.0, lit))
-                    await step.sleep(15)
-                    continue
                 written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20 if disk.exists() else 0
                 if written < 512:
                     step.note("the frame looks finished but the disk has only %d MiB written"

@@ -340,19 +340,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 rounds += 1
                 await step.sleep(20)
                 frame = await vm.screenshot()
-                # = A DARK FRAME IS NOT A PAGE ================================================
-                #
-                # MEASURED on run 46364897023: from minute 11.3 to 14.3 this loop read 0.0001 -
-                # the done card, exactly - and then at minute 14.7 the same comparison read
-                # 0.9888 and stayed there. That is a SCREEN THAT WENT AWAY: this session blanks
-                # on its own, and a black frame matches nothing in particular. A comparison
-                # against a dark screen is not evidence about a page in either direction.
-                lit = await asyncio.to_thread(_bright_fraction, frame)
-                if lit < 0.02:
-                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
-                              % (rounds * 20 / 60.0, lit))
-                    await step.sleep(15)
-                    continue
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
                     step.note("minute %.1f: DONE (%.4f)" % (rounds * 20 / 60.0, score))

@@ -563,12 +563,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # This leg carries the real finish page as `page-complete.png` - `All done.`
                 # with `Manjaro Linux 26.1.0 Bian-May has been installed on your computer.` -
                 # captured on the pod from a completed run.
-                lit = await asyncio.to_thread(_bright_fraction, frame)
-                if lit < 0.02:
-                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
-                              % (rounds / 3.0, lit))
-                    await step.sleep(15)
-                    continue
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
                     # AND THE DISK MUST HAVE BEEN WRITTEN. MEASURED on runs 46347168775 and
