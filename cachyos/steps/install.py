@@ -78,21 +78,22 @@ PAGE_RECT = (380, 210, 1900, 900)
 # The sidebar names each step and highlights the current one; it does not scroll, and it is the one
 # part of this window whose content cannot vary with a locale. Over (400,300)-(540,800) the closest
 # two different pages are 0.0193 apart.
-# THE WINDOW'S CONTENT, STARTING BELOW WHERE THE HELLO WINDOW CAN EVER REACH.
+# THE WINDOW'S CONTENT, MEASURED AGAINST A FRAME THAT ACTUALLY CAME FROM A RUNNER.
 #
-# MEASURED, twice, and the second measurement is the one that settles it:
+# MEASURED on run 46334247925's own location frame, which is the first time this leg has had a
+# reference taken from the SAME conditions the runner runs in:
 #
-#   (420,290)-(1500,850)  CI-welcome 0.0143  (FAILS: Hello's bottom border lies across the
-#                                             installer's title bar in a runner's frame)
-#   (420,420)-(1500,850)  CI-welcome 0.0025  (passes with a fourfold margin)
+#     the runner's location frame against every OTHER reference: 0.5124 or more
+#     the closest two different pages among the references:      0.0277
 #
-# AND THE PAGES STAY APART AT THAT RECTANGLE: the closest two different ones are 0.0284.
+# THE EARLIER FAILURES WERE NOT A THRESHOLD PROBLEM. The reference had been cut from a hand run that
+# picked TOKYO, while a runner's IP says DENVER; over (420,420)-(1500,850) that difference alone was
+# 0.0222, which is LARGER than the gap between any two different pages of this medium (0.0284 at
+# best). A test cannot be tighter than the thing it is measuring.
 #
-# The top of this window is exactly where the CachyOS Hello window's own bottom edge falls on a
-# runner, and that edge is not in this leg's pictures. Starting at y=420 - below the installer's
-# title bar and its first heading, and below anything Hello can cover - makes the comparison
-# independent of whether Hello was closed, which is what it should have been all along.
-CONTENT_RECT = (420, 420, 1500, 850)
+# The location picture is now the runner's own frame - page in its INITIAL state, time zone as the
+# installer chose it - which is exactly what a reference is supposed to be.
+CONTENT_RECT = (410, 300, 1510, 770)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 # AND THE CONFIRMATION IS COMPARED OVER ITS OWN BOX, like endeavour's. Measured: the dialog spans
