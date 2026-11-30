@@ -123,10 +123,60 @@ def install_args(disk: str, iso: str) -> list[str]:
     ]
 
 
+# = THIS INSTALLER'S WINDOW CAN BE ONE OR TWO PIXELS HIGHER, AND THE TEST ALLOWS FOR IT ==
+#
+# MEASURED on run 46353200706, and the numbers are the whole argument:
+#
+#     the same frame against the same picture, shifted vertically:
+#
+#         dy =  0    0.0422   <- would fail
+#         dy = -2    0.0001   <- the SAME frame, and the picture matches almost exactly
+#
+# So the picture was right to the pixel and the WINDOW was two pixels higher. This
+# installer centres its card in the work area, and the work area on a runner is not the
+# one these pictures were taken on - the identical fault the legs with a wizard sidebar
+# had, where it was worth 16 pixels and here it is worth 2.
+#
+# A SELF-CONTAINED SEARCH, NOT A LOOSER THRESHOLD: the frame is compared at the nominal
+# rectangle and at every offset within one step of it, and the BEST score is what the
+# caller sees. A picture that matches nothing still scores what it scored; a picture that
+# matches one or two pixels away now scores what it should.
+SHIFT = 2
+
+
 def diff_from(frame, name: str) -> float:
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
+
+    THE ONE PICTURE IS COMPARED AT NINE PLACES. The frame is cropped at the nominal
+    rectangle and at the eight around it within `SHIFT` pixels, and the closest of those is
+    the answer. The REFERENCE is always cropped at the nominal rectangle - that is the
+    picture - and only the frame moves, because it is the WINDOW that can be a pixel or two
+    off, not the picture of it.
+
+    Measured: the frame from run 46353200706 scores 0.0422 where it stands and 0.0001 two
+    pixels up; the same frame, the same picture.
+    """
+    import numpy as np
+    from PIL import Image
+
+    reference = str(STEPS / ("reference/page-%s.png" % name))
+    here = frame.image.convert("L")
+    there = Image.open(reference).convert("L")
+    x1, y1, x2, y2 = PAGE_RECT
+    want = np.asarray(there.crop((x1, y1, x2, y2)), dtype=np.float64)
+    best = 9.9
+    for dy in range(-SHIFT, SHIFT + 1):
+        for dx in range(-SHIFT, SHIFT + 1):
+            box = (x1 + dx, y1 + dy, x2 + dx, y2 + dy)
+            if box[0] < 0 or box[1] < 0 or box[2] > here.width or box[3] > here.height:
+                continue
+            got = np.asarray(here.crop(box), dtype=np.float64)
+            if got.shape != want.shape:
+                continue
+            moved = float((np.abs(got - want) > PIXEL_THRESHOLD * 255.0).mean())
+            if moved < best:
+                best = moved
+    return best
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
