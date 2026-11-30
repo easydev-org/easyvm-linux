@@ -178,6 +178,42 @@ async def press(vm: AsyncEasyVM, point) -> None:
     await vm.click(point[0], point[1] + (top - REFERENCE_WINDOW_TOP))
 
 
+def _sidebar_of(image, sidebar_rect):
+    """The sidebar's own pixels, flattened - what "which step is highlighted" is asked of."""
+    import numpy as np
+    a = np.asarray(image.convert("L"), dtype=float)
+    return a[sidebar_rect[1]:sidebar_rect[3], sidebar_rect[0]:sidebar_rect[2]]
+
+
+async def advance(vm: AsyncEasyVM, point, sidebar_rect=SIDEBAR_RECT) -> None:
+    """Click a page's Next AND SEE THE SIDEBAR MOVE, retrying when the click did not take.
+
+    = A CLICK THAT DOES NOT MOVE THE SIDEBAR DID NOT LAND ==============================
+    #
+    # MEASURED on run 46325448327: the wizard had been reached - welcome passed at 0.0000 - and the
+    # leg then sat on the WELCOME page for its whole location budget (0.0492), with the sidebar still
+    # highlighting `Welcome`. Next's own pixels in that frame are IDENTICAL to the reference's (mean
+    # 48.9 against 49.1, 3.8% bright against 4.4%), so it was enabled and drawn normally: THE PRESS
+    # ITSELF WAS LOST, the same fault endeavour's launch row had.
+    #
+    # The sidebar is the witness: it highlights the current step, does not scroll, and cannot vary
+    # with a locale. "Did the click work" is a question about one small band.
+    """
+    import numpy as np
+    for attempt in (1, 2, 3):
+        before = await asyncio.to_thread(
+            _sidebar_of, (await vm.screenshot()).image, sidebar_rect)
+        await press(vm, point)
+        await asyncio.sleep(3 * SETTLE_SCALE)
+        now = await asyncio.to_thread(
+            _sidebar_of, (await vm.screenshot()).image, sidebar_rect)
+        moved = float((np.abs(now - before) > 0.15 * 255).mean())
+        if moved > 0.01:
+            return
+        log_step("  the sidebar did not move after click attempt %d (%.4f)" % (attempt, moved))
+    log_step("  the sidebar never moved after three clicks")
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     rect = CONFIRM_RECT if name == "confirm" else SIDEBAR_RECT
@@ -315,36 +351,36 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("2 - location (set the numbers/dates locale to en_US)")
         async with budget(PAGE_BUDGET, "the location page") as step:
-            await press(vm, NEXT)
+            await advance(vm, NEXT)
             await wait_for_page(step, vm, "location", work)
             await _set_locale_english(vm, step)
-        await press(vm, NEXT)
+        await advance(vm, NEXT)
 
         log_step("3 - keyboard")
         async with budget(PAGE_BUDGET, "the keyboard page") as step:
             await wait_for_page(step, vm, "keyboard", work)
-        await press(vm, NEXT)
+        await advance(vm, NEXT)
 
         log_step("4 - bootloader (Limine, the installer's own choice)")
         async with budget(PAGE_BUDGET, "the bootloader page") as step:
             await wait_for_page(step, vm, "bootloader", work)
-        await press(vm, NEXT)
+        await advance(vm, NEXT)
 
         log_step("5 - partitions: choose Erase disk (btrfs, the installer's default)")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
             await wait_for_page(step, vm, "partitions", work)
         await click_at(vm, ERASE_DISK_RADIO, settle=2.0)
-        await press(vm, NEXT)
+        await advance(vm, NEXT)
 
         log_step("6 - desktop (Plasma, the installer's default)")
         async with budget(PAGE_BUDGET, "the desktop page") as step:
             await wait_for_page(step, vm, "desktop", work)
-        await press(vm, NEXT)
+        await advance(vm, NEXT)
 
         log_step("7 - packages (its own four groups, left ticked)")
         async with budget(PAGE_BUDGET, "the packages page") as step:
             await wait_for_page(step, vm, "packages", work)
-        await press(vm, NEXT)
+        await advance(vm, NEXT)
 
         # = USERS: ONE CLICK, THEN TAB ===================================================
         log_step("8 - users")
@@ -361,7 +397,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await vm.key("backspace")
             await vm.type(value)
             await asyncio.sleep(1.2 * SETTLE_SCALE)
-        await press(vm, NEXT)
+        await advance(vm, NEXT)
 
         log_step("9 - summary: Install, then the confirmation's own Install Now")
         async with budget(PAGE_BUDGET, "the summary page") as step:
