@@ -119,7 +119,26 @@ CONFIRM_RECT = (720, 470, 1145, 705)
 # That band is everything under the map: the `Region:` and `Zone:` selects and the two lines
 # that say what the language and the numbers/dates locale will be set to. THE POLICY IS TO
 # ACCEPT THE INSTALLER'S OWN ZONE, so the map cannot be part of the test.
-LOCATION_RECT = (410, 645, 1510, 790)
+# AND IT STILL INCLUDED THE REGION/ZONE DROPDOWNS, WHICH MOVE WITH THE RUNNER'S IP.
+#
+# MEASURED on run 46386128898: the frame this leg stopped on was a PERFECT English location page
+# with both locale lines reading `American English (United States)` - and it compared at 0.0102,
+# one five-hundredth over the threshold. The uploaded frame and this leg's picture differ in
+# exactly two places:
+#
+#     the picture   Region: Asia      Zone: Shanghai
+#     the runner    Region: America   Zone: Los Angeles
+#
+# - the map's zone is chosen FROM THE RUNNER'S IP, and so are the two selects under it. That was
+# the very thing this rectangle was introduced to keep out, and (410,645)-(1510,790) starts at
+# 645, which is the row the selects are on.
+#
+# THE TWO LOCALE LINES ARE WHAT THIS PAGE ACTUALLY ASSERTS, and they are the same on every
+# runner. MEASURED over them alone - (410,695)-(1400,775):
+#
+#     the failing frame against the picture   0.0000
+#     the picture against every other page    0.0413 or more
+LOCATION_RECT = (410, 695, 1400, 775)
 
 # THE BOTTOM BAR, MEASURED off this installer's own frames. Every page's `次へ(N)` sits at
 # (1360,788); Summary's `インストール` sits lower and further right at (1376,880); and the
