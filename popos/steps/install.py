@@ -173,6 +173,32 @@ def diff_from(frame, name: str) -> float:
 
 
 
+async def select_and_wait(vm, step, name: str, diff, work=None) -> None:
+    """Click `Select`, and if the card does not change, click again.
+
+    = MEASURED ON THE POD, AND IT IS WHY THIS EXISTS ==================================
+
+    The whole chain works when nothing is swallowed: `Select` on the language card lands on
+    `Keyboard Layout` (0.0003 against its picture), the next lands on `Input Language` (0.0000),
+    and so on. MEASURED on run 504e742 IN CI: the fourth card read a constant 0.2139 and the
+    uploaded frame is AN EMPTY TEXT EDITOR OVER THE DESKTOP - the installer had lost the screen
+    entirely, which is what a click landing outside the card does.
+
+    A click that arrives while a card is still fading in is dropped, and this installer's cards
+    are 300 ms animations. So the click is repeated until the NEXT card's picture appears; the
+    picture is the proof, and there is no other.
+    """
+    for attempt in (1, 2, 3):
+        await vm.click(*SELECT)
+        try:
+            async with budget(15, "the %s card (attempt %d)" % (name, attempt)) as probe:
+                await walk.wait_for_page(probe, vm, name, diff, work)
+            return
+        except StepTimeout:
+            log_step("  the `Select` click did not change the card (attempt %d)" % attempt)
+    raise SystemExit("three `Select` clicks did not open the %r card" % name)
+
+
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     disk = work / "disk.raw"
     iso = work / "popos.iso"
@@ -241,24 +267,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("2 - region (`United States` is already first)")
         async with budget(PAGE_BUDGET, "the region card") as step:
-            await vm.click(*SELECT)
-            await walk.wait_for_page(step, vm, "region", lambda f: diff_from(f, "region"), work)
+            await select_and_wait(vm, step, "region", lambda f: diff_from(f, "region"), work)
 
         log_step("3 - keyboard (`English (US)` is already the layout)")
         async with budget(PAGE_BUDGET, "the keyboard card") as step:
-            await vm.click(*SELECT)
-            await walk.wait_for_page(step, vm, "keyboard", lambda f: diff_from(f, "keyboard"), work)
+            await select_and_wait(vm, step, "keyboard", lambda f: diff_from(f, "keyboard"), work)
 
         log_step("4 - input language (`Default`)")
         async with budget(PAGE_BUDGET, "the input language card") as step:
-            await vm.click(*SELECT)
-            await walk.wait_for_page(step, vm, "input-language", lambda f: diff_from(f, "input-language"), work)
+            await select_and_wait(vm, step, "input-language", lambda f: diff_from(f, "input-language"), work)
 
         # = THE INSTALL TYPE: THE PILL IS GREY UNTIL THE ROW IS CLICKED =================
         log_step("5 - install type: click `Clean Install`, THEN its pill")
         async with budget(PAGE_BUDGET, "the install type card") as step:
-            await vm.click(*SELECT)
-            await walk.wait_for_page(step, vm, "install-type", lambda f: diff_from(f, "install-type"), work)
+            await select_and_wait(vm, step, "install-type", lambda f: diff_from(f, "install-type"), work)
         # MEASURED: the first row is highlighted but not SELECTED, and the pill reads `Next` and
         # does nothing until the row is clicked - after which it becomes a green `Clean Install`.
         await vm.click(*CLEAN_INSTALL_ROW)

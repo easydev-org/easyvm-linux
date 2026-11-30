@@ -313,6 +313,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 chosen = True
                 break
             log_step("  the disk row is not selected yet (press %d) - Next is dimmed" % attempt)
+            if work is not None:
+                try:
+                    (work / "page-disk-unselected.png").write_bytes(frame.png)
+                except OSError:
+                    pass
         if not chosen:
             raise SystemExit("four presses on the disk icon did not light the Next pill, so the "
                              "wizard cannot leave step 4")

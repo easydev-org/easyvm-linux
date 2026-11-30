@@ -514,8 +514,13 @@ def test_every_wait_for_page_call_names_its_page():
             assert len(args) >= 4, "%s:%d: wait_for_page needs (step, vm, name, diff)" % (d, node.lineno)
             assert not isinstance(args[2], ast.Lambda), (
                 "%s:%d: the lambda is in the NAME slot" % (d, node.lineno))
-            assert isinstance(args[3], ast.Lambda), (
-                "%s:%d: the fourth argument must be the comparison lambda" % (d, node.lineno))
+            # THE FOURTH ARGUMENT IS THE COMPARISON: a lambda, or a parameter the caller named
+            # `diff` and passes through (a helper that forwards it, like popos' select_and_wait).
+            fourth = args[3]
+            ok = isinstance(fourth, ast.Lambda) or (
+                isinstance(fourth, ast.Name) and fourth.id in ("diff", "comparison", "compare"))
+            assert ok, ("%s:%d: the fourth argument must be the comparison, not %r"
+                        % (d, node.lineno, ast.dump(fourth)[:40]))
 
 
 def test_every_click_helper_is_called_the_way_it_is_defined():
