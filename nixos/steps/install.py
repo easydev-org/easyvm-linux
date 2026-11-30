@@ -78,7 +78,7 @@ PIXEL_THRESHOLD = 0.15
 
 # THE WIZARD'S BUTTONS. `NEXT` is where every page but Summary puts it; `INSTALL` is seventeen
 # pixels lower, and pressing NEXT's point on Summary does nothing at all.
-NEXT = (1330, 828)
+NEXT = (1330, 844)
 # = `Install` IS AT y 854, AND 846 IS EIGHT PIXELS ABOVE IT ==============================
 #
 # MEASURED on run 46392781293: every page of this leg matched at 0.0000 - including `summary` -
@@ -89,12 +89,12 @@ NEXT = (1330, 828)
 # MEASURED off `page-summary.png`, whose three buttons are `Back`, `Install`, `Cancel` at the
 # bottom right: their labels sit at x 1241, 1327, 1425 and y 854. So the `Install` button's
 # centre is (1328,854).
-INSTALL = (1328, 857)
+INSTALL = (1328, 873)
 
 # THE PARTITIONS PAGE. `Erase disk` is a RADIO whose circle is at (633,379) - the text beside it
 # and the disk icon at x 660 are both part of the same row, and clicking the icon does not select
 # it. MEASURED: three runs clicked (643,355) and (663,379) and left the row unselected.
-ERASE_DISK_RADIO = (633, 390)
+ERASE_DISK_RADIO = (633, 406)
 # ITS FILESYSTEM LISTS ARRIVE AT THE INSTALLER'S OWN DEFAULTS (`ext4`, no swap), and nothing here
 # changes them: this repository keeps the filesystem each installer ships.
 
@@ -123,17 +123,28 @@ ERASE_DISK_RADIO = (633, 390)
 # SO THE CHECKBOX IS TICKED, and the two extra boxes are filled as a fallback in case a later
 # installer version ignores the tick and keeps them. Both are cheap and the page ends with all five
 # boxes agreeing.
+# = EVERY POINT BELOW IS IN THE RUNNER'S FRAME, NOT THE PICTURE'S ==========================
+#
+# MEASURED on run 46471136480, whose uploaded frame is the users page with an EMPTY password box,
+# "Password is too short" beside it, and `Next` grey:
+#
+#     the password boxes are at y 489..508 in that frame - centre 498
+#     this file pressed (724,482) - SIXTEEN PIXELS ABOVE THEM
+#
+# The 16 is `WINDOW_OFFSET`: this window sits 16 rows lower on a runner than in the pictures, and
+# `diff_from` adds it. The CLICKS did not, so they were aimed at where the picture puts each
+# control rather than where the runner does - and the password box took nothing.
 USERS_FIELDS = (
-    ("full name", (724, 366), "VM User"),
-    ("login", (724, 418), "{user}"),
-    ("password", (724, 482), "{password}"),
-    ("repeat password", (928, 482), "{password}"),
+    ("full name", (724, 382), "VM User"),
+    ("login", (724, 434), "{user}"),
+    ("password", (724, 498), "{password}"),
+    ("repeat password", (928, 498), "{password}"),
 )
 # `Use the same password for the administrator account`, which arrives unticked.
-SAME_ROOT_PASSWORD = (630, 515)
+SAME_ROOT_PASSWORD = (630, 531)
 # ITS OWN TWO BOXES, for the case where the tick does not remove them.
-ROOT_PASSWORD = (724, 596)
-ROOT_PASSWORD_REPEAT = (928, 596)
+ROOT_PASSWORD = (724, 612)
+ROOT_PASSWORD_REPEAT = (928, 612)
 
 
 def install_args(disk: str, iso: str) -> list[str]:

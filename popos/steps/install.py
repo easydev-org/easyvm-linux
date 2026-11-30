@@ -188,10 +188,31 @@ async def select_and_wait(vm, step, name: str, diff, work=None) -> None:
     are 300 ms animations. So the click is repeated until the NEXT card's picture appears; the
     picture is the proof, and there is no other.
     """
+    # = THE CARD IS CHECKED BEFORE ANY EXTRA CLICK, AND THE WAIT IS LONG ENOUGH TO PAINT ==
+    #
+    # MEASURED on run 46472432043, and the saved frames settle it:
+    #
+    #     page-keyboard-stuck-1.png   keyboard 0.0013   input-language 0.0846
+    #     page-keyboard-best.png      keyboard 0.0843   input-language 0.0010
+    #
+    # STUCK-1 IS THE KEYBOARD CARD - the first `Select` WORKED. But the probe was 15 seconds and
+    # this card takes longer than that to paint on a runner, so the probe timed out, and the
+    # SECOND `Select` was pressed on a card that was already the one being waited for - so it
+    # moved on to `Input Language`, and from then on the leg waited for a card that had passed.
+    #
+    # Two changes: THE WAIT IS 60 SECONDS (a runner's card can take most of that), and BEFORE
+    # EACH RETRY THE CURRENT FRAME IS CHECKED - if the card has arrived while the last probe was
+    # giving up, that counts, and nothing more is pressed.
     for attempt in (1, 2, 3):
+        if attempt > 1:
+            frame = await vm.screenshot()
+            here = await asyncio.to_thread(diff, frame)
+            if here <= PAGE_THRESHOLD:
+                log_step("  the %s card had already arrived (%.4f) - no further press" % (name, here))
+                return
         await vm.click(*SELECT)
         try:
-            async with budget(15, "the %s card (attempt %d)" % (name, attempt)) as probe:
+            async with budget(60, "the %s card (attempt %d)" % (name, attempt)) as probe:
                 await walk.wait_for_page(probe, vm, name, diff, work)
             return
         except StepTimeout:
