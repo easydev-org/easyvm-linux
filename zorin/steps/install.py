@@ -62,6 +62,11 @@ PAGE_BUDGET = 120
 HANG_BUDGET = 90
 INSTALL_BUDGET = 50 * 60
 
+# THE INSTALLER'S OWN `Skip`, MEASURED OFF RUN 46490255177's FRAME: a light pill whose own edge
+# spans x 1252..1307, y 786..817 - centre (1280,801). It sits beside the progress line while the
+# installer fetches language packs; see the install loop for why that can cost hours.
+SKIP = (1280, 801)
+
 DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
@@ -242,6 +247,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("9 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches Installation Complete") as step:
             rounds = 0
+            skips = 0
             while True:
                 rounds += 1
                 await step.sleep(20)
@@ -263,6 +269,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     break
                 step.note("minute %.1f: not complete yet (%.4f)"
                           % (rounds * 20 / 60.0, score))
+                # = THE INSTALLER CAN SPEND HOURS DOWNLOADING LANGUAGE PACKS, AND ITS OWN
+                #   `Skip` IS THE WAY OUT ==================================================
+                #
+                # MEASURED on run 46490255177, whose `page-complete-failing.png` is this page at
+                #
+                #     Downloading language packs (203:48 remaining)...
+                #
+                # - THREE HOURS AND TWENTY-THREE MINUTES - with a progress bar barely started and
+                # a `Skip` pill at (1280,801) beside it. The 50-minute budget expired at minute
+                # 47 with the same reading, 0.8914, every poll.
+                #
+                # AND THE LEG'S OWN GREEN RUN (rev 9b76f6c, artifact 2026-11-30T17:59:27Z) shows
+                # THE SAME PAGE IN THE SAME PLACE SAYING `Copying installation logs...` - it took
+                # seconds. Same code, same commit history, different runner: THIS IS THE NETWORK.
+                # A runner that can reach the archive makes this installer fetch its language
+                # packs; one that cannot goes straight on.
+                #
+                # So the pill the installer itself offers is pressed, at most twice, and only when
+                # the frame still is not the finished dialog. It is a bounded action, not a retry
+                # loop: after two presses the leg is judged on the picture exactly as before.
+                if skips < 2:
+                    skips += 1
+                    step.note("  the installer is fetching its language packs - pressing its own "
+                              "`Skip` (%d)" % skips)
+                    await vm.click(*SKIP)
+                    await asyncio.sleep(3 * SETTLE_SCALE)
                 if work is not None:
                     try:
                         (work / "page-complete-failing.png").write_bytes(frame.png)
