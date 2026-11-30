@@ -78,21 +78,28 @@ PAGE_RECT = (380, 210, 1900, 900)
 # The sidebar names each step and highlights the current one; it does not scroll, and it is the one
 # part of this window whose content cannot vary with a locale. Over (400,300)-(540,800) the closest
 # two different pages are 0.0193 apart.
-# THE WINDOW'S CONTENT, BELOW THE ONE STRIP THAT IS NOT ALWAYS THE SAME.
+# THE WINDOW'S CONTENT, STARTING BELOW THE CACHYOS HELLO WINDOW'S OWN BOTTOM EDGE.
 #
-# MEASURED on run 46335882038's own frame, which is the fifth time this leg has taught the same
-# lesson: THE CACHYOS HELLO WINDOW'S BOTTOM EDGE SITS ACROSS THE INSTALLER'S TITLE BAR on a runner,
-# and it is not in this leg's pictures (they were taken with Hello closed). Over the full window
-# that edge alone is 0.0168:
+# MEASURED on run 46340903216, which is the definitive version of this measurement because it used
+# a picture taken from a runner's frame and STILL read 0.0128:
 #
-#     (410,300)-(1510,770)   CI-welcome 0.0168   <- FAILS
-#     (410,420)-(1510,780)   CI-welcome 0.0029   <- passes, 3.4x margin
+#     the differences were entirely in rows 424..429 - A SIX-ROW BAND
 #
-# and the pages stay apart: the closest two DIFFERENT ones are 0.0214.
+# and those six rows are where the CachyOS Hello window's bottom edge lies when it is still open
+# behind the installer. The picture for this leg was taken with Hello CLOSED, so the edge is not in
+# it; on a runner Hello is not always shut, and it is the one part of the frame that moves.
 #
-# Starting at y=420 is the whole fix. It is below Hello's reach, so the comparison does not depend
-# on a window being shut - which is a click that can miss, as this leg has shown four times.
-CONTENT_RECT = (410, 420, 1510, 780)
+# MEASURED over three starting rows:
+#
+#     (410,420)-(1510,780)   CI-location 0.0128   <- fails, the edge is inside it
+#     (410,440)-(1510,780)   CI-location 0.0076   <- passes, but 24% of the margin
+#     (410,460)-(1510,780)   CI-location 0.0045   <- passes, with room
+#
+# and the pages stay apart at the last one: the closest two are 0.0179.
+#
+# The start row is now BELOW anything the Hello window can cover, which is the property that
+# matters - not a threshold chosen to fit one frame.
+CONTENT_RECT = (410, 460, 1510, 780)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 # AND THE CONFIRMATION IS COMPARED OVER ITS OWN BOX, like endeavour's. Measured: the dialog spans
