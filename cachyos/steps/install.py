@@ -593,6 +593,30 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await vm.click(700, 400)
                 await vm.click(1200, 520)
                 frame = await vm.screenshot()
+                # = A DARK FRAME IS NOT A FINISHED INSTALL, AND THIS IS MEASURED ==============
+                #
+                # MEASURED on run 46367980299: twenty seconds into the install - minute 0.3 -
+                # this loop said "the frame looks finished" and the disk had 0 MiB, over and
+                # over for eleven minutes. The picture had not been read at all: the screen was
+                # DARK, and over this leg's comparison rectangle the dark panel of the wizard is
+                # about the same as a black screen.
+                #
+                # MEASURED, the fraction of near-black pixels over CONTENT_RECT (410,460)-(1510,780):
+                #
+                #     this leg's `complete` picture  0.988
+                #     `partitions`                   0.999
+                #     `welcome`                      0.974
+                #
+                # so a black frame is within a few tenths of a percent of several pages, and a
+                # screenshot taken while the session had blanked matches them. The disk guard
+                # caught it - that is what "0 MiB written" is - but the guard is downstream of a
+                # reading that was never valid.
+                lit = await asyncio.to_thread(_bright_fraction, frame)
+                if lit < 0.02:
+                    step.note("minute %.1f: the screen is dark (%.4f lit), not a page"
+                              % (rounds * 20 / 60.0, lit))
+                    await step.sleep(15)
+                    continue
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
                     step.note("minute %.1f: ALL DONE (%.4f)" % (rounds * 20 / 60.0, score))
@@ -609,7 +633,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                               % written)
                     await step.sleep(15)
                     continue
-                    break
                 step.note("minute %.1f: not done yet (%.4f)" % (rounds * 20 / 60.0, score))
                 if work is not None:
                     try:
