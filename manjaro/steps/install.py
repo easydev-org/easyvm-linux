@@ -306,10 +306,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     while True:
                         frame = await vm.screenshot()
                         lit = await asyncio.to_thread(_bright_fraction, frame)
-                        # A FLOATING WIZARD IS ~40% BRIGHT; THE BARE DESKTOP IS ~25% AND THE
-                        # BOOT SCREEN IS BLACK. The window is up when the frame is 1920x1080
-                        # AND markedly brighter than the desktop it opened over.
-                        if frame.width == 1920 and lit > 0.33:
+                        # MEASURED, so the threshold is not a guess: the FLOATING wizard is
+                        # 0.2623 lit, the MAXIMISED one 0.8603, the bare Manjaro desktop 0.0076,
+                        # and a boot screen 0.0000. 0.15 sits between the desktop and the
+                        # smallest wizard, so it answers "is a window drawn" for both sizes.
+                        if frame.width == 1920 and lit > 0.15:
                             step.note("something is drawn over the desktop (%.3f lit)" % lit)
                             break
                         step.note("waiting (%.3f lit)" % lit)
