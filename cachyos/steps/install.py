@@ -335,6 +335,25 @@ async def advance(vm: AsyncEasyVM, point, sidebar_rect=(410, 780, 1520, 860)) ->
 PARTITIONS_RECT = (410, 340, 1200, 460)
 
 
+# = THE FINISH IS JUDGED BY ITS WINDOW, NOT BY THE BAND THE OTHER PAGES USE =================
+#
+# MEASURED on run 46390440827: the leg walked all ten pages - every one at 0.0000, including
+# `summary` and the confirmation - entered `10 - installing`, and TWENTY-ONE SECONDS later read
+#
+#     the frame looks finished but the disk has only 0 MiB written
+#
+# and held that for the rest of its budget. The 512-MiB floor was right; the reading was not.
+#
+# `CONTENT_RECT` IS (410,460)-(1510,780), AND THIS LEG'S `complete` PICTURE IS 98.8% PURE BLACK
+# THERE (mean 35.9): the finished wizard is a dark window and that band lies inside it, below
+# every line it draws. Calamares' own INSTALLING page is dark in the same band, so the two are
+# a fraction of a percent apart and the comparison cannot tell a progress bar from `All done.`
+#
+# Over the finished window instead - (400,220)-(1520,880), which includes its title bar, the
+# `All done.` line and the buttons - the finish is 0.0371 from its nearest neighbour.
+COMPLETE_RECT = (400, 220, 1520, 880)
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     if name == "confirm":
@@ -343,6 +362,8 @@ def diff_from(frame, name: str) -> float:
         rect = LOCATION_RECT
     elif name == "partitions":
         rect = PARTITIONS_RECT
+    elif name == "complete":
+        rect = COMPLETE_RECT
     else:
         rect = CONTENT_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
