@@ -66,7 +66,22 @@ DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
-PAGE_RECT = (448, 282, 1471, 838)
+# = THE RECTANGLE COVERS THE WINDOW IN BOTH PLACES IT HAS BEEN SEEN ==========================
+#
+# MEASURED on run 46422914923: the window sits at y 296..852 on a runner and at 280..838 in these
+# pictures - SIXTEEN PIXELS LOWER. The old rectangle started at 282, which is INSIDE both, so the
+# first sixteen rows it compared were desktop against window on one side and window against
+# desktop on the other. `welcome` therefore read a constant 0.1252 until its 600 s budget ended.
+#
+# So the rectangle spans the union of the two: 280 (the pictures' top) to 870 (the runners'
+# bottom, with margin for the tallest page). MEASURED over it, the closest two different pages of
+# this leg are 0.0504 apart - five times the threshold - and the pages that carry the whole width
+# (welcome, complete) still separate cleanly from everything.
+#
+# A RECTANGLE THAT FOLLOWS THE WINDOW WAS TRIED AND REJECTED: finding the panel's first bright
+# row is not stable page to page - MEASURED, a `users` frame aligned that way matched `keyboard`
+# at 0.0000, which is a WRONG PAGE at maximum confidence. A fixed rectangle cannot do that.
+PAGE_RECT = (616, 280, 1471, 870)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -318,6 +333,24 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(3 * SETTLE_SCALE)
         await vm.click(960, 640)
         await asyncio.sleep(8 * SETTLE_SCALE)
+
+        # = THE WIZARD IS FULL-SCREENED, SO ITS GEOMETRY IS THE SCREEN'S =================
+        #
+        # MEASURED on run 46422914923: this window sits at y 296..852 on a runner and at 280..838
+        # in these pictures - SIXTEEN PIXELS LOWER, and 34 shorter. A fixed comparison rectangle
+        # then compares desktop against window at its top, and the wait for `welcome` read a
+        # constant 0.1252 until its budget ended.
+        #
+        # A RECTANGLE THAT FOLLOWS THE WINDOW WAS TRIED AND REJECTED: locating the panel's first
+        # bright row is not stable page to page - MEASURED, a `users` frame aligned that way
+        # matched `keyboard` at 0.0000, a WRONG PAGE at maximum confidence.
+        #
+        # So the window is made the screen's size instead, which is what manjaro's leg already
+        # does and why its coordinates hold there: `meta_l+pgup` is a KDE full-screen, and on this
+        # live session it fills all 1920x1080 with the wizard.
+        log_step("full-screen the wizard, so its geometry is the screen's")
+        await vm.key("meta_l+pgup")
+        await asyncio.sleep(4 * SETTLE_SCALE)
 
         log_step("1 - welcome")
         async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
