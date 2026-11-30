@@ -58,6 +58,12 @@ from easyvm.progress import step as log_step
 
 STEPS = pathlib.Path(__file__).resolve().parent
 
+# THE RULES EVERY LEG SHARES LIVE IN lib/walk.py - one copy, imported here.
+import sys as _sys
+_sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+
 BOOT_BUDGET = 15 * 60
 FIRST_PAGE_BUDGET = 10 * 60
 PAGE_BUDGET = 120
@@ -251,54 +257,8 @@ def diff_from(frame, name: str) -> float:
                               PAGE_RECTS.get(name, PAGE_RECT), threshold=PIXEL_THRESHOLD)
 
 
-async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
-    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll.
-
-    = A BLACK FRAME IS WOKEN HERE, NOT ONLY WHILE LOOKING FOR THE DESKTOP ================
-    #
-    # MEASURED on run 46335960842: the desktop was reached at 0.2617 lit - the pointer-wake
-    # works - and then, one log line later, every poll for `welcome` read 0.9512. The uploaded
-    # frame is 6,519 bytes: COMPLETELY BLACK. THIS LIVE SESSION BLANKS AGAIN within seconds of
-    # the last pointer movement, and the installer is slow to draw, so the wait sits on a dark
-    # screen printing the same number until its budget ends.
-    #
-    = THE POINTER IS KEPT MOVING ELSEWHERE, NOT HERE ===================================
-
-    A blanked screen draws nothing, and this session does blank. But a wait that WAKES and also
-    compares is two things at once: ubuntu's rule, and this one now, is that `wait_for_page` does
-    exactly one thing - compare one picture. The keep-awake click belongs to the long waits, and
-    those have it on every round (see the install loop).
-    """
-    while True:
-        # THE POINTER MOVES ON EVERY ROUND, SO THE SESSION CANNOT BLANK WHILE A PAGE IS WAITED FOR.
-        #
-        # MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the
-        # whole 900-second budget and the frame it uploaded had a MEAN OF 0.1 - a completely black
-        # screen. A blanked session draws no page, so no picture can match it however long the wait
-        # runs; the number is a comparison against nothing.
-        #
-        # THIS IS UBUNTU'S OWN RULE, taken from its install loop: "keep the screensaver away (a
-        # blank is a still frame)". The click lands at the bottom of the screen, under every panel
-        # and button of every installer here, so it cannot press anything. ubuntu did it in one
-        # place only; here it is in the wait itself, so every page of every leg gets it.
-        await vm.click(960, 1050)
-        frame = await vm.screenshot()
-        score = await asyncio.to_thread(diff_from, frame, name)
-        if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
-            return
-        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
-        if work is not None:
-            try:
-                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
-            except OSError:
-                pass
-        await step.sleep(poll)
 
 
-async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
-    await vm.click(*point)
-    await asyncio.sleep(settle * SETTLE_SCALE)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -307,7 +267,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not iso.exists():
         raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        await asyncio.to_thread(_create_disk, disk, DISK_GB)
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
     out = work / os.environ.get("out", "distro.raw")
     user = os.environ.get("user", "vmuser")
@@ -393,7 +353,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         opened = False
         for attempt in (1, 2, 3):
             log_step("  launch attempt %d" % attempt)
-            await click_at(vm, LAUNCH_INSTALLER, settle=2.0)
+            await vm.click(*LAUNCH_INSTALLER)
             try:
                 async with budget(180, "the wizard's window (attempt %d)" % attempt) as step:
                     while True:
@@ -450,7 +410,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("2 - location")
         async with budget(PAGE_BUDGET, "the location page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "location", work)
+            await walk.wait_for_page(step, vm, "location", lambda f: diff_from(f, "location"), work)
         await vm.click(*NEXT)
 
         # = THE KEYBOARD PAGE IS NOT IN THIS WIZARD AT ALL ================================
@@ -462,7 +422,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("3 - partitions (the installer skips its own Keyboard page)")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "partitions", work)
+            await walk.wait_for_page(step, vm, "partitions", lambda f: diff_from(f, "partitions"), work)
 
         # = PARTITIONS: ERASE DISK IS ALREADY SELECTED ON THIS MEDIUM ====================
         #
@@ -474,7 +434,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("6 - users")
         async with budget(PAGE_BUDGET, "the users page") as step:
-            await wait_for_page(step, vm, "users", work)
+            await walk.wait_for_page(step, vm, "users", lambda f: diff_from(f, "users"), work)
         await vm.click(*FULL_NAME_FIELD)
         await asyncio.sleep(1 * SETTLE_SCALE)
         await vm.type("VM User")
@@ -488,24 +448,24 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await asyncio.sleep(1.0 * SETTLE_SCALE)
         # THE TWO TICKS ARE CLICKED, NOT TABBED TO. MEASURED: Tab from the last password box moves
         # into the hint text, and Space there does nothing. Their own coordinates are stable.
-        await click_at(vm, AUTOLOGIN, settle=1.0)
-        await click_at(vm, SAME_ROOT_PASSWORD, settle=1.0)
+        await vm.click(*AUTOLOGIN)
+        await vm.click(*SAME_ROOT_PASSWORD)
         await vm.click(*NEXT)
 
         log_step("7 - office suite: choose `No Office Suite` (first row, NOT preselected)")
         async with budget(PAGE_BUDGET, "the office suite page") as step:
-            await wait_for_page(step, vm, "office", work)
+            await walk.wait_for_page(step, vm, "office", lambda f: diff_from(f, "office"), work)
         # THE ROW MUST BE CLICKED: its highlight is not its selection, and Next stays grey until
         # the row is chosen. MEASURED on the local pod.
-        await click_at(vm, NO_OFFICE, settle=2.0)
+        await vm.click(*NO_OFFICE)
         await vm.click(*NEXT)
 
         log_step("8 - summary: Install, then the confirmation's own Install Now")
         async with budget(PAGE_BUDGET, "the summary page") as step:
-            await wait_for_page(step, vm, "summary", work)
+            await walk.wait_for_page(step, vm, "summary", lambda f: diff_from(f, "summary"), work)
         await vm.click(*SUMMARY_INSTALL)
         async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
-            await wait_for_page(step, vm, "confirm", work)
+            await walk.wait_for_page(step, vm, "confirm", lambda f: diff_from(f, "confirm"), work)
         await vm.click(*INSTALL_NOW)
 
         # = THE END IS THE DISK, BECAUSE THIS WIZARD'S FINISH PAGE SLEEPS THE SCREEN ======
@@ -594,10 +554,3 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
              % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
-    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
-    import subprocess
-    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))

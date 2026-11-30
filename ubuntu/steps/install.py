@@ -57,6 +57,12 @@ from easyvm.progress import step as log_step
 # recording are there - and the frames this install compares against live next to the script.
 STEPS = pathlib.Path(__file__).resolve().parent
 
+# THE RULES EVERY LEG SHARES LIVE IN lib/walk.py - one copy, imported here.
+import sys as _sys
+_sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+
 
 def install_args(disk: str, iso: str) -> list[str]:
     """THE INSTALLER'S OWN DISK AND MEDIA, copied from `install.walk`'s `boot` step."""
@@ -196,72 +202,8 @@ def diff_from(frame, name: str) -> float:
                               PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
 
-async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *,
-                        poll: float = 2.0, title_only: bool = False) -> None:
-    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - ONE comparison per poll, printed every time.
-
-    THE LOG MUST BE READABLE WHILE IT WAITS: each poll prints the difference from the page wanted,
-    so a number that falls toward 0.01 says the page is arriving and one that sits still says it is
-    not. WHEN THE BUDGET RUNS OUT THE LEG STOPS: it does not spend fifteen more comparisons guessing
-    which page it was, because every poll already printed how far the screen was from this one.
-    """
-    waited = 0.0
-    while True:
-        # THE POINTER MOVES ON EVERY ROUND, SO THE SESSION CANNOT BLANK WHILE A PAGE IS WAITED FOR.
-        #
-        # MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the
-        # whole 900-second budget and the frame it uploaded had a MEAN OF 0.1 - a completely black
-        # screen. A blanked session draws no page, so no picture can match it however long the wait
-        # runs; the number is a comparison against nothing.
-        #
-        # THIS IS UBUNTU'S OWN RULE, taken from its install loop: "keep the screensaver away (a
-        # blank is a still frame)". The click lands at the bottom of the screen, under every panel
-        # and button of every installer here, so it cannot press anything. ubuntu did it in one
-        # place only; here it is in the wait itself, so every page of every leg gets it.
-        await vm.click(960, 1050)
-        frame = await vm.screenshot()
-        # `title_only` IS FOR A PAGE WHOSE BODY IS SUPPOSED TO CHANGE - the time zone, whose map marks
-        # whichever zone is selected. Its title is the identity; its body is not.
-        score = await asyncio.to_thread(title_diff if title_only else diff_from, frame, name)
-        if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f of its %s differs)"
-                      % (name, score, "title" if title_only else "pixels"))
-            return
-        step.note("waiting for %r (%.4f of the %s differs)"
-                  % (name, score, "title" if title_only else "dialog"))
-        # EVERY 20 SECONDS THE FULL-RESOLUTION FRAME IS WRITTEN WHERE THE STAGE CAN UPLOAD IT. The
-        # recording is 1280x800 and the frames are 1920x1080, so a reference cut from the mp4 is a
-        # picture at the WRONG SIZE - MEASURED: an identical-looking page differed by 0.12. This file
-        # is the frame the script actually compares, at the size it compares it.
-        # THE FRAME IS SAVED ON THE FIRST POLL AND OVERWRITTEN EVERY TWO SECONDS, so a leg that
-        # fails on a page leaves THE PAGE - at 1920x1080, the size the comparison uses. MEASURED: the
-        # recording the daemon writes is 1280x800 whatever the guest negotiated, so the mp4 is not a
-        # source for a reference picture; the screenshot is.
-        if work is not None:
-            try:
-                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
-            except OSError:
-                pass
-        await step.sleep(poll)
-        waited += poll
 
 
-async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
-    """Click a field, REPLACE what is in it, and type.
-
-    `ctrl+a` and `backspace` are not decoration: subiquity pre-fills the full-name field with the
-    live session's user, so typing without clearing produces `ubuntuVMuser`.
-
-    THE VALUE IS READ BACK WITH OCR, AND IT IS THE ONLY OCR IN THIS FILE worth having: it answers
-    "did the keystrokes land in this field", which pixels cannot.
-    """
-    await vm.click(*point)
-    await vm.key("ctrl+a")
-    await asyncio.sleep(1)
-    await vm.key("backspace")
-    await asyncio.sleep(1)
-    await vm.type(text)
-    await asyncio.sleep(2)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -270,7 +212,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not iso.exists():
         raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        await asyncio.to_thread(_create_disk, disk, DISK_GB)
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
     out = work / os.environ.get("out", "distro.raw")
     video = work / "install.mp4"
@@ -294,7 +236,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # language page ("Welcome to Ubuntu") is the installer's first page, so waiting for IT is the
         # same statement as every wait below: this exact picture, whole frame.
         async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
-            await wait_for_page(step, vm, "language", work)
+            await walk.wait_for_page(step, vm, "language", lambda f: diff_from(f, "language"), work)
 
         # = THE WIZARD, EVERY PAGE IDENTIFIED BY ITS OWN PICTURE ===========================
         #
@@ -365,7 +307,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             seconds = OPTIONAL_PAGE_BUDGET if optional else PAGE_BUDGET
             try:
                 async with budget(seconds, "the %s page" % page) as step:
-                    await wait_for_page(step, vm, page, work)
+                    await walk.wait_for_page(step, vm, lambda f: diff_from(f, page), work)
             except StepTimeout:
                 if not optional:
                     raise
@@ -411,7 +353,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 ("password", (1100, 575), password),
                 ("confirm password", (1100, 628), password)):
             log_step("  account - %s at %r" % (label, point))
-            await type_into(vm, point, value)
+            await walk.type_into(vm, point, value)
 
         # ONE WAIT PER PAGE, THE SAME AS THE LOOP: click, then wait for the page that click opens -
         # and the NEXT pass does not wait for it again.
@@ -440,17 +382,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("12 - time zone (the installer's own choice, page judged by its title)")
         async with budget(PAGE_BUDGET, "the time-zone page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "timezone", work, title_only=True)
+            await walk.wait_for_page(step, vm, lambda f: diff_from(f, "timezone"), work)
 
         log_step("13 - ready to install (summary)")
         async with budget(PAGE_BUDGET, "the summary page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "summary", work)
+            await walk.wait_for_page(step, vm, "summary", lambda f: diff_from(f, "summary"), work)
 
         log_step("14 - the install begins")
         async with budget(PAGE_BUDGET, "the installing page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "installing", work)
+            await walk.wait_for_page(step, vm, "installing", lambda f: diff_from(f, "installing"), work)
 
         # = THE INSTALL, WATCHED BY ITS OWN PICTURE =========================================
         #
@@ -515,16 +457,3 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await vm.compress(str(disk), str(out))
     log_step("published disk", "%s, %.1f MiB allocated"
              % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
-
-
-def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
-    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
-    import subprocess
-    # A SPARSE RAW FILE, NOT A QCOW2. A qcow2 on top of a guest's own copy-on-write filesystem
-    # (btrfs, and xfs to a lesser degree) is TWO layers of CoW: every write is copied twice, once
-    # by the guest's filesystem and once by the image format. `truncate` gives a file that claims
-    # the whole size and occupies nothing, and the guest sees a plain block device.
-    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))

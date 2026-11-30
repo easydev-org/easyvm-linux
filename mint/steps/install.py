@@ -57,6 +57,12 @@ from easyvm.progress import step as log_step
 # THE REFERENCE PNGs ARE BESIDE THIS FILE.
 STEPS = pathlib.Path(__file__).resolve().parent
 
+# THE RULES EVERY LEG SHARES LIVE IN lib/walk.py - one copy, imported here.
+import sys as _sys
+_sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+
 # = THE TIMINGS, EACH ONE A MEASUREMENT ================================================
 #
 # BOOT: GRUB counts down and the live session draws in about 90 s on this machine.
@@ -162,56 +168,8 @@ def diff_from(frame, name: str) -> float:
                               PAGE_RECT, threshold=PIXEL_THRESHOLD)
 
 
-async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
-    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll.
-
-    ONE COMPARISON PER POLL, because it is waiting for one page. When the budget runs out the leg
-    stops rather than spending more comparisons guessing which page it was - every poll already
-    printed how far the screen was from this one.
-    """
-    while True:
-        # THE POINTER MOVES ON EVERY ROUND, SO THE SESSION CANNOT BLANK WHILE A PAGE IS WAITED FOR.
-        #
-        # MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the
-        # whole 900-second budget and the frame it uploaded had a MEAN OF 0.1 - a completely black
-        # screen. A blanked session draws no page, so no picture can match it however long the wait
-        # runs; the number is a comparison against nothing.
-        #
-        # THIS IS UBUNTU'S OWN RULE, taken from its install loop: "keep the screensaver away (a
-        # blank is a still frame)". The click lands at the bottom of the screen, under every panel
-        # and button of every installer here, so it cannot press anything. ubuntu did it in one
-        # place only; here it is in the wait itself, so every page of every leg gets it.
-        await vm.click(960, 1050)
-        frame = await vm.screenshot()
-        score = await asyncio.to_thread(diff_from, frame, name)
-        if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
-            return
-        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
-        # THE FRAME THE COMPARISON SAW, SAVED SO A FAILURE LEAVES A PICTURE OF THE PAGE IT WAS ON.
-        # Written at the size the comparison uses - the daemon's own recording is 1280x800.
-        if work is not None:
-            try:
-                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
-            except OSError:
-                pass
-        await step.sleep(poll)
 
 
-async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
-    """Click a field, clear it, then type.
-
-    THE CLEAR IS NOT DECORATION - see ACCOUNT_FIELDS: this installer fills one name field from
-    another as it is typed. Clicking is followed by `ctrl+a`, `backspace`, and only then the text.
-    """
-    await vm.click(*point)
-    await asyncio.sleep(0.4 * SETTLE_SCALE)
-    await vm.key("ctrl+a")
-    await asyncio.sleep(0.4 * SETTLE_SCALE)
-    await vm.key("backspace")
-    await asyncio.sleep(0.4 * SETTLE_SCALE)
-    await vm.type(text)
-    await asyncio.sleep(1.2 * SETTLE_SCALE)
 
 
 async def click_continue(vm: AsyncEasyVM, point=CONTINUE) -> None:
@@ -263,7 +221,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not iso.exists():
         raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        await asyncio.to_thread(_create_disk, disk, DISK_GB)
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
     out = work / os.environ.get("out", "distro.raw")
     user = os.environ.get("user", "vmuser")
@@ -399,7 +357,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await vm.key("ret")
         try:
             async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
-                await wait_for_page(step, vm, "welcome", work)
+                await walk.wait_for_page(step, vm, "welcome", lambda f: diff_from(f, "welcome"), work)
             opened = True
             break
         except StepTimeout:
@@ -423,7 +381,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("%d - %s" % (n, page))
         async with budget(PAGE_BUDGET, "the %s page" % page) as step:
             await click_continue(vm)
-            await wait_for_page(step, vm, page, work)
+            await walk.wait_for_page(step, vm, lambda f: diff_from(f, page), work)
 
     log_step("4 - install-type")
     # THE BUTTON ON THIS PAGE IS `Install Now`, NOT `Continue`, AND IT SITS WHERE CONTINUE SITS.
@@ -439,7 +397,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await click_continue(vm)
         try:
             async with budget(30, "the write-changes modal (attempt %d)" % attempt) as step:
-                await wait_for_page(step, vm, "write-changes", work)
+                await walk.wait_for_page(step, vm, "write-changes", lambda f: diff_from(f, "write-changes"), work)
             modal_up = True
             break
         except StepTimeout:
@@ -469,16 +427,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     log_step("5 - location (the installer's own zone; NO map click)")
     async with budget(PAGE_BUDGET, "the location page") as step:
-        await wait_for_page(step, vm, "location", work)
+        await walk.wait_for_page(step, vm, "location", lambda f: diff_from(f, "location"), work)
     await click_continue(vm)
 
     log_step("6 - who are you")
     async with budget(PAGE_BUDGET, "the account page") as step:
-        await wait_for_page(step, vm, "who-are-you", work)
+        await walk.wait_for_page(step, vm, "who-are-you", lambda f: diff_from(f, "who-are-you"), work)
     for label, point, value in ACCOUNT_FIELDS:
         text = value.format(user=user, password=password)
         log_step("  account - %s at %r" % (label, point))
-        await type_into(vm, point, text)
+        await walk.type_into(vm, point, text)
     await click_continue(vm)
 
     # = THE INSTALL IS WATCHED BY ITS OWN PROGRESS PAGE, WHICH IS NOT STILL =============
@@ -542,14 +500,3 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
              % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
-    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
-    import subprocess
-    # A SPARSE RAW FILE, NOT A QCOW2. A qcow2 on top of a guest's own copy-on-write filesystem
-    # (btrfs, and xfs to a lesser degree) is TWO layers of CoW: every write is copied twice, once
-    # by the guest's filesystem and once by the image format. `truncate` gives a file that claims
-    # the whole size and occupies nothing, and the guest sees a plain block device.
-    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))

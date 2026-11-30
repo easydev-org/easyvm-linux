@@ -156,7 +156,9 @@ def test_every_clear_in_the_walk_is_a_clear_in_the_script():
         # once literally and once per remaining field.
         import re as _re
         folded = literal
-        if "async def type_into" in src:
+        # THE HELPER MAY BE THE SHARED ONE (lib/walk.py), not a local definition - kubuntu loops
+        # over USERS_FIELDS calling `walk.type_into`, which clears once per field.
+        if "async def type_into" in src or "walk.type_into(" in src:
             m = _re.search(r"(?:USERS|ACCOUNT)_FIELDS = \(\n(.*?)\n\)", src, _re.S)
             if m:
                 fields = sum(1 for line in m.group(1).splitlines()
@@ -165,7 +167,14 @@ def test_every_clear_in_the_walk_is_a_clear_in_the_script():
         m2 = _re.search(r"for value in \(([^)]*)\)\s*:", src, _re.S)
         if m2:
             folded = max(folded, literal + len([v for v in m2.group(1).split(",") if v.strip()]))
-        got = max(literal, folded)
+        # = AND THE LIB'S type_into CLEARS TOO ==========================================
+        #
+        # The shared `walk.type_into` presses ctrl+a and backspace once per call, so a leg that
+        # uses it clears once per field it is called for. That count joins the literal one: a leg
+        # may type its first field through the helper and tab through the rest, which is what
+        # endeavour does.
+        via_lib = src.count("walk.type_into(")
+        got = max(literal, folded, literal + via_lib)
         # A FLOOR, NOT AN EQUALITY. A hand-written leg may clear MORE than its walk spelled out -
         # mint's does, because the account page was rewritten and now clears every field. What the
         # walk is protecting against is a leg that clears LESS, which is the bug that produced

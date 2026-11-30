@@ -55,6 +55,12 @@ from easyvm.progress import step as log_step
 
 STEPS = pathlib.Path(__file__).resolve().parent
 
+# THE RULES EVERY LEG SHARES LIVE IN lib/walk.py - one copy, imported here.
+import sys as _sys
+_sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+
 BOOT_BUDGET = 15 * 60
 FIRST_PAGE_BUDGET = 10 * 60
 PAGE_BUDGET = 120
@@ -262,55 +268,8 @@ def diff_from(frame, name: str) -> float:
     return float((np.abs(a - b) > PIXEL_THRESHOLD * 255.0).mean())
 
 
-async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
-    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
-    while True:
-        # THE POINTER MOVES ON EVERY ROUND, SO THE SESSION CANNOT BLANK WHILE A PAGE IS WAITED FOR.
-        #
-        # MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the
-        # whole 900-second budget and the frame it uploaded had a MEAN OF 0.1 - a completely black
-        # screen. A blanked session draws no page, so no picture can match it however long the wait
-        # runs; the number is a comparison against nothing.
-        #
-        # THIS IS UBUNTU'S OWN RULE, taken from its install loop: "keep the screensaver away (a
-        # blank is a still frame)". The click lands at the bottom of the screen, under every panel
-        # and button of every installer here, so it cannot press anything. ubuntu did it in one
-        # place only; here it is in the wait itself, so every page of every leg gets it.
-        await vm.click(960, 1050)
-        frame = await vm.screenshot()
-        score = await asyncio.to_thread(diff_from, frame, name)
-        if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
-            return
-        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
-        if work is not None:
-            try:
-                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
-            except OSError:
-                pass
-        await step.sleep(poll)
 
 
-async def type_into(vm: AsyncEasyVM, point: tuple[int, int], text: str) -> None:
-    """Click a field, clear it, then type.
-
-    THE CLEAR IS NOT DECORATION: the login box arrives holding whatever the live session's user
-    is, and a typed name appended to it produced `vmuserlive` on the first pass at this page.
-    """
-    # THE FIELD IS PLACED RELATIVE TO THE WINDOW, like every other point in this file. MEASURED on
-    # run 46322393390, from the frame it uploaded: all five fields sat EXACTLY 16 PIXELS LOWER than
-    # in this leg's reference (355->371, 411->427, 473->489, 481->497, 585->601), which is the same
-    # 16 px the window had moved. A click at the reference coordinate therefore landed BETWEEN two
-    # fields, and the leg typed `admin1` into the full-name and login boxes and NOTHING into the two
-    # password boxes - which is why Next stayed grey and the desktop page was never reached.
-    await vm.click(*point)
-    await asyncio.sleep(0.4 * SETTLE_SCALE)
-    await vm.key("ctrl+a")
-    await asyncio.sleep(0.4 * SETTLE_SCALE)
-    await vm.key("backspace")
-    await asyncio.sleep(0.4 * SETTLE_SCALE)
-    await vm.type(text)
-    await asyncio.sleep(1.2 * SETTLE_SCALE)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -319,7 +278,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not iso.exists():
         raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        await asyncio.to_thread(_create_disk, disk, DISK_GB)
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
     out = work / os.environ.get("out", "distro.raw")
     user = os.environ.get("user", "vmuser")
@@ -389,33 +348,33 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("1 - welcome")
         async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
-            await wait_for_page(step, vm, "welcome", work)
+            await walk.wait_for_page(step, vm, "welcome", lambda f: diff_from(f, "welcome"), work)
 
         log_step("2 - location (the installer's own zone)")
         async with budget(PAGE_BUDGET, "the location page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "location", work)
+            await walk.wait_for_page(step, vm, "location", lambda f: diff_from(f, "location"), work)
 
         log_step("3 - keyboard (English (US)/Default)")
         async with budget(PAGE_BUDGET, "the keyboard page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "keyboard", work)
+            await walk.wait_for_page(step, vm, "keyboard", lambda f: diff_from(f, "keyboard"), work)
 
         log_step("4 - users")
         async with budget(PAGE_BUDGET, "the users page") as step:
             await vm.click(*NEXT)
-            await wait_for_page(step, vm, "users", work)
+            await walk.wait_for_page(step, vm, "users", lambda f: diff_from(f, "users"), work)
         for label, point, value in USERS_FIELDS:
             text = value.format(user=user, password=password)
             log_step("  users - %s at %r" % (label, point))
-            await type_into(vm, point, text)
+            await walk.type_into(vm, point, text)
         # THE ADMINISTRATOR'S PASSWORD: tick the box that shares it, then fill its own boxes anyway.
         log_step("  users - use the same password for the administrator")
         await vm.click(*SAME_ROOT_PASSWORD)
         for label, point in (("root password", ROOT_PASSWORD),
                              ("root repeat", ROOT_PASSWORD_REPEAT)):
             log_step("  users - %s (in case the tick left the boxes)" % label)
-            await type_into(vm, point, password)
+            await walk.type_into(vm, point, password)
         # NEXT ADVANCES THROUGH THE PASSWORD WARNINGS. MEASURED: the reminder beside the fields
         # never clears with `admin1`, and the button works anyway.
         log_step("  users - Next (the password warning is not a gate)")
@@ -423,17 +382,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("5 - desktop (the installer's default environment)")
         async with budget(PAGE_BUDGET, "the desktop page") as step:
-            await wait_for_page(step, vm, "desktop", work)
+            await walk.wait_for_page(step, vm, "desktop", lambda f: diff_from(f, "desktop"), work)
         await vm.click(*NEXT)
 
         log_step("6 - unfree software (left unticked)")
         async with budget(PAGE_BUDGET, "the unfree software page") as step:
-            await wait_for_page(step, vm, "unfree", work)
+            await walk.wait_for_page(step, vm, "unfree", lambda f: diff_from(f, "unfree"), work)
         await vm.click(*NEXT)
 
         log_step("7 - partitions: choose `Erase disk`")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
-            await wait_for_page(step, vm, "partitions", work)
+            await walk.wait_for_page(step, vm, "partitions", lambda f: diff_from(f, "partitions"), work)
         # THE RADIO, THEN THE PAGE THAT FOLLOWS IT. MEASURED: the disk row is not selected by a
         # click on its icon or its label - only on the circle at the left.
         # PLACED RELATIVE TO THE WINDOW, LIKE EVERY OTHER POINT IN THIS FILE. MEASURED: a runner's
@@ -445,7 +404,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("8 - summary: `Install`, which is NOT where Next was")
         async with budget(PAGE_BUDGET, "the summary page") as step:
-            await wait_for_page(step, vm, "summary", work)
+            await walk.wait_for_page(step, vm, "summary", lambda f: diff_from(f, "summary"), work)
         # = `Install` IS PRESSED UNTIL THE PAGE ACTUALLY LEAVES `summary` ==================
         #
         # MEASURED on runs 46392781293 and 46411725223, two runs of two different commits, the
@@ -557,10 +516,3 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
              % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
-    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
-    import subprocess
-    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))

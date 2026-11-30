@@ -50,6 +50,12 @@ from easyvm.progress import step as log_step
 
 STEPS = pathlib.Path(__file__).resolve().parent
 
+# THE RULES EVERY LEG SHARES LIVE IN lib/walk.py - one copy, imported here.
+import sys as _sys
+_sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+
 BOOT_BUDGET = 15 * 60
 FIRST_PAGE_BUDGET = 10 * 60
 PAGE_BUDGET = 120
@@ -143,38 +149,8 @@ def diff_from(frame, name: str) -> float:
                               rect, threshold=PIXEL_THRESHOLD)
 
 
-async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
-    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
-    while True:
-        # THE POINTER MOVES ON EVERY ROUND, SO THE SESSION CANNOT BLANK WHILE A PAGE IS WAITED FOR.
-        #
-        # MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the
-        # whole 900-second budget and the frame it uploaded had a MEAN OF 0.1 - a completely black
-        # screen. A blanked session draws no page, so no picture can match it however long the wait
-        # runs; the number is a comparison against nothing.
-        #
-        # THIS IS UBUNTU'S OWN RULE, taken from its install loop: "keep the screensaver away (a
-        # blank is a still frame)". The click lands at the bottom of the screen, under every panel
-        # and button of every installer here, so it cannot press anything. ubuntu did it in one
-        # place only; here it is in the wait itself, so every page of every leg gets it.
-        await vm.click(960, 1050)
-        frame = await vm.screenshot()
-        score = await asyncio.to_thread(diff_from, frame, name)
-        if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
-            return
-        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
-        if work is not None:
-            try:
-                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
-            except OSError:
-                pass
-        await step.sleep(poll)
 
 
-async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
-    await vm.click(*point)
-    await asyncio.sleep(settle * SETTLE_SCALE)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -183,7 +159,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not iso.exists():
         raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        await asyncio.to_thread(_create_disk, disk, DISK_GB)
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
     out = work / os.environ.get("out", "distro.raw")
     user = os.environ.get("user", "vmuser")
@@ -200,16 +176,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # = THE INSTALLER OPENS ITSELF, AND ITS FIRST PAGE IS THE WITNESS ================
         log_step("1 - welcome")
         async with budget(FIRST_PAGE_BUDGET, "the installer's first page") as step:
-            await wait_for_page(step, vm, "welcome", work)
+            await walk.wait_for_page(step, vm, "welcome", lambda f: diff_from(f, "welcome"), work)
 
         log_step("2 - install `Install Zorin OS`, not `Try Zorin OS`")
-        await click_at(vm, INSTALL_ZORIN)
+        await vm.click(*INSTALL_ZORIN)
         await asyncio.sleep(15 * SETTLE_SCALE)
 
         log_step("3 - keyboard layout (English (US) is already chosen)")
         async with budget(PAGE_BUDGET, "the keyboard page") as step:
-            await wait_for_page(step, vm, "keyboard", work)
-        await click_at(vm, CONTINUE)
+            await walk.wait_for_page(step, vm, "keyboard", lambda f: diff_from(f, "keyboard"), work)
+        await vm.click(*CONTINUE)
 
         # = THE UPDATES PAGE: `Download updates` IS TICKED AND MUST BE CLEARED ===========
         #
@@ -219,32 +195,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # guest a working display and network stack.
         log_step("4 - updates: clear `Download updates`, keep the drivers")
         async with budget(PAGE_BUDGET, "the updates page") as step:
-            await wait_for_page(step, vm, "updates", work)
-        await click_at(vm, DOWNLOAD_UPDATES_BOX, settle=2.0)
-        await click_at(vm, CONTINUE)
+            await walk.wait_for_page(step, vm, "updates", lambda f: diff_from(f, "updates"), work)
+        await vm.click(*DOWNLOAD_UPDATES_BOX)
+        await vm.click(*CONTINUE)
 
         # = THE INSTALLATION TYPE PAGE ARRIVES WITH `Erase disk` ALREADY SELECTED ========
         log_step("5 - installation type (`Erase disk and install Zorin OS` is preselected)")
         async with budget(PAGE_BUDGET, "the install type page") as step:
-            await wait_for_page(step, vm, "install-type", work)
-        await click_at(vm, INSTALL_NOW)
+            await walk.wait_for_page(step, vm, "install-type", lambda f: diff_from(f, "install-type"), work)
+        await vm.click(*INSTALL_NOW)
 
         # = `Write the changes to disks?` IS ITS OWN DIALOG ==============================
         log_step("6 - the confirmation, and its own Continue")
         async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
-            await wait_for_page(step, vm, "confirm", work)
-        await click_at(vm, CONFIRM_CONTINUE, settle=2.0)
+            await walk.wait_for_page(step, vm, "confirm", lambda f: diff_from(f, "confirm"), work)
+        await vm.click(*CONFIRM_CONTINUE)
 
         # = THE TIME ZONE IS THE INSTALLER'S OWN (Tokyo, measured) =======================
         log_step("7 - where are you? (the installer's own zone)")
         async with budget(PAGE_BUDGET, "the time zone page") as step:
-            await wait_for_page(step, vm, "timezone", work)
-        await click_at(vm, CONTINUE)
+            await walk.wait_for_page(step, vm, "timezone", lambda f: diff_from(f, "timezone"), work)
+        await vm.click(*CONTINUE)
 
         # = THE ACCOUNT: ONE CLICK, THEN TAB =============================================
         log_step("8 - who are you?")
         async with budget(PAGE_BUDGET, "the account page") as step:
-            await wait_for_page(step, vm, "account", work)
+            await walk.wait_for_page(step, vm, "account", lambda f: diff_from(f, "account"), work)
         await vm.click(*YOUR_NAME_FIELD)
         await asyncio.sleep(1 * SETTLE_SCALE)
         await vm.key("ctrl+a")
@@ -260,8 +236,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await asyncio.sleep(1.0 * SETTLE_SCALE)
         # `Require my password` ARRIVES SELECTED; this is the radio beside it.
         log_step("  account - log in automatically at %r" % (LOG_IN_AUTOMATICALLY,))
-        await click_at(vm, LOG_IN_AUTOMATICALLY, settle=1.5)
-        await click_at(vm, CONTINUE)
+        await vm.click(*LOG_IN_AUTOMATICALLY)
+        await vm.click(*CONTINUE)
 
         log_step("9 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the install reaches Installation Complete") as step:
@@ -310,10 +286,3 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
              % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
-    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
-    import subprocess
-    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))

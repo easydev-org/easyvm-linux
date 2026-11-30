@@ -1,0 +1,167 @@
+"""THE RULES EVERY LEG SHARES - one copy, imported by all twelve.
+
+= WHY THIS EXISTS =====================================================================
+
+Twelve walkthroughs had twelve copies of the same four functions, and they had drifted: a fix
+applied to one leg (the pointer that keeps a blanked session awake, the disk floor, the click
+that waits for the page) was written again in the next, often differently. MEASURED before this
+file existed: `_create_disk` appeared in twelve files with identical bodies, `wait_for_page` in
+six different versions, `click_at` in seven identical copies and `diff_from` in eleven.
+
+What is here is what the twelve actually agreed on, measured against their own references. What
+is NOT here is what genuinely differs per distro - each installer's own page list, its page
+rectangles, its buttons, and its `install_args`. Those stay in the leg's own file, because a
+shared guess at them is exactly the kind of invention that made earlier runs fail.
+
+= THE RULES, IN THE ORDER A LEG USES THEM =============================================
+
+    one_picture()    what a page comparison is: the fraction of pixels that moved, over a
+                     rectangle, at 1920x1080.
+
+    wait_for_page()  wait until the frame IS this page's picture. ONE comparison per poll, the
+                     difference printed every time, and the pointer moved first so a session
+                     that blanks cannot hide the page the wait is looking for.
+
+    click_at()       click an absolute point and let the application settle. No window-offset
+                     arithmetic: measured on nixos, the buttons do NOT move with a window's top
+                     edge, and shifting them put every click off its button.
+
+    type_into()      click a field, replace its contents, type. The clear is not decoration -
+                     these installers pre-fill the name fields from the live session.
+
+    create_disk()    a sparse raw disk, made host-side, because it is a file and not a machine.
+
+= THE PIECES THAT STAY PER LEG, AND WHY ===============================================
+
+    install_args()   the qemu vector. Five different shapes across twelve legs, and each one is
+                     this installer's own media and disk wiring.
+
+    run()            the page list and the buttons. This is the leg's whole content.
+
+    PAGE_RECT /      where each page's identity lives in the frame. MEASURED per leg: pearos is
+    PAGE_RECTS       a dark full-screen theme, mx has a progress bar at the top, manjaro's
+                     location page carries the runner's own time zone. A shared rectangle would
+                     be wrong for eleven of them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import pathlib
+import subprocess
+
+# THE THRESHOLD IS THE SAME EVERYWHERE, AND IT IS ONE NUMBER.
+#
+# A page matches when no more than this fraction of its rectangle moved. MEASURED across the
+# twelve legs: the same page matches itself at 0.0000, and the closest two DIFFERENT pages of any
+# leg are 0.0186 or more - so 0.01 separates them everywhere.
+PAGE_THRESHOLD = 0.01
+
+# A PIXEL COUNTS AS MOVED WHEN ITS LEVEL CHANGES BY MORE THAN THIS FRACTION OF FULL SCALE.
+#
+# 0.15 is what every leg measured with: two frames of the same page differ by anti-aliasing on a
+# few thousand pixels, and a threshold below that counts repaint noise as a page change.
+PIXEL_THRESHOLD = 0.15
+
+# THE POINT THAT KEEPS A SESSION AWAKE. The bottom edge of the screen, under every panel, dock
+# and button of all twelve installers, so a click there cannot press anything.
+AWAKE_POINT = (960, 1050)
+
+
+def one_picture(frame, reference: pathlib.Path, rect, *, threshold: float = PIXEL_THRESHOLD) -> float:
+    """THE FRACTION OF PIXELS THAT MOVED between this frame and one reference picture.
+
+    This is the whole of what a page test is in this repository: no OCR, no words, no profile.
+    `rect` is the (x1,y1,x2,y2) where this page's identity lives - the full window for a light
+    themed installer, a band for one whose body legitimately changes.
+    """
+    return frame.differs_from(str(reference), rect, threshold=threshold)
+
+
+async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2.0) -> None:
+    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - one comparison per poll, printed every time.
+
+    `diff` IS THE LEG'S OWN COMPARISON: `lambda frame: one_picture(frame, ref, rect)`, or a call
+    to a function of its own when a page needs more than one rectangle. That is the only thing a
+    leg has to supply, and it is the only thing that legitimately differs.
+
+    THE POINTER MOVES BEFORE EVERY SCREENSHOT. MEASURED on pearos run 46426659587: a first-page
+    wait read a constant 0.0560 for its whole 900-second budget and the frame it uploaded had a
+    MEAN OF 0.1 - a completely black screen. A blanked session draws no page, so no picture can
+    match it however long the wait runs. The click is at AWAKE_POINT, where nothing can be
+    pressed. This is ubuntu's own rule, taken from its install loop: "keep the screensaver away
+    (a blank is a still frame)".
+
+    THE LOG IS READABLE WHILE IT WAITS: every poll prints how far the frame is from the page
+    wanted, so a number falling toward 0.01 says the page is arriving and a still one says it is
+    not. WHEN THE BUDGET RUNS OUT THE LEG STOPS - it does not spend more comparisons guessing
+    which page it was, because every poll already printed that.
+    """
+    while True:
+        await vm.click(*AWAKE_POINT)
+        frame = await vm.screenshot()
+        score = await asyncio.to_thread(diff, frame)
+        if score <= PAGE_THRESHOLD:
+            step.note("at page %r (%.4f differs)" % (name, score))
+            return
+        step.note("waiting for %r (%.4f differs)" % (name, score))
+        if work is not None:
+            try:
+                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
+            except OSError:
+                pass
+        await step.sleep(poll)
+
+
+async def click_at(vm, point, settle: float = 1.0, scale: float = 1.0) -> None:
+    """Click an ABSOLUTE point, then let the application settle.
+
+    NO WINDOW-OFFSET ARITHMETIC, and that is a measurement, not an omission. Three legs shifted
+    every click by the window's own top edge, on the theory that a runner's window sits lower
+    than the picture. MEASURED on nixos run 46413432928: the window IS 16 pixels lower, but its
+    buttons are NOT - it is also 34 pixels shorter, so its bottom bar sits where the picture
+    says. The shift put NEXT at 834, ERASE_DISK at 395 and INSTALL at 870, and that leg never
+    left the partitions page. The `.walk` files these replaced used absolute numbers too.
+    """
+    if settle:
+        await asyncio.sleep(settle * scale)
+    await vm.click(*point)
+
+
+async def type_into(vm, point, text: str, settle: float = 1.0, scale: float = 1.0) -> None:
+    """Click a field, REPLACE what is in it, then type.
+
+    THE CLEAR IS NOT DECORATION. These installers pre-fill the name fields from the live session,
+    so typing without clearing gives `ubuntuVMuser` - and MEASURED on mx, a click that is a few
+    pixels off leaves the PREVIOUS field focused, so every later value lands in it. That is how
+    `admin1` ended up as the user name on run 46399071857.
+    """
+    await vm.click(*point)
+    await asyncio.sleep(0.4 * scale)
+    await vm.key("ctrl+a")
+    await asyncio.sleep(0.4 * scale)
+    await vm.key("backspace")
+    await asyncio.sleep(0.4 * scale)
+    await vm.type(text)
+    await asyncio.sleep(settle * scale)
+
+
+def create_disk(path: pathlib.Path, gigabytes: int) -> None:
+    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file and not a machine.
+
+    THE SIZE IS THE CALLER'S, because it differs per leg (64 for anduinos, 128 for the rest) and
+    a shared default would silently change one of them.
+    """
+    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))
+
+
+# HOW A LEG REACHES THIS FILE. The walkthroughs live at <repo>/<distro>/steps/install.py and are
+# run with the repository as the working directory, so the package is two levels up. This is done
+# in each leg's own file, in three lines, rather than by installing a package.
+#
+#     import pathlib, sys
+#     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+#     from lib import walk

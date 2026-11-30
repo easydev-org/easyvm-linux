@@ -59,6 +59,12 @@ from easyvm.progress import step as log_step
 
 STEPS = pathlib.Path(__file__).resolve().parent
 
+# THE RULES EVERY LEG SHARES LIVE IN lib/walk.py - one copy, imported here.
+import sys as _sys
+_sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+
 BOOT_BUDGET = 15 * 60
 FIRST_PAGE_BUDGET = 10 * 60
 PAGE_BUDGET = 120
@@ -163,38 +169,8 @@ def diff_from(frame, name: str) -> float:
     return best
 
 
-async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
-    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
-    while True:
-        # THE POINTER MOVES ON EVERY ROUND, SO THE SESSION CANNOT BLANK WHILE A PAGE IS WAITED FOR.
-        #
-        # MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the
-        # whole 900-second budget and the frame it uploaded had a MEAN OF 0.1 - a completely black
-        # screen. A blanked session draws no page, so no picture can match it however long the wait
-        # runs; the number is a comparison against nothing.
-        #
-        # THIS IS UBUNTU'S OWN RULE, taken from its install loop: "keep the screensaver away (a
-        # blank is a still frame)". The click lands at the bottom of the screen, under every panel
-        # and button of every installer here, so it cannot press anything. ubuntu did it in one
-        # place only; here it is in the wait itself, so every page of every leg gets it.
-        await vm.click(960, 1050)
-        frame = await vm.screenshot()
-        score = await asyncio.to_thread(diff_from, frame, name)
-        if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
-            return
-        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
-        if work is not None:
-            try:
-                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
-            except OSError:
-                pass
-        await step.sleep(poll)
 
 
-async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
-    await vm.click(*point)
-    await asyncio.sleep(settle * SETTLE_SCALE)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -203,7 +179,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not iso.exists():
         raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        await asyncio.to_thread(_create_disk, disk, DISK_GB)
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
     out = work / os.environ.get("out", "distro.raw")
     user = os.environ.get("user", "vmuser")
@@ -261,44 +237,44 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await step.sleep(3)
 
         async with budget(FIRST_PAGE_BUDGET, "the installer's first card") as step:
-            await wait_for_page(step, vm, "language", work)
+            await walk.wait_for_page(step, vm, "language", lambda f: diff_from(f, "language"), work)
 
         log_step("2 - region (`United States` is already first)")
         async with budget(PAGE_BUDGET, "the region card") as step:
-            await click_at(vm, SELECT)
-            await wait_for_page(step, vm, "region", work)
+            await vm.click(*SELECT)
+            await walk.wait_for_page(step, vm, "region", lambda f: diff_from(f, "region"), work)
 
         log_step("3 - keyboard (`English (US)` is already the layout)")
         async with budget(PAGE_BUDGET, "the keyboard card") as step:
-            await click_at(vm, SELECT)
-            await wait_for_page(step, vm, "keyboard", work)
+            await vm.click(*SELECT)
+            await walk.wait_for_page(step, vm, "keyboard", lambda f: diff_from(f, "keyboard"), work)
 
         log_step("4 - input language (`Default`)")
         async with budget(PAGE_BUDGET, "the input language card") as step:
-            await click_at(vm, SELECT)
-            await wait_for_page(step, vm, "input-language", work)
+            await vm.click(*SELECT)
+            await walk.wait_for_page(step, vm, "input-language", lambda f: diff_from(f, "input-language"), work)
 
         # = THE INSTALL TYPE: THE PILL IS GREY UNTIL THE ROW IS CLICKED =================
         log_step("5 - install type: click `Clean Install`, THEN its pill")
         async with budget(PAGE_BUDGET, "the install type card") as step:
-            await click_at(vm, SELECT)
-            await wait_for_page(step, vm, "install-type", work)
+            await vm.click(*SELECT)
+            await walk.wait_for_page(step, vm, "install-type", lambda f: diff_from(f, "install-type"), work)
         # MEASURED: the first row is highlighted but not SELECTED, and the pill reads `Next` and
         # does nothing until the row is clicked - after which it becomes a green `Clean Install`.
-        await click_at(vm, CLEAN_INSTALL_ROW, settle=2.0)
-        await click_at(vm, SELECT, settle=2.0)
+        await vm.click(*CLEAN_INSTALL_ROW)
+        await vm.click(*SELECT)
 
         # = THE DRIVE: ALSO NOT SELECTED UNTIL CLICKED ===================================
         log_step("6 - the drive (`vda 128.0 GB`), then `Erase and Install`")
         async with budget(PAGE_BUDGET, "the drive card") as step:
-            await wait_for_page(step, vm, "drive", work)
-        await click_at(vm, DRIVE_ROW, settle=2.0)
-        await click_at(vm, SELECT, settle=2.0)
+            await walk.wait_for_page(step, vm, "drive", lambda f: diff_from(f, "drive"), work)
+        await vm.click(*DRIVE_ROW)
+        await vm.click(*SELECT)
 
         # = THE ACCOUNT IS TWO CARDS =====================================================
         log_step("7 - account: full name and login name")
         async with budget(PAGE_BUDGET, "the account card") as step:
-            await wait_for_page(step, vm, "account", work)
+            await walk.wait_for_page(step, vm, "account", lambda f: diff_from(f, "account"), work)
         await vm.click(*FULL_NAME_FIELD)
         await asyncio.sleep(1 * SETTLE_SCALE)
         # THE WALK CLEARS THIS FIELD TOO: its step is `input text "VM User"` with `clear true`,
@@ -314,11 +290,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.key("backspace")
         await vm.type(user)
         await asyncio.sleep(1.2 * SETTLE_SCALE)
-        await click_at(vm, SELECT)
+        await vm.click(*SELECT)
 
         log_step("8 - password: the SECOND card, with its two boxes")
         async with budget(PAGE_BUDGET, "the password card") as step:
-            await wait_for_page(step, vm, "password", work)
+            await walk.wait_for_page(step, vm, "password", lambda f: diff_from(f, "password"), work)
         await vm.click(*PASSWORD_FIELD)
         await asyncio.sleep(1 * SETTLE_SCALE)
         await vm.key("ctrl+a")
@@ -333,12 +309,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(1.2 * SETTLE_SCALE)
         # THE SHORT-PASSWORD WARNING IS NOT A GATE: MEASURED, the pill stays green and the install
         # goes on.
-        await click_at(vm, SELECT)
+        await vm.click(*SELECT)
 
         log_step("9 - encryption: `Don't Encrypt`")
         async with budget(PAGE_BUDGET, "the encryption card") as step:
-            await wait_for_page(step, vm, "encryption", work)
-        await click_at(vm, DONT_ENCRYPT, settle=2.0)
+            await walk.wait_for_page(step, vm, "encryption", lambda f: diff_from(f, "encryption"), work)
+        await vm.click(*DONT_ENCRYPT)
 
         log_step("10 - installing", "up to %d minutes" % (INSTALL_BUDGET // 60))
         async with budget(INSTALL_BUDGET, "the done card") as step:
@@ -397,10 +373,3 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
              % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
-    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
-    import subprocess
-    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))

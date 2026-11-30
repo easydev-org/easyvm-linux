@@ -55,6 +55,12 @@ from easyvm.progress import step as log_step
 
 STEPS = pathlib.Path(__file__).resolve().parent
 
+# THE RULES EVERY LEG SHARES LIVE IN lib/walk.py - one copy, imported here.
+import sys as _sys
+_sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+
 BOOT_BUDGET = 15 * 60
 FIRST_PAGE_BUDGET = 10 * 60
 PAGE_BUDGET = 120
@@ -229,14 +235,6 @@ def install_args(disk: str, iso: str) -> list[str]:
 #
 # Qt centres its window in the desktop's WORK AREA, and a runner's work area is not the one these
 # pictures were taken on. A coordinate copied from a picture is therefore only correct on the machine
-# that took it. THE WINDOW'S OWN TOP EDGE IS MEASURED ON EVERY PAGE and the points are placed
-# relative to it.
-# MEASURED against the ENGLISH pictures: the installer window's own top edge is y 311, not the
-# 213 this constant carried. 213 was measured when the CACHYOS HELLO WINDOW was still in front -
-# Hello's own title bar is at 213 and the installer's is at 311 - so every `press` added +98 px
-# to a y that had been measured from the installer, and NEXT=(1360,790) was clicked at y=888,
-# BELOW the window. MEASURED: `_window_top` returns 311 on both the reference and the runner's
-# frame, so the shift is now 0.
 def _sidebar_of(image, sidebar_rect):
     """The sidebar's own pixels, flattened - what "which step is highlighted" is asked of."""
     import numpy as np
@@ -346,38 +344,8 @@ def diff_from(frame, name: str) -> float:
                               rect, threshold=PIXEL_THRESHOLD)
 
 
-async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
-    """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE, printing the difference on every poll."""
-    while True:
-        # THE POINTER MOVES ON EVERY ROUND, SO THE SESSION CANNOT BLANK WHILE A PAGE IS WAITED FOR.
-        #
-        # MEASURED on pearos run 46426659587: its first-page wait read a constant 0.0560 for the
-        # whole 900-second budget and the frame it uploaded had a MEAN OF 0.1 - a completely black
-        # screen. A blanked session draws no page, so no picture can match it however long the wait
-        # runs; the number is a comparison against nothing.
-        #
-        # THIS IS UBUNTU'S OWN RULE, taken from its install loop: "keep the screensaver away (a
-        # blank is a still frame)". The click lands at the bottom of the screen, under every panel
-        # and button of every installer here, so it cannot press anything. ubuntu did it in one
-        # place only; here it is in the wait itself, so every page of every leg gets it.
-        await vm.click(960, 1050)
-        frame = await vm.screenshot()
-        score = await asyncio.to_thread(diff_from, frame, name)
-        if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f of its pixels differs)" % (name, score))
-            return
-        step.note("waiting for %r (%.4f of the dialog differs)" % (name, score))
-        if work is not None:
-            try:
-                (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
-            except OSError:
-                pass
-        await step.sleep(poll)
 
 
-async def click_at(vm: AsyncEasyVM, point, settle: float = 1.0) -> None:
-    await vm.click(*point)
-    await asyncio.sleep(settle * SETTLE_SCALE)
 
 
 async def _set_locale_english(vm: AsyncEasyVM, step) -> None:
@@ -416,7 +384,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not iso.exists():
         raise SystemExit("no installer at %s - the pull step must run first" % iso)
     if not disk.exists():
-        await asyncio.to_thread(_create_disk, disk, DISK_GB)
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
     out = work / os.environ.get("out", "distro.raw")
     user = os.environ.get("user", "vmuser")
@@ -488,11 +456,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # Hello is what puts the wizard in front.
             log_step("  closing the CachyOS Hello window")
             for point in HELLO_CLOSE:
-                await click_at(vm, point, settle=1.5)
+                await vm.click(*point)
             await asyncio.sleep(2 * SETTLE_SCALE)
             try:
                 async with budget(180, "the installer's first page (attempt %d)" % attempt) as step:
-                    await wait_for_page(step, vm, "welcome", work)
+                    await walk.wait_for_page(step, vm, "welcome", lambda f: diff_from(f, "welcome"), work)
                 opened = True
                 break
             except StepTimeout:
@@ -524,7 +492,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # entry this file wants is the second line of that group. Both are checked below by reading
         # the combo back rather than assumed.
         log_step("  welcome - set the installer's language to American English")
-        await click_at(vm, LANGUAGE_COMBO, settle=2.0)
+        await vm.click(*LANGUAGE_COMBO)
         await vm.key("home")
         await asyncio.sleep(1 * SETTLE_SCALE)
         await vm.type("E")
@@ -541,40 +509,40 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("2 - location (set the numbers/dates locale to en_US)")
         async with budget(PAGE_BUDGET, "the location page") as step:
             await advance(vm, NEXT)
-            await wait_for_page(step, vm, "location", work)
+            await walk.wait_for_page(step, vm, "location", lambda f: diff_from(f, "location"), work)
             await _set_locale_english(vm, step)
         await advance(vm, NEXT)
 
         log_step("3 - keyboard")
         async with budget(PAGE_BUDGET, "the keyboard page") as step:
-            await wait_for_page(step, vm, "keyboard", work)
+            await walk.wait_for_page(step, vm, "keyboard", lambda f: diff_from(f, "keyboard"), work)
         await advance(vm, NEXT)
 
         log_step("4 - bootloader (Limine, the installer's own choice)")
         async with budget(PAGE_BUDGET, "the bootloader page") as step:
-            await wait_for_page(step, vm, "bootloader", work)
+            await walk.wait_for_page(step, vm, "bootloader", lambda f: diff_from(f, "bootloader"), work)
         await advance(vm, NEXT)
 
         log_step("5 - partitions: choose Erase disk (btrfs, the installer's default)")
         async with budget(PAGE_BUDGET, "the partitions page") as step:
-            await wait_for_page(step, vm, "partitions", work)
-        await click_at(vm, ERASE_DISK_RADIO, settle=2.0)
+            await walk.wait_for_page(step, vm, "partitions", lambda f: diff_from(f, "partitions"), work)
+        await vm.click(*ERASE_DISK_RADIO)
         await advance(vm, NEXT)
 
         log_step("6 - desktop (Plasma, the installer's default)")
         async with budget(PAGE_BUDGET, "the desktop page") as step:
-            await wait_for_page(step, vm, "desktop", work)
+            await walk.wait_for_page(step, vm, "desktop", lambda f: diff_from(f, "desktop"), work)
         await advance(vm, NEXT)
 
         log_step("7 - packages (its own four groups, left ticked)")
         async with budget(PAGE_BUDGET, "the packages page") as step:
-            await wait_for_page(step, vm, "packages", work)
+            await walk.wait_for_page(step, vm, "packages", lambda f: diff_from(f, "packages"), work)
         await advance(vm, NEXT)
 
         # = USERS: ONE CLICK, THEN TAB ===================================================
         log_step("8 - users")
         async with budget(PAGE_BUDGET, "the users page") as step:
-            await wait_for_page(step, vm, "users", work)
+            await walk.wait_for_page(step, vm, "users", lambda f: diff_from(f, "users"), work)
         await vm.click(*FULL_NAME_FIELD)
         await asyncio.sleep(1 * SETTLE_SCALE)
         await vm.type("VM User")
@@ -590,10 +558,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("9 - summary: Install, then the confirmation's own Install Now")
         async with budget(PAGE_BUDGET, "the summary page") as step:
-            await wait_for_page(step, vm, "summary", work)
+            await walk.wait_for_page(step, vm, "summary", lambda f: diff_from(f, "summary"), work)
         await vm.click(*SUMMARY_INSTALL)
         async with budget(PAGE_BUDGET, "the confirmation dialog") as step:
-            await wait_for_page(step, vm, "confirm", work)
+            await walk.wait_for_page(step, vm, "confirm", lambda f: diff_from(f, "confirm"), work)
         await vm.click(*INSTALL_NOW)
 
         # = THE END IS JUDGED BY THE DISK, NOT ONLY BY A PICTURE OF "ALL DONE" ==============
@@ -710,10 +678,3 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
              % (out.name, AsyncEasyVM.allocated_bytes(str(out)) / 2**20))
 
 
-def _create_disk(path: pathlib.Path, gigabytes: int = 128) -> None:
-    """An empty SPARSE RAW disk, made HOST-SIDE because it is a file, not a machine."""
-    import subprocess
-    r = subprocess.run(["truncate", "-s", "%dG" % gigabytes, str(path)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit("truncate: %s" % (r.stderr or r.stdout))
