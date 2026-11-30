@@ -302,6 +302,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         #
         # So the SAME point is pressed up to four times, and the pill's colour after each press is
         # the only thing that decides whether to stop.
+        # = AND THE WIZARD IS RAISED FIRST, BECAUSE ANOTHER WINDOW CAN BE IN FRONT ======
+        #
+        # MEASURED on run 46460197835, whose saved frame `page-disk-unselected.png` is THE FILES
+        # MANAGER filling the wizard's area, with the wizard's Back/Next and step dots showing
+        # around its edges. Four presses on the disk icon did not select anything because THE
+        # FILES WINDOW WAS IN FRONT OF THE WIZARD: the clicks went to it, and one of them opened
+        # a Network view.
+        #
+        # The two pictures are otherwise identical - the pod's disk page, CI's, and the reference
+        # all put the wizard in the same place - so this is not a coordinate fault. It is z-order:
+        # a window that this leg never opened is on top of the one it is driving.
+        #
+        # A click on the wizard's own TITLE BAR raises it without pressing any control: the title
+        # bar carries no button but its window actions, and (960,172) is between them on this
+        # installer's 1920-wide window (measured off the failing frame: the bar's text row is at
+        # y 170..186 and the window's top edge is y 160).
+        WIZARD_TITLE = (960, 172)
+        await vm.click(*WIZARD_TITLE)
+        await asyncio.sleep(1.0 * SETTLE_SCALE)
+
         DISK_ICON = (594, 442)
         chosen = False
         for attempt in (1, 2, 3, 4):
