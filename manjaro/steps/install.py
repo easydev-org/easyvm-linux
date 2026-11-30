@@ -249,10 +249,29 @@ async def press(vm: AsyncEasyVM, point, settle: float = 0.0) -> None:
     await vm.click(point[0], point[1])
 
 
+# = TWO PAGES ARE MOSTLY EMPTY, AND THE WHOLE-SCREEN RECTANGLE CANNOT TELL THEM APART =====
+#
+# MEASURED over (0,0)-(1920,1040), which is right for the other seven pages: `users` against
+# `complete` differs by only 0.0114 - barely above the 0.01 threshold - because BOTH pages are
+# a blank light panel with a small amount of text at the top or the middle. This is anduinos'
+# problem again, and it has the same answer: COMPARE THE PART OF THE PAGE THAT IS THE PAGE.
+#
+# MEASURED, the closest other page under each of these rectangles:
+#
+#     users     (180,30)-(760,420)      the whole form           0.0527   (was 0.0114)
+#     complete  (700,400)-(1250,500)    `All done.` and its text 0.0194   (was 0.0114)
+#
+# The other seven keep the screen, where their nearest neighbour is 0.0206 or more.
+PAGE_RECTS = {
+    "users": (180, 30, 760, 420),
+    "complete": (700, 400, 1250, 500),
+}
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              PAGE_RECT, threshold=PIXEL_THRESHOLD)
+                              PAGE_RECTS.get(name, PAGE_RECT), threshold=PIXEL_THRESHOLD)
 
 
 async def wait_for_page(step, vm: AsyncEasyVM, name: str, work=None, *, poll: float = 2.0) -> None:
