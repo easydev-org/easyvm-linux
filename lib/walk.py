@@ -150,6 +150,31 @@ async def type_into(vm, point, text: str, settle: float = 1.0, scale: float = 1.
     await asyncio.sleep(settle * scale)
 
 
+async def raise_window(vm, title_bar_point) -> None:
+    """Click an installer's TITLE BAR, so the window it belongs to is the one on top.
+
+    = MEASURED ON THREE LEGS, ALL THE SAME FAULT ======================================
+
+        anduinos  run 46460197835   a Files window over the disk row; four presses on the disk
+                                    icon selected nothing, and one opened a Network view
+        popos     run 46462777484   FOUR STACKED `New document` TEXT EDITORS over the account
+                                    card; six cards had matched at 0.0001 before that
+        manjaro   run 46462115024   FIREFOX, full-screen, on forum.manjaro.org, where the
+                                    location card should have been
+
+    In each case the clicks were going to the window in front and the installer was behind it.
+    It does not happen on the pod, because the pod has no such windows open - which is why these
+    three legs passed every local test and failed on a runner.
+
+    A TITLE BAR PRESSES NO CONTROL. It is the one place on a window that is guaranteed to carry
+    nothing but the window's own actions, and on all three installers it is a wide strip whose
+    middle is empty. So this is not a guess at a button; it is the standard way to raise a
+    window, and it cannot start an install or leave a page.
+    """
+    await vm.click(*title_bar_point)
+    await asyncio.sleep(1.0)
+
+
 def create_disk(path: pathlib.Path, gigabytes: int) -> None:
     """An empty SPARSE RAW disk, made HOST-SIDE because it is a file and not a machine.
 

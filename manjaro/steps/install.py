@@ -118,68 +118,6 @@ SAME_ROOT_PASSWORD = (203, 346)
 LAUNCH_INSTALLER = (968, 756)
 
 
-def _wizard_sidebar(frame):
-    """(x, height) of Calamares' DARK SIDEBAR when the wizard is in this frame, else None.
-
-    = WHY THIS REPLACED A BRIGHTNESS TEST, WHICH WAS VACUOUS =============================
-
-    MEASURED on run 46367429733, and its own uploaded frame is the proof. That run's log says
-
-        ===   launch attempt 1
-            something is drawn over the desktop (0.262 lit)
-        ===   the wizard is up
-        ===   full-screen the wizard, so nothing behind it is in the picture
-
-    and the frame the leg stopped on is **MANJARO HELLO, FULL-SCREENED** - 0.9502 lit, the
-    `Welcome to Manjaro!` page with its six pill rows and `Launch installer` at (647..1273,
-    531..570). The wizard was never opened at all.
-
-    THE TEST WAS "brightness > 0.15", AND THE FLOATING HELLO WINDOW *IS* 0.2623. So the
-    condition was already true BEFORE the click was sent, on the window the click was aimed
-    AT: the loop declared the wizard open, never retried, and `meta_l+pgup` then full-screened
-    HELLO. A test that the thing you are looking for and the thing you are looking THROUGH both
-    satisfy answers nothing.
-
-    WHAT ACTUALLY DISTINGUISHES THEM IS SHAPE, NOT LIGHT. Calamares draws a DARK SIDEBAR with
-    the nine step names down its left edge, and immediatly right of it a bright form panel.
-    Manjaro Hello has no such column - it is a light window on a light page.
-
-    MEASURED on ten frames, and this test is right on all ten:
-
-        reference page-welcome/users/office/summary (maximised)  True, sidebar x=0
-        the pod's maximised wizard                                 True, x=0
-        the pod's FLOATING wizard                                  True, x=448
-        a runner's FLOATING wizard (run 46361526978)               True, x=448
-        Manjaro Hello, floating                                    False
-        Manjaro Hello, full-screen (run 46367429733)               False
-        the bare Manjaro desktop                                   False
-    """
-    import io
-    from PIL import Image
-    import numpy as np
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    dark = a < 120
-    bright = a > 200
-    height, width = dark.shape
-    best = np.zeros(width, dtype=np.int32)
-    end = np.zeros(width, dtype=np.int32)
-    run = np.zeros(width, dtype=np.int32)
-    for y in range(height):
-        run = np.where(dark[y], run + 1, 0)
-        longer = run > best
-        best = np.where(longer, run, best)
-        end = np.where(longer, y, end)
-    for x in np.where(best >= 300)[0]:
-        if x + 280 >= width:
-            continue
-        y1 = int(end[x])
-        y0 = y1 - int(best[x]) + 1
-        # THE PANEL TO ITS RIGHT IS BRIGHT OVER THE SAME ROWS - that is what makes this a sidebar
-        # and not, say, a dark wallpaper down the left of a desktop.
-        if bright[y0:y1 + 1, x + 240:x + 280].mean() > 0.85:
-            return int(x), int(best[x])
-    return None
-
 
 def install_args(disk: str, iso: str) -> list[str]:
     """THE INSTALLER'S OWN DISK AND MEDIA."""
@@ -358,11 +296,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 async with budget(180, "the wizard's window (attempt %d)" % attempt) as step:
                     while True:
                         frame = await vm.screenshot()
-                        found = await asyncio.to_thread(_wizard_sidebar, frame)
-                        if frame.width == 1920 and found is not None:
-                            step.note("the wizard's sidebar is at x=%d, %d tall" % found)
+                        # = THE WIZARD IS THE `welcome` PICTURE, NOT "SOMETHING WITH A SIDEBAR" ==
+                        #
+                        # MEASURED on run 46462115024: `the wizard is up` was printed ONE SECOND
+                        # after the click, and the frame the leg later saved is FIREFOX,
+                        # FULL-SCREEN, on forum.manjaro.org. `LAUNCH_INSTALLER` at (968,756) had
+                        # landed on Firefox's own desktop icon or window, and `_wizard_sidebar`
+                        # saw Firefox's dark sidebar with a light page beside it and answered
+                        # "the wizard is up".
+                        #
+                        # A SHAPE TEST CANNOT TELL TWO APPLICATIONS APART. This installer's own
+                        # first page can: `welcome` is a picture of Calamares at full screen, and
+                        # nothing else on this desktop draws it.
+                        score = await asyncio.to_thread(diff_from, frame, "welcome")
+                        if frame.width == 1920 and score <= PAGE_THRESHOLD:
+                            step.note("the welcome page is up (%.4f differs)" % score)
                             break
-                        step.note("no Calamares sidebar in this frame (Hello, or the desktop)")
+                        step.note("not the wizard yet (%.4f from `welcome`)" % score)
                         await step.sleep(3)
                 opened = True
                 log_step("  the wizard is up")
