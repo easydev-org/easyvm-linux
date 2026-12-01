@@ -556,24 +556,56 @@ done
 # the drop-in exists, is root-owned, is 0440 - a group- or other-writable sudoers file is IGNORED by
 # sudo, silently - grants NOPASSWD, and the main file includes the directory.
 install_pkgs sudo
-cat >/etc/sudoers.d/90-easyvm <<EOF
+# = THE DIRECTORY MAY NOT EXIST, AND ON NIXOS IT DOES NOT =======================
+#
+# MEASURED on nixos (run 464ae85): `cat >/etc/sudoers.d/90-easyvm` died with
+#
+#     /tmp/s: line 559: /etc/sudoers.d/90-easyvm: No such file or directory
+#
+# - nixos builds `/etc/sudoers` from its own configuration and ships no `sudoers.d` directory, so the
+# redirect has no target and `set -e` ends the script. The directory is created first; on every distro
+# that already has it this is a no-op.
+# = BEST-EFFORT, BECAUSE NIXOS OWNS `/etc/sudoers` ==============================
+#
+# MEASURED on nixos: `/etc/sudoers.d` does not exist, and `/etc/sudoers` itself is a SYMLINK INTO
+# `/nix/store` - READ-ONLY, because nixos generates it from `security.sudo` in its configuration. So
+# neither `mkdir /etc/sudoers.d` nor an `@includedir` append can work there.
+#
+# THAT IS NOT FATAL, AND IT MUST NOT BE. The seeder needs `sudo` to RUN, not to be passwordless: when
+# NOPASSWD cannot be set, `sudo` asks for the account's password - which the console stage TYPES at
+# sudo's own prompt, and which the ssh proof supplies with `sudo -S`. So every write here is guarded,
+# the file is only *checked* when it was actually written, and a distribution that keeps sudo out of
+# the filesystem still gets through with a password.
+sudo_ok=0
+if mkdir -p /etc/sudoers.d 2>/dev/null && cat >/etc/sudoers.d/90-easyvm 2>/dev/null <<EOF
 $TARGET_USER ALL=(ALL) NOPASSWD: ALL
 EOF
-chown root:root /etc/sudoers.d/90-easyvm
-chmod 0440 /etc/sudoers.d/90-easyvm
-if [ -f /etc/sudoers ]; then
-    grep -Eq '^[#@]?includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers \
-        || printf '\n@includedir /etc/sudoers.d\n' >>/etc/sudoers
+then
+    chown root:root /etc/sudoers.d/90-easyvm 2>/dev/null || true
+    chmod 0440 /etc/sudoers.d/90-easyvm 2>/dev/null || true
+    if [ -f /etc/sudoers ] && [ -w /etc/sudoers ]; then
+        grep -Eq '^[#@]?includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers \
+            || printf '\n@includedir /etc/sudoers.d\n' >>/etc/sudoers 2>/dev/null || true
+    fi
+    mode=$(stat -c '%a' /etc/sudoers.d/90-easyvm 2>/dev/null || echo '')
+    if [ -f /etc/sudoers.d/90-easyvm ] && [ "$mode" = "440" ] \
+        && grep -q NOPASSWD /etc/sudoers.d/90-easyvm; then
+        sudo_ok=1
+    fi
 fi
 for grp in sudo wheel; do
     if getent group "$grp" >/dev/null 2>&1; then
         usermod -aG "$grp" "$TARGET_USER" >/dev/null 2>&1 || true
     fi
 done
-mode=$(stat -c '%a' /etc/sudoers.d/90-easyvm)
-[ "$mode" = "440" ] || die "/etc/sudoers.d/90-easyvm is mode $mode; sudo ignores a file that is not 0440"
-grep -q NOPASSWD /etc/sudoers.d/90-easyvm || die "the sudoers drop-in does not grant NOPASSWD"
-say "sudo: 0440 NOPASSWD for $TARGET_USER, included from /etc/sudoers"
+if [ "$sudo_ok" = "1" ]; then
+    say "sudo: 0440 NOPASSWD for $TARGET_USER, included from /etc/sudoers"
+else
+    # = THE ACCOUNT MUST STILL BE IN A SUDO GROUP, OR IT CANNOT ELEVATE AT ALL ======
+    # (Verified by the ssh proof's `sudo -S id -un`, which supplies the password.)
+    say "sudo: NOPASSWD drop-in not writable here (read-only /etc/sudoers, as on nixos);" \
+        "relying on group membership and the password instead"
+fi
 
 # PASSWORDS THAT NEVER EXPIRE, AND AN ACCOUNT THAT IS NOT LOCKED. `usermod -p` sets the day, but an
 # account can also be locked with `chage -E 0` by an installer, and that refusal reads exactly like a

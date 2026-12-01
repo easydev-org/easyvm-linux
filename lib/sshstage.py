@@ -580,9 +580,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # A PIPE IS THE ONE THING A CONSOLE LINE DISCIPLINE KEEPS LOSING. So sudo prompts and the
             # password is typed AS THE ANSWER TO ITS PROMPT - no pipe, no `-S`, no stdin redirection:
             #
-            #     sudo bash -x /tmp/s <pw>          <- typed first
-            #     <pw>                              <- typed at sudo's `Password:` prompt
-            await say_line("run the seeder as root", "sudo bash -x /tmp/s " + seed_password, 6)
+            #     sudo bash -x /tmp/s <pw> <user> <host>   <- typed first
+            #     <pw>                                     <- typed at sudo's `Password:` prompt
+            #
+            # = THE HOSTNAME AND USER ARE PASSED, BECAUSE THE SEEDER CANNOT GUESS THEM ======
+            #
+            # MEASURED on kubuntu, ubuntu and mx (run 464ae85): the whole seeder ran, ssh came up, the
+            # thirteen facts were proved - and then
+            #
+            #     hostname is wrong: expected 'easyvm-kubuntu' in 'easyvm-ubuntu'
+            #     hostname is wrong: expected 'easyvm-mx'       in 'easyvm-debian'
+            #
+            # because with no third argument the seeder derives the name from `/etc/os-release`'s
+            # `ID`, which for a DERIVATIVE is its PARENT (`ubuntu` on kubuntu, `debian` on mx). The leg
+            # knows its own name - `hostname` is the argument this stage was handed - so it is passed
+            # as the seeder's third argument, and the account as its second.
+            seeding = "sudo bash -x /tmp/s %s %s %s" % (seed_password, user, hostname)
+            await say_line("run the seeder as root", seeding, 6)
             await vm.type(pw, gap_ms=320)   # the answer to sudo's own `Password:` prompt
             await vm.key("ret")
             await step.sleep(20)
@@ -637,8 +651,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # prompt), and is plainly AT A LOGIN PROMPT, means the keystrokes went to `login:` rather
             # than to a shell. Only a LITERAL `login:` at a line's end is trusted - OCR reads that
             # reliably - and only twice, so a broken guest cannot loop for the whole budget.
+            # = THE LAST PROMPT ON THE SCREEN, NOT A WORD IN THE SEEDER'S OUTPUT ============
+            #
+            # MEASURED on mint (run 464ae85): the seeder WAS RUNNING - `apt-get update` was on the
+            # console - and some line of its own output happened to end in `login`, so a scan of
+            # EVERY line sent the stage to log in over a working install. `console_state` reads the
+            # BOTTOM of the frame and only answers `login` when the prompt that is CURRENT is a login
+            # prompt; a frame scrolling package output answers `""` and nothing is retried.
             low = text.lower()
-            at_login = any(ln.rstrip().endswith(("login", "login:")) for ln in low.splitlines())
+            at_login = console_state(text) == "login"
             if retried < 2 and (at_login or "login incorrect" in low):
                 retried += 1
                 step.note("the short lines did not reach a shell (%r); logging in and repeating"
