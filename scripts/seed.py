@@ -542,12 +542,34 @@ def enable_ssh_socket(tree: pathlib.Path) -> None:
 
 def rebuild(opt: Options, base: pathlib.Path, root: Root, tree: pathlib.Path) -> None:
     """A fresh ext4 of the PARTITION's size, written INTO the disk at its byte offset."""
-    want_uuid = run(["python3", "-c", (
-        "import subprocess,sys\n"
-        "r=subprocess.run(['debugfs','-R','show_super_stats %s','%s'],capture_output=True,text=True)\n"
-        "import re\n"
-        "m=re.search(r'Filesystem UUID:\\s*([0-9a-f-]+)', r.stdout)\n"
-        "print(m.group(1) if m else '')\n") % (root.start_byte, base)], check=False).stdout.strip()
+    # = THE PARTITION'S UUID MUST SURVIVE, OR GRUB CANNOT FIND IT =====================
+    #
+    # MEASURED on ubuntu-ssh run 46623083586: after the seed the firmware found the disk, GRUB
+    # started, and it stopped at
+    #
+    #     error: no such device: a91a205a-5776-4a01-8ee4-d412b16878cf.
+    #     grub> _
+    #
+    # - `grub.cfg` says `root=UUID=a91a205a-...`, and `mke2fs` had written a NEW random UUID, so
+    # the device that line names no longer existed. The disk was otherwise fine.
+    #
+    # `debugfs -R` understands `?offset=` (the `-f` form does not - that is the fault this file
+    # documents at the top), so the ORIGINAL uuid is read from the disk at the partition's offset
+    # before the rebuild, and passed to `mke2fs -U`. VERIFIED by reading the field's exact spelling
+    # from `dumpe2fs` below: "Filesystem UUID:".
+    want_uuid = ""
+    try:
+        r = run(["debugfs", "-R", "show_super_stats", "%s?offset=%d" % (base, root.start_byte)],
+                check=False)
+        import re as _re
+        m = _re.search(r"Filesystem UUID:\s*([0-9a-fA-F-]{36})", r.stdout or "")
+        if m:
+            want_uuid = m.group(1)
+        else:
+            log("WARNING: could not read the filesystem UUID; the rebuild gets a new one and "
+                "grub.cfg's `root=UUID=` will not match")
+    except Exception as e:  # noqa: BLE001 - a missing uuid is reported, never fatal here
+        log("WARNING: reading the filesystem UUID failed: %s" % e)
 
     # THE SIZE IS IN 1 KiB UNITS AND IS NOT OPTIONAL: without it mke2fs sizes the filesystem to
     # the WHOLE FILE (128 GiB) and it runs past the partition and over the backup GPT.
@@ -555,7 +577,12 @@ def rebuild(opt: Options, base: pathlib.Path, root: Root, tree: pathlib.Path) ->
     argv = ["mke2fs", "-q", "-F", "-t", "ext4",
             "-E", "offset=%d" % root.start_byte, "-d", str(tree), str(base), str(fs_size_1k)]
     if want_uuid:
+        # -U KEEPS THE UUID THE KERNEL'S `root=UUID=` NAMES. Without it GRUB stops at
+        # `no such device`.
         argv[1:1] = ["-U", want_uuid]
+        log("keeping the filesystem UUID %s" % want_uuid)
+    else:
+        log("WARNING: rebuilding with a NEW filesystem UUID - grub.cfg's root=UUID= will not match")
     log("writing a new ext4 of %d MiB at byte %d, in place" % (root.bytes >> 20, root.start_byte))
     run(argv)
 
