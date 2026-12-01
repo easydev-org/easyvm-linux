@@ -227,40 +227,42 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
     read from the console rather than assumed.
     """
     def state(text: str) -> str:
-        """WHAT THE CONSOLE IS ASKING FOR, and a SHELL PROMPT answers `shell`.
+        """WHAT THE CONSOLE IS ASKING FOR NOW, read from the BOTTOM of the screen up.
 
-        = `login` MUST END A LINE, OR THE MOTD ANSWERS FOR IT ========================
-        A console that has just logged in prints `Last login: ... on tty2`, and a test for the WORD
-        `login` reads that as the prompt - then types the account into a live shell, which runs it as
-        a (missing) command. A prompt puts `login:` at the END of its line; the MOTD does not.
+        = THE PROMPT IS THE LAST THING ON SCREEN, SO IT IS READ LAST ====================
+
+        MEASURED on nixos (run 3d54c28), one frame:
+
+            nixos login: umuser Password: _
+
+        The name has been typed, the console is waiting for the PASSWORD - but a test that looked
+        for `login:` anywhere on the screen answered `login`, and the next keystroke went in as a
+        password that was actually a second user name. The console draws top to bottom, so the
+        CURRENT prompt is the LAST prompt-looking thing on the frame: the code walks the lines from
+        the BOTTOM and the first line that is a prompt decides.
+
+        THE MISREADS THAT ARE TOLERATED, all measured on these consoles:
+            `Password:`  ->  `ssword:`, `Passuord :`, `assuord:`   (P cut, w read as u)
+            `vmuser`     ->  `umuser`                               (v read as u - but the NAME is
+                                                                      never used to decide anything)
         """
-        low = text.lower().replace("passuord", "password")
-        # `PASSWORD :` WITH A SPACE BEFORE THE COLON is how this console's OCR renders the prompt,
-        # so the trailing colon is stripped and the remaining word tested.
-        lines = [ln.rstrip().rstrip(":").rstrip() for ln in low.splitlines()]
-        # = `login` IS TESTED FIRST, AND THAT ORDER IS THE PROMPT'S OWN GRAMMAR ==========
-        # MEASURED on endeavour, one OCR frame held BOTH: the login prompt with a half-typed name
-        # (`unuser-desktop login: umpass`) and the words `Passuord : Login incorrect` from the
-        # attempt before it. That frame is at the LOGIN prompt - the password has been rejected and
-        # its prompt is gone - so `login` wins the tie.
-        # A `login:` PROMPT ANYWHERE ON A LINE, BECAUSE OCR JOINS LINES: the measured frame was
-        #     unuser-desktop login: umpass Passuord : Login incorrect
-        # - one OCR line holding the prompt, a stale name, and the previous attempt's verdict. The
-        # console there is at the LOGIN prompt (the password was refused), so `login:` wins. `Last
-        # login:` is the one false friend and is excluded by name.
-        if any("login:" in ln and not ln.strip().startswith("last") for ln in lines) or \
-                any(ln.endswith("login") for ln in lines):
-            return "login"
-        # `sudo`'s prompt is `[sudo] password for <user>:` and NOT `password:` at the end.
-        if any(ln.endswith("password") or "password for" in ln for ln in lines):
-            return "password"
-        # A SHELL PROMPT IS `user@host:~$`, and it is tested for the `:~$` / `~#` / `$` / `#` TAIL
-        # rather than a whole line, because the line this reads may also carry the command typed
-        # after it (`vmuser@mint:~$ expr 40 + 2`). A `$` in `Last login:` is not a prompt tail.
-        if any(":~$" in ln or "~$" in ln or "~#" in ln for ln in lines):
-            return "shell"
-        if any(ln.endswith(("$", "#")) and "@" in ln for ln in lines):
-            return "shell"
+        low = text.lower().replace("passuord", "password").replace("assuord", "password")
+        for ln in reversed([l.strip() for l in low.splitlines() if l.strip()]):
+            # THE CURSOR IS PART OF THE FRAME, NOT PART OF THE PROMPT: `Password: _` ends with an
+            # underscore, and a test for `...word` at the line's end misses it without this strip.
+            body = ln.rstrip(":_ ").rstrip()
+            # A PASSWORD PROMPT IS THE WORD `password` (or its OCR tail `...word`) AT THE END.
+            if "password for" in body or body.endswith(("password", "word")):
+                return "password"
+            # A LOGIN PROMPT ENDS ITS LINE WITH `login:` - and `Last login:` is the false friend.
+            if (body.endswith("login") or "login:" in body) and not body.startswith("last"):
+                return "login"
+            # A SHELL PROMPT IS `user@host:~$` OR `...$` / `...#`.
+            if ":~$" in body or "~$" in body or "~#" in body:
+                return "shell"
+            # A BARE `$` OR `#` IS ALSO A SHELL PROMPT (a `sh` with no `PS1` decorations).
+            if body in ("$", "#", "~$", "~#") or (body.endswith(("$", "#")) and "@" in body):
+                return "shell"
         return ""
 
     async def read() -> str:
@@ -315,6 +317,25 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             await vm.type(password, gap_ms=400)
             await vm.key("ret")
             await step.sleep(4)
+
+            # = THE MARKER IS TYPED ONLY IF THE PASSWORD WAS NOT REFUSED ==================
+            #
+            # MEASURED on mx (run 3d54c28): the name and the password both arrived, the password did
+            # not take, and the console went back to `login:` - and the marker below was then typed
+            # into THAT prompt, so the console read
+            #
+            #     mx login: expr 40 + 2 password
+            #
+            # and the retry's password was spent on a user called `expr 40 + 2`. So a refusal is
+            # detected from the console BEFORE the marker: `Login incorrect`, or `login:` back on
+            # screen, means this attempt is over and the next one starts from the prompt.
+            after = await read()
+            refused = ("login incorrect" in after.lower()
+                       or state(after) == "login")
+            if refused:
+                step.note("the password was refused (console: %r)"
+                          % (after[-90:].replace("\n", " ") if after else "(nothing readable)"))
+                continue
 
             # = THE MARKER MUST PROVE A SHELL RAN IT, NOT THAT A KEYBOARD TYPED IT ==========
             #
@@ -373,7 +394,9 @@ async def ensure_shell(step, vm, user: str, passwords: list[str], password: str)
     at_password = any(ln.endswith(("password", "password:")) for ln in lines)
     if at_password or at_login:
         step.note("the console left the shell; logging in again")
-        return await login_tty(step, vm, user, [password] + [p for p in passwords if p != password])
+        # THE PASSWORD THAT ALREADY WORKED GOES FIRST, then the others in their own order.
+        ordered = [password] + [p for p in passwords if p != password]
+        return await login_tty(step, vm, user, ordered)
     return password
 
 
@@ -444,8 +467,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         await wait_console(step, vm, hostname)
 
     async with budget(LOGIN_BUDGET, "log in at the console") as step:
-        await login_tty(step, vm, user,
-                        [seed_password, seed_password, gui_password, gui_password])
+        # = THE PASSWORD THAT WORKED IS THE ONE `sudo` NEEDS, and it is not always the seeder's =
+        #
+        # MEASURED on every fresh installer disk - mint, mx, ubuntu: the account's password is the one
+        # the INSTALLER was given (`admin1`), not the one the seeder will later set (`vmpass`). The
+        # login tries both and returns the one the console accepted; typing `vmpass` into `sudo` on a
+        # disk whose account is still `admin1` is a `Sorry, try again` and the seeder never runs.
+        #
+        # A DISK THAT HAS BEEN THROUGH THIS STAGE BEFORE HAS `vmpass`, so both are still tried. A FRESH
+        # INSTALLER DISK TAKES `gui_password` FIRST because that is what its account was created with;
+        # `seed_password` is the fallback for a disk this stage has already configured. The list is
+        # UNIQUE and in order, because the duplicates in the old list spent three retries on a
+        # password the disk did not have.
+        console_password = await login_tty(
+            step, vm, user, [gui_password, seed_password])
 
     async with budget(CONFIGURE_BUDGET, "configure the guest from its console") as step:
         # = FETCH TO A FILE, THEN RUN WITH `sudo -S` =======================================
@@ -529,8 +564,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         async def run_line(label: str, line: str, settle: int) -> None:
             """TYPE ONE SHORT LINE, AFTER PROVING A SHELL IS THERE TO READ IT."""
             log_step(label)
-            await ensure_shell(step, vm, user, [seed_password, gui_password, seed_password,
-                                                gui_password], seed_password)
+            await ensure_shell(step, vm, user, [gui_password, seed_password], console_password)
             await vm.type(line, gap_ms=320)
             await vm.key("ret")
             await step.sleep(settle)
@@ -554,15 +588,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         #     sudo bash -x /tmp/s <pw>          <- typed first
         #     <pw>                              <- typed at sudo's `Password:` prompt
         log_step("run the seeder as root")
-        await ensure_shell(step, vm, user, [seed_password, gui_password, seed_password,
-                                            gui_password], seed_password)
+        await ensure_shell(step, vm, user, [gui_password, seed_password], console_password)
         one_line = "sudo bash -x /tmp/s " + seed_password
         await vm.type(one_line, gap_ms=320)
         await vm.key("ret")
         # SUDO ASKS FOR THE PASSWORD ON ITS OWN PROMPT, and it is typed there: no pipe, no `-S`, no
         # stdin redirection - the three things the console has been measured to lose.
         await step.sleep(6)
-        await vm.type(seed_password, gap_ms=320)
+        await vm.type(console_password, gap_ms=320)
         await vm.key("ret")
         await step.sleep(20)
 
@@ -596,8 +629,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             #
             # `ensure_shell` returns only when the console is NOT asking for a login or a password,
             # so the `cat` is typed into a prompt that exists.
-            await ensure_shell(step, vm, user, [seed_password, gui_password, seed_password,
-                                                gui_password], seed_password)
+            await ensure_shell(step, vm, user, [gui_password, seed_password], console_password)
             await vm.type("cat /run/easyvm-seed-done", gap_ms=200)
             await vm.key("ret")
             await step.sleep(8)
