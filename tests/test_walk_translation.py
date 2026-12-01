@@ -693,6 +693,31 @@ def test_every_wait_for_page_is_awaited() -> None:
     assert not missing, "\n    ".join(["a wait that does not wait:"] + missing)
 
 
+def test_the_awake_pointer_rests_where_no_control_is() -> None:
+    """THE POINTER THAT KEEPS A SESSION AWAKE MUST NOT HOVER A CONTROL.
+
+    = MEASURED, AND IT IS THE BUG THAT FAILED CACHYOS IN THE FIRST OF THREE ROUNDS ======
+
+    cachyos run 46558139318, `packages` page:
+
+        [02:12:36] waiting for 'packages' (0.0111 differs)
+        ... 0.0111 for its whole 120-second budget ...
+
+    and the frame it saved has the CINNAMON row HIGHLIGHTED at y 520..563 - because the awake
+    pointer rested at (960,540), which is A ROW IN THAT LIST. The reference picture has the row
+    unlit, so the page could never match: 0.0111, just over the 0.01 threshold, forever.
+
+    It is the same fault as pearos' `Notes` tooltip (the pointer rested on a dock icon). The rest
+    point is now the TOP CENTRE, (width//2, 8) - four pixels under the menu bar, above every
+    installer's content.
+    """
+    import re
+    src = (HERE / "lib/walk.py").read_text()
+    assert "vm.move(frame.width // 2, 8)" in src, (
+        "lib/walk.py no longer parks the awake pointer at the top centre; a point inside the "
+        "installer can hover a row and make a page read 0.0111 forever")
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

@@ -158,9 +158,19 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
         # uploaded frame is the welcome page with that tooltip in the corner - the page HAD
         # arrived and the accessory beside it was ours.
         #
-        # The middle of the desktop is where no dock, panel or button is on any of the twelve
-        # installers. The pointer still travels, so the session still cannot blank.
-        await vm.move(frame.width // 2, frame.height // 2)
+        # The middle of the DESKTOP is where no dock, panel or button is - BUT THE MIDDLE OF THE
+        # SCREEN IS INSIDE THE INSTALLER whenever the wizard is centred, and a pointer resting
+        # there hovers whatever row happens to be under it.
+        #
+        # MEASURED on cachyos run 46558139318: `packages` read 0.0111 for its whole budget - just
+        # over the 0.01 threshold - and the frame it saved has the CINNAMON row HIGHLIGHTED, at
+        # y 520..563, because (960,540) is a row in that list. The picture has that row unlit.
+        #
+        # SO THE REST POINT IS THE TOP CENTRE: `y = 8`, four pixels under the menu bar. Every one
+        # of the twelve installers draws its wizard BELOW a title bar or starts at y>100, so a
+        # pointer there is over the desktop's own top edge and hovers nothing; and it is still
+        # inside the frame, so the coordinate is valid at 1920x1080 and at the firmware's 1280x800.
+        await vm.move(frame.width // 2, 8)
         # = A PAGE MATCH ONLY COUNTS AT 1920x1080 =========================================
         #
         # MEASURED on run 46437775628, pearos 26 seconds in: `language` matched at 0.0237 while
