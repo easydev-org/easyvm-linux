@@ -38,13 +38,6 @@ from lib.sshstage import run as run_stage   # noqa: E402
 #
 # `file={disk}` IS THE ONE PATH THAT NAMES ITSELF, and `launch` translates it to the daemon's name.
 BOOT_ARGS = [
-    # = BOOT FROM THE DISK, AND SAY SO =================================================
-    #
-    # MEASURED on anduinos in CI: `BdsDxe: No bootable option or device was found`, on a disk whose
-    # ESP holds `/EFI/BOOT/BOOTX64.EFI` (966,768 bytes, verified byte for byte) and which booted to
-    # AnduinOS' own desktop in the sandbox pod. `-boot order=c` names the boot order explicitly
-    # instead of leaving it to whatever the NVRAM template happens to contain.
-    "-boot", "order=c,menu=off",
     "-machine",
     "q35,accel=kvm,vmport=off",
     "-serial",
