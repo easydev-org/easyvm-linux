@@ -86,6 +86,32 @@ def _blank(frame) -> bool:
 _closest: dict = {}
 
 
+async def record(vm, work: pathlib.Path) -> None:
+    """START A RECORDING of the session, so this leg's own CI frames can be the reference pictures.
+
+    = WHY EVERY LEG RECORDS, AND WHY ONLY ONE DID ==========================================
+
+    MEASURED on the runs of b962207 - the commit where all twelve legs passed - only ubuntu left
+    an `install.mp4` in its artifact. `start_recording` was called in `ubuntu/steps/install.py`
+    and in NO other leg, so the other eleven had nothing to re-cut a picture from.
+
+    That matters because the pictures are the one thing in this repository that was never taken
+    on the machine that runs the legs. Re-cutting them from a leg's own recording is the only way
+    to make them agree with the geometry and the locale the runner actually has, and it needs the
+    recording to exist.
+
+    A RECORDING IS NOT PART OF THE VERDICT. It is opened after the guest is launched, it changes
+    nothing the walkthrough compares (it is a separate daemon-side job), and a failure to start it
+    must not fail the leg - a missing video costs the next person a re-cut, a failed install costs
+    a run. `wait_for_page` and the clicks are untouched.
+    """
+    try:
+        await vm.start_recording(str(work / "install.mp4"))
+    except Exception as e:  # noqa: BLE001 - see above: a video is evidence, not the verdict
+        import sys
+        print("::warning::could not start the recording: %s" % e, file=sys.stderr)
+
+
 async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2.0) -> None:
     """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - one comparison per poll, printed every time.
 

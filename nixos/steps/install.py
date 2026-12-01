@@ -379,6 +379,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.launch(disk=str(disk), args=install_args(str(disk), str(iso)),
                         overlay=False, timeout_sec=BOOT_BUDGET, ssh=creds)
         step.note("qemu answered")
+    # THIS LEG'S OWN RECORDING, so its reference pictures can be cut from the machine that runs it.
+    # See lib/walk.record: only ubuntu recorded before b962207, which is why the other eleven had
+    # nothing to re-cut a picture from.
+    await walk.record(vm, work)
 
     try:
         # = THE LIVE DESKTOP, THEN THE INSTALLER'S ICON =================================
