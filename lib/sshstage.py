@@ -218,6 +218,17 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             if any(ln.rstrip().endswith("login") or ln.rstrip().endswith("login:")
                    for ln in low.splitlines()):
                 break
+            # = A `Password:` PROMPT IS NOT A DEAD END, AND THIS IS HOW IT IS LEFT ==========
+            #
+            # MEASURED on ubuntu: the FIRST attempt had reached the console (the log says `a login
+            # prompt is on tty2`), the password did not take, and the console was then sitting at
+            # `Password:` - a prompt this loop does not accept. Pressing Ctrl-C and then Return is
+            # what a person does: `login` abandons the pending password and offers a fresh line, and
+            # the Return after it draws the prompt.
+            await vm.key("ctrl+c")
+            await step.sleep(1)
+            await vm.key("ret")
+            await step.sleep(2)
             await vm.key("ctrl+alt+f2")
             await step.sleep(3)
         else:
