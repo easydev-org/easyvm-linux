@@ -235,8 +235,30 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # So the username goes FIRST, with nothing before it. A stray line already on the prompt is
         # harmless: the `login:` field is line-buffered and reads the whole line, and if it is wrong
         # the answer is `Login incorrect` and the next attempt starts clean.
-        await vm.type(user, gap_ms=200)
+        # = THE USER NAME IS TYPED, WAITED FOR, AND READ BACK - AND THE WAIT IS THE FIX ======
+        #
+        # MEASURED on nixos, twice: the console showed `nixos login: umuser`. The `v` was dropped
+        # between the keystrokes and the console, so the login was refused for an account that does
+        # not exist and the password was never the question.
+        #
+        # AN EARLIER VERSION READ THE FRAME IMMEDIATELY and got `''` - the echo had not been drawn
+        # yet - and its retype put the name on a password prompt. The read-back is only useful AFTER
+        # the console has caught up, so this waits for the echo first, and retypes only when the
+        # frame clearly shows a WRONG name.
+        # 320 ms, NOT 200: MEASURED on nixos, 200 ms lost a `v` from `vmuser`. The gap is the pause
+        # between two keystrokes, and the console on this guest is slower to service the keyboard than
+        # the desktops where 200 ms was measured as safe.
+        await vm.type(user, gap_ms=320)
         await vm.key("ret")
+        await step.sleep(3)
+        echo_text = await asyncio.to_thread(_text, await vm.screenshot())
+        shown = echo_text.lower().rsplit("login", 1)[-1] if "login" in echo_text.lower() else ""
+        if user.lower() not in shown and shown.strip():
+            step.note("the console received %r instead of %r; typing it again"
+                      % (shown.strip()[:30], user))
+            await vm.type(user, gap_ms=320)
+            await vm.key("ret")
+            await step.sleep(3)
         # THE PROMPT NEEDS A MOMENT BEFORE IT READS THE PASSWORD: a Return followed 2 s later by
         # keystrokes can arrive while `login` is still hashing, and those characters then land on
         # the NEXT prompt. 4 s is the round trip measured on this disk.
@@ -253,7 +275,10 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # A CONSOLE ECHOES LATE AND OCR READS LATE, so this is a race with no good answer. What IS
         # reliable is the outcome: a good login prints the MOTD and a prompt, and a bad one prints
         # `Login incorrect`. The marker test below is on the SIDE of the shell, not the name.
-        await vm.type(password, gap_ms=200)
+        # THE SAME 320 ms AS THE USER NAME, for the same measured reason: a dropped character in a
+        # password is indistinguishable from a wrong one, and the console reports both as `Login
+        # incorrect`.
+        await vm.type(password, gap_ms=320)
         await vm.key("ret")
         await step.sleep(4)
 
