@@ -540,17 +540,39 @@ def configure_account(opt: Options, tree: pathlib.Path) -> None:
     if not hashed:
         raise SystemExit("[seed] could not hash the password with `openssl passwd -6`")
 
+    # = `usermod -p <hash>` IS THE TOOL FOR THIS, BECAUSE IT DOES NOT ASK PAM ============
+    #
+    # `chpasswd` runs PAM (`pam_chauthtok` -> `pam_pwquality`) and REFUSES this repository's
+    # password for being shorter than eight characters:
+    #
+    #     chpasswd root:   BAD PASSWORD: The password is shorter than 8 characters
+    #     chpasswd vmuser: pam_chauthtok() failed
+    #
+    # ROOT DOES NOT HELP - pam_pwquality is a POLICY module, not a permission check, so the same
+    # refusal happens to uid 0. `chpasswd -e` was tried and still reached `pam_chauthtok() failed`.
+    #
+    # `usermod -p` WRITES THE FIELD DIRECTLY. It checks only that the value does not start with `!`
+    # or `*`, writes the hash as given, and sets the "last change" day itself - which is what an
+    # image builder does, and what makes a deliberately chosen password possible.
+    #
+    # (Hand-editing /etc/shadow also bypasses PAM, but then the NINE fields and a NUMERIC
+    # last-change day are this script's job, and a wrong one makes `su` read the account as
+    # expired. `usermod` does that correctly, so it is the one used.)
+    import subprocess as _sub
+    hashed = _sub.run(["openssl", "passwd", "-6", opt.password],
+                      capture_output=True, text=True, check=False).stdout.strip()
+    if not hashed:
+        raise SystemExit("[seed] could not hash the password with `openssl passwd -6`")
+
     for user in ("root", opt.user):
-        # `chpasswd -e` takes `user:<hash>` and writes it as-is, so pam_pwquality does not veto a
-        # password this repository has chosen on purpose.
-        r = _chroot(tree, "printf '%%s:%%s\\n' '%s' '%s' | chpasswd -e 2>&1"
-                   % (user, hashed), check=False, env=chroot_env())
-        out = (r.stdout or "").strip() + (r.stderr or "").strip()
+        r = _chroot(tree, "usermod -p '%s' %s 2>&1" % (hashed, user), check=False, env=chroot_env())
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
         if out:
-            log("  chpasswd -e %s: %s" % (user, out[:160]))
+            log("  usermod -p %s: %s" % (user, out[:160]))
+        if r.returncode != 0:
+            raise SystemExit("[seed] `usermod -p` failed for %s: %s" % (user, out[:200]))
+
         if not _verify_password(tree, user, opt.password):
-            # THE PASSWD ENTRY ITSELF IS PRINTED, because "the user does not exist or the entry is
-            # incomplete" is a statement about that line and cannot be acted on without seeing it.
             line = ""
             pw = tree / "etc/passwd"
             if pw.exists():
@@ -558,8 +580,16 @@ def configure_account(opt: Options, tree: pathlib.Path) -> None:
                     if ln.startswith(user + ":"):
                         line = ln
                         break
+            sh = ""
+            for ln in shadow.read_text(errors="replace").splitlines():
+                if ln.startswith(user + ":"):
+                    sh = ln
+                    break
             raise SystemExit("[seed] %s's password does not authenticate - refusing to publish a "
-                             "disk whose account cannot log in. passwd entry: %r" % (user, line))
+                             "disk whose account cannot log in. passwd: %r shadow: %r"
+                             % (user, line, sh[:60]))
+    log("the same password is set for root and %s with `usermod -p` (PAM not consulted), and BOTH "
+        "LOG IN in the chroot" % opt.user)
     log("the same password is set for root and %s, and BOTH LOG IN in the chroot" % opt.user)
 
     write(tree / "etc/sudoers.d/90-easyvm",
