@@ -51,6 +51,29 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 
+_MOD = None
+_PAGES = None
+
+
+def _init_worker(leg: str, pages):
+    """Child-process setup: load the leg once, keep its module and page list."""
+    global _MOD, _PAGES
+    _MOD = _load_leg(leg)
+    _PAGES = pages
+
+
+def _score_frame(fp: str):
+    """Every page's `diff_from` for ONE frame, in a child process."""
+    from easyvm import Frame
+    f = Frame(png=pathlib.Path(fp).read_bytes(), width=1920, height=1080)
+    out = {}
+    for n in _PAGES:
+        try:
+            out[n] = _MOD.diff_from(f, n)
+        except Exception:
+            out[n] = 9.9
+    return fp, out
+
 
 def _load_leg(leg: str):
     path = HERE / leg / "steps/install.py"
@@ -92,50 +115,31 @@ def main() -> int:
         print("no frames found from %s" % args.source)
         return 1
 
-    # = TWO PASSES, BECAUSE ONE IS TOO SLOW TO BE RUN ====================================
+    # = EVERY FRAME IS MEASURED AT FULL SIZE, IN PARALLEL ===============================
     #
-    # MEASURED: the leg's own `diff_from` takes 0.114 s, so 1059 frames x 20 pages is 40 minutes
-    # PER LEG - long enough that it would not be run. The coarse pass downsamples each frame and
-    # each picture to 480x270 and compares with plain numpy (about 100x faster); the best three
-    # candidates per page are then measured with the LEG'S OWN `diff_from`, which is the number
-    # that decides.
-    import numpy as np
-    from PIL import Image
-
-    def small(path: pathlib.Path):
-        return np.asarray(Image.open(path).convert("L").resize((480, 270), Image.BILINEAR),
-                          dtype=np.int16)
-
-    refs_small = {name: small(ref_dir / ("page-%s.png" % name)) for name in pages}
-    frames_small = {fp: small(fp) for fp in frames}
-
-    candidates = {name: [] for name in pages}   # (coarse score, frame)
-    for fp, a in frames_small.items():
-        for name, b in refs_small.items():
-            v = float((np.abs(a - b) > 38).mean())
-            candidates[name].append((v, fp))
-
-    # = THE COARSE PASS IS ALLOWED TO SHORTLIST, NEVER TO CHOOSE =======================
+    # A COARSE DOWNSAMPLE PASS WAS TRIED TWICE AND FAILED BOTH TIMES: on ubuntu it ranked a boot
+    # splash at 0.0000 for the language page, and on kubuntu the true partitions frame (f0097,
+    # 0.0000 at full size) ranked 111th of 531 because that reference is of a barely-drawn page
+    # and every nearly-blank frame looks alike when shrunk. A prefilter that cannot rank the right
+    # answer is not an optimisation, it is the bug.
     #
-    # MEASURED: a 480x270 downsample of ubuntu's language page scored 0.0000 at f0115, which is
-    # the BOOT SPLASH - the shrunken comparison cannot tell a small centred card from a logo on
-    # a plain background. With three candidates the true frame (f0180, 0.0000 at full size) was
-    # not among them, so a re-cut from this tool would have written a splash screen over a
-    # reference picture.
-    #
-    # So a much wider shortlist is measured at full size - enough that the true frame is in it -
-    # and the leg's own `diff_from` still makes the decision. 12 candidates per page is about
-    # 12 x 0.114 s x 20 pages = 27 s per leg on top of the coarse pass.
+    # So every frame is compared at 1920x1080 with the leg's own `diff_from` - and spread over the
+    # CPUs, because that is the only part that is slow (0.114 s per comparison, serially forty
+    # minutes). WORKERS frames are done at once; the result is the same as the serial scan.
+    import os
+    from concurrent.futures import ProcessPoolExecutor
+
+    workers = max(1, min(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity")
+                         else (os.cpu_count() or 1), 16))
     best = {p: (9.9, None) for p in pages}
-    for name in pages:
-        for _, fp in sorted(candidates[name])[:12]:
-            f = Frame(png=fp.read_bytes(), width=1920, height=1080)
-            try:
-                score = mod.diff_from(f, name)
-            except Exception:
-                continue
-            if score < best[name][0]:
-                best[name] = (score, fp)
+    with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker,
+                             initargs=(leg, pages)) as pool:
+        for fp, scores in pool.map(_score_frame, [str(fp) for fp in frames], chunksize=2):
+            for name, sc in scores.items():
+                if sc < best[name][0]:
+                    best[name] = (sc, pathlib.Path(fp))
+    print("measured %d frames x %d pages over %d workers"
+          % (len(frames), len(pages), workers), file=sys.stderr)
 
     print("%-14s %-8s %-10s %s" % ("page", "score", "nearest", "frame"))
     replaced = 0
