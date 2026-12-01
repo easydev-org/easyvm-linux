@@ -216,21 +216,84 @@ def write(path: pathlib.Path, text: str, mode: int | None = None) -> None:
         path.chmod(mode)
 
 
+def prepare_chroot(tree: pathlib.Path) -> None:
+    """The device nodes, /proc, /tmp and a REAL resolv.conf, before any chroot runs apt.
+
+    = MEASURED ON THE SHELL VERSION, AND IT IS WHY ITS apt SUCCEEDED ===================
+
+        * A PACKAGE MANAGER NEEDS /dev/null. Without the nodes the scriptlets fail
+          ("/dev/null: No such file or directory") and a database is left half written.
+        * AN INSTALLED UBUNTU SHIPS /etc/resolv.conf AS A SYMLINK to
+          ../run/systemd/resolve/stub-resolv.conf, which does NOT exist in a tree dumped out of an
+          image. A chroot then sees no nameserver and apt answers every mirror with "Temporary
+          failure resolving". MEASURED: that is exactly how the first seed python run failed.
+        * THE PROXY IS UNSET. A proxy in this environment is a LAB artefact (a cluster-only name);
+          inside the chroot it either fails DNS or works here and fails on a runner. The chroot
+          talks to the mirror directly, which is what a GitHub runner does.
+
+    /proc IS NOT MOUNTED - mount is not available in this container and is not needed. apt prints
+    "/proc/ is not mounted" and installs anyway; the BINARY is the test, not the exit status.
+    """
+    for d in ("dev", "proc", "sys", "tmp"):
+        (tree / d).mkdir(parents=True, exist_ok=True)
+    nodes = [("null", "c", 1, 3), ("zero", "c", 1, 5), ("random", "c", 1, 8),
+             ("urandom", "c", 1, 9), ("tty", "c", 5, 0), ("console", "c", 5, 1),
+             ("ptmx", "c", 5, 2)]
+    for name, kind, major, minor in nodes:
+        node = tree / "dev" / name
+        if node.exists() or node.is_symlink():
+            node.unlink()
+        r = run(["mknod", str(node), kind, str(major), str(minor)], check=False)
+        if r.returncode != 0:
+            log("could not make /dev/%s" % name)
+        else:
+            node.chmod(0o666)
+    (tree / "tmp").chmod(0o1777)
+
+    # THE HOST'S OWN resolv.conf, AS A REAL FILE (the symlink is replaced, not followed).
+    resolv = tree / "etc/resolv.conf"
+    if resolv.exists() or resolv.is_symlink():
+        resolv.unlink()
+    resolv.parent.mkdir(parents=True, exist_ok=True)
+    if pathlib.Path("/etc/resolv.conf").exists():
+        shutil.copyfile("/etc/resolv.conf", resolv)
+    else:
+        resolv.write_text("nameserver 1.1.1.1\n")
+    log("chroot resolv.conf: %s" % resolv.read_text().splitlines()[:2])
+
+
+def chroot_env() -> dict:
+    """The environment a chroot command runs with: NO proxy, and no_proxy for the wildcard."""
+    env = {k: v for k, v in os.environ.items()
+           if k.lower() not in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy")}
+    env["no_proxy"] = "*"
+    env["NO_PROXY"] = "*"
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    return env
+
+
+def install_package(opt: Options, tree: pathlib.Path, what: str, family_cmds: dict) -> None:
+    """Install one package in the chroot; the EXIT STATUS IS NOT THE TEST - the file is."""
+    install, prep = family_cmds.get(opt.family, family_cmds["apt"])
+    if prep:
+        run(["chroot", str(tree), "/bin/sh", "-c", prep + " >>/tmp/apt.log 2>&1"],
+            check=False, env=chroot_env())
+    run(["chroot", str(tree), "/bin/sh", "-c", install + " >>/tmp/apt.log 2>&1"],
+        check=False, env=chroot_env())
+
+
 def install_sshd(opt: Options, tree: pathlib.Path) -> None:
     if not (tree / "usr/sbin/sshd").exists():
-        cmds = {
+        install_package(opt, tree, "openssh-server", {
             "apt": ("DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server",
-                    "apt-get update"),
-            "pacman": ("pacman -S --noconfirm --needed --ignore openssl --ignore openssl-libs "
+                    "apt-get update -o Acquire::Retries=3"),
+            "pacman": ("pacman -S --noconfirm --needed --assume-installed libcrypto.so=4-64 "
+                       "--assume-installed libssl.so=4-64 --ignore openssl --ignore openssl-libs "
                        "openssh", None),
             "dnf": ("dnf install -y openssh-server", None),
             "zypper": ("zypper --non-interactive install openssh", None),
             "apk": ("apk add --no-cache openssh", None),
-        }
-        install, prep = cmds.get(opt.family, cmds["apt"])
-        if prep:
-            run(["chroot", str(tree), "/bin/sh", "-c", prep + " >>/tmp/apt.log 2>&1"], check=False)
-        run(["chroot", str(tree), "/bin/sh", "-c", install + " >>/tmp/apt.log 2>&1"], check=False)
+        })
     if not (tree / "usr/sbin/sshd").exists():
         tail = ""
         p = tree / "tmp/apt.log"
@@ -411,18 +474,14 @@ def drop_extra_users(opt: Options, tree: pathlib.Path) -> None:
 
 
 def install_guest_agent(opt: Options, tree: pathlib.Path) -> None:
-    cmds = {
+    install_package(opt, tree, "qemu-guest-agent", {
         "apt": ("DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-guest-agent",
-                "apt-get update"),
+                "apt-get update -o Acquire::Retries=3"),
         "pacman": ("pacman -S --noconfirm --needed qemu-guest-agent", None),
         "dnf": ("dnf install -y qemu-guest-agent", None),
         "zypper": ("zypper --non-interactive install qemu-guest-agent", None),
         "apk": ("apk add --no-cache qemu-guest-agent", None),
-    }
-    install, prep = cmds.get(opt.family, cmds["apt"])
-    if prep:
-        run(["chroot", str(tree), "/bin/sh", "-c", prep + " >>/tmp/apt.log 2>&1"], check=False)
-    run(["chroot", str(tree), "/bin/sh", "-c", install + " >>/tmp/apt.log 2>&1"], check=False)
+    })
     unit = None
     for d in ("usr/lib/systemd/system", "lib/systemd/system"):
         cand = tree / d / "qemu-guest-agent.service"
@@ -540,6 +599,8 @@ def main() -> int:
         root = find_root(base)
         part = slice_out(base, root, work)
         extract_tree(part, tree, work)
+        # THE CHROOT NEEDS /dev AND A REAL resolv.conf BEFORE ANY apt RUNS. See prepare_chroot.
+        prepare_chroot(tree)
 
         install_sshd(opt, tree)
         configure_ssh_auth(tree)
