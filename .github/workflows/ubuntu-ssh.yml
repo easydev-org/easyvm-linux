@@ -51,19 +51,21 @@ jobs:
   # TWO CONTAINERS: the daemon (easyvm, with /dev/kvm) and the steps (easyvm-client, python). The
   # walkthrough is `ubuntu/steps/ssh.py`, and the arrangement is the one probe-two-containers
   # measured - see the comment at the top of stage-python.yml.
-  # = THE CHROOT PATH ==================================================================
+  # = THE DESKTOP PATH ==================================================================
   #
-  # SSH IS INSTALLED BY CHROOT INTO THE DISK BEFORE IT BOOTS, NOT BY TYPING IN A DESKTOP.
+  # SSH IS CONFIGURED FROM THE GUEST'S OWN DESKTOP, NOT FROM THE HOST'S FILESYSTEM TOOLS.
   #
-  # `"seed": "true"` makes `stage-python.yml` run `scripts/seed-ssh.sh` before the walkthrough: it
-  # slices the root filesystem out of the disk, `chroot`s into it, runs `apt-get install
-  # openssh-server`, writes the password drop-in, generates the host keys and enables the socket -
-  # then rebuilds the filesystem with the same UUID. `ubuntu/steps/ssh.py` therefore never opens a
-  # terminal or runs `ssh.walk`: it boots the seeded disk, waits for the port, proves the package
-  # owns the binary and the drop-in is in place, powers off and publishes.
+  # This used to run a chroot (`scripts/seed.py`) that edited the disk BEFORE it booted: slice the
+  # root filesystem out with `debugfs`, `chroot` into it, `apt-get install openssh-server`, write the
+  # password drop-in, rebuild the filesystem with the same UUID. That works for EXT4 - `debugfs` and
+  # `mke2fs -E offset` edit it unmounted - and is IMPOSSIBLE for BTRFS, ZFS and UFS, because this
+  # container has no CAP_SYS_ADMIN and therefore cannot mount a disk at all. MEASURED in both the CI
+  # container and the pod: `mount: permission denied`, `losetup: Operation not permitted`.
   #
-  # WHICH IS WHY `ssh.walk` IS NOT THE ENTRY POINT FOR THIS LEG - the answer to "install ssh by
-  # chroot" is the seed, and the walk's twenty desktop steps are not run at all.
+  # THE GUEST has no such limit; it is booted from that filesystem. So `ubuntu/steps/ssh.py` boots the
+  # disk, logs in at GDM, opens a terminal, fetches `scripts/seed.sh` from the daemon's own share
+  # (`POST /shared/seed.sh`, served to the guest over the bridge) and runs it as root. Nothing here
+  # reads or writes the disk's bytes, which is what makes this work for every filesystem.
   ssh-python:
     if: inputs.python_stage
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
@@ -83,8 +85,7 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-ubuntu-ssh.raw",
             "publish": "linux-ubuntu-ssh",
-            "seed": "true",
-            "seed-family": "apt",
+            "seed_hostname": "easyvm-ubuntu",
             "timeout": 60
           }
         ]
