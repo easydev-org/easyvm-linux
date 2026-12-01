@@ -237,24 +237,22 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # the answer is `Login incorrect` and the next attempt starts clean.
         await vm.type(user, gap_ms=200)
         await vm.key("ret")
-        await step.sleep(2)
-        # = READ THE NAME BACK BEFORE TYPING THE PASSWORD ===========================
+        # THE PROMPT NEEDS A MOMENT BEFORE IT READS THE PASSWORD: a Return followed 2 s later by
+        # keystrokes can arrive while `login` is still hashing, and those characters then land on
+        # the NEXT prompt. 4 s is the round trip measured on this disk.
+        await step.sleep(4)
+        # = NO READ-BACK HERE: THE SCREEN IS THE WRONG PLACE TO VERIFY A KEYSTROKE =========
         #
-        # MEASURED on nixos: the console read `nixos login: umuser` - the `v` was LOST between the
-        # keystrokes and the console, so the login was refused for an account that does not exist
-        # and the password was never the problem. A tty still has a keyboard in front of it, and a
-        # dropped character is the same hazard here as in the install legs.
+        # MEASURED on mint: reading the frame between the user name and the password answered
+        # `the console did not receive the user name ('')` - the `login:` line was still the OLD
+        # text, the echo had not been drawn yet - and the retype then put `vmuser` on top of a
+        # password prompt, so the attempt was lost:
         #
-        # WHAT THE PROMPT SHOWS IS THE ECHO, so the frame right after the Return is the check: the
-        # word after `login:` must be the account. Different, and the attempt is abandoned and the
-        # name retyped rather than a password being sent for an account that is not there.
-        echo = await asyncio.to_thread(_text, await vm.screenshot())
-        typed = (echo.lower().rsplit("login", 1)[1] if "login" in echo.lower() else "")
-        if user.lower() not in typed:
-            step.note("the console did not receive the user name (%r); retyping" % typed[:40])
-            await vm.type(user, gap_ms=200)
-            await vm.key("ret")
-            await step.sleep(2)
+        #     easyvm-linuxmint login: pass Password: vmuser Login incorrect
+        #
+        # A CONSOLE ECHOES LATE AND OCR READS LATE, so this is a race with no good answer. What IS
+        # reliable is the outcome: a good login prints the MOTD and a prompt, and a bad one prints
+        # `Login incorrect`. The marker test below is on the SIDE of the shell, not the name.
         await vm.type(password, gap_ms=200)
         await vm.key("ret")
         await step.sleep(4)
