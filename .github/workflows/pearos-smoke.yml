@@ -1,14 +1,24 @@
 name: pearos-smoke
 
-# DOES THE PUBLISHED DISK START? Boot it, record three minutes, kill it.
+# DOES THE PUBLISHED DISK START? Boot it, record three minutes, look at the last frame, kill it.
 #
 # THIS IS THE CLAIM THE INSTALL LEG CANNOT MAKE. A walkthrough can answer every one of its steps and
-# still publish a disk no firmware will boot - MEASURED on android blissos 16.9.7, whose install ended
-# with "Congratulations!" and whose disk printed "BdsDxe: No bootable option or device was found."
+# still publish a disk no firmware will boot - MEASURED on android blissos, whose install ended with
+# "Congratulations!" and whose disk printed
 #
-# IT PUBLISHES NO DISK. `out:` is empty, so stage.yml reports "no disk to publish (the stage may not
-# write one)" and the only artifact is the recording. The disk it verifies is the one the install leg
-# already published, so this is safe to run at any time.
+#     BdsDxe: failed to load Boot0002 "UEFI QEMU HARDDISK QM00011" ... : Not Found
+#
+# = THE PUBLISHED ARTIFACT IS raw + zstd ===============================================
+#
+# The install leg writes `disk.raw` and `stage-python` publishes it compressed: `oci-push` runs
+# `zstd -3` and names the layer `<name>.raw.zst` - NOTE `.zst`, not `.zstd` - with `+zstd` on the
+# media type. `oci-pull` sees that flag, fetches the compressed bytes and unpacks them with
+# `zstd -d --sparse` to `<name>.raw`. So the pull step leaves `disk.raw`, and this smoke boots it.
+#
+# = IT PUBLISHES NOTHING ===============================================================
+#
+# `out: ""` means the leg writes no disk, so a smoke cannot overwrite the artifact it verifies. Its
+# artifact is the recording plus the last frame, which is what a person looks at after a failure.
 
 on:
   workflow_dispatch:
@@ -32,20 +42,20 @@ permissions:
 
 jobs:
   smoke:
-    uses: easydev-org/easyvm/.github/workflows/stage.yml@v0.0.4
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
     secrets: inherit
     with:
-      image_repository: easydev-org/easyvm
-      image_tag: v0.0.4
-      disk_gb: "20"
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5-raw
       group: pearos-smoke
       disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: "20"
       stages: |
         [
           {
             "name": "linux-pearos-smoke",
-            "file": "pearos/steps/smoke.walk",
-            "pull": "${{ inputs.from_tag }}",
+            "script": "pearos/steps/smoke.py",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "",
             "timeout": 20
           }
