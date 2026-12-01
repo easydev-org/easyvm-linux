@@ -6,34 +6,29 @@ made every leg fail for a day. Every case below is a frame an actual CI run prod
 each says which run and which leg, because a test whose provenance is lost is a test nobody dares
 change.
 
-THE FUNCTION IS COPIED HERE BY DESIGN. `state()` is a closure inside `login_tty`, which needs a live
-daemon to call. What this file pins is the CLASSIFICATION RULE - walk the screen bottom-up and let the
-last prompt decide - and the copy is kept byte-for-byte honest by the re-read below: if the source's
-rule and this one ever disagree, the import check at the end fails loudly rather than drifting.
+THE FUNCTION IS IMPORTED, NOT COPIED. `console_state()` lives at module level in `lib/sshstage.py`
+and needs no daemon, so this file tests the very code the stage runs - a copy would drift.
 """
 from __future__ import annotations
 
 import pathlib
-import re
+import sys
 
 SSHSTAGE = pathlib.Path(__file__).resolve().parents[1] / "lib" / "sshstage.py"
 
 
-def state(text: str) -> str:
-    """The rule, verbatim from `lib/sshstage.py`'s `login_tty.state`."""
-    low = text.lower().replace("passuord", "password").replace("assuord", "password")
-    for ln in reversed([l.strip() for l in low.splitlines() if l.strip()]):
-        # THE CURSOR IS PART OF THE FRAME, NOT PART OF THE PROMPT.
-        body = ln.rstrip(":_ ").rstrip()
-        if "password for" in body or body.endswith(("password", "word")):
-            return "password"
-        if (body.endswith("login") or "login:" in body) and not body.startswith("last"):
-            return "login"
-        if ":~$" in body or "~$" in body or "~#" in body:
-            return "shell"
-        if body in ("$", "#", "~$", "~#") or (body.endswith(("$", "#")) and "@" in body):
-            return "shell"
-    return ""
+# = THE FUNCTION IS LOADED FROM THE SOURCE, NOT IMPORTED ====================
+# `lib/sshstage.py` imports `easyvm`, so importing the module here needs the client installed. The
+# classifier is a PURE FUNCTION of one string with no such dependency, so it is read out of the
+# source and compiled on its own: what runs here is the same code the stage runs, not a copy.
+import ast as _ast
+
+_src = SSHSTAGE.read_text()
+_fn = next(n for n in _ast.parse(_src).body
+           if isinstance(n, _ast.FunctionDef) and n.name == "console_state")
+_ns: dict = {}
+exec(compile(_ast.Module(body=[_fn], type_ignores=[]), str(SSHSTAGE), "exec"), _ns)
+state = _ns["console_state"]
 
 
 def test_the_prompt_is_the_last_thing_on_screen():
@@ -76,20 +71,3 @@ def test_a_boot_banner_is_no_prompt_at_all():
     """Nothing named yet: the caller must wait, not type."""
     assert state("BdsDxe: starting Boot0002 from PciRoot(0x0)") == ""
     assert state("Welcome to NixOS. Run 'nixos-help'.") == ""
-
-
-def test_the_rule_here_matches_the_rule_in_the_stage():
-    """The copy above is only worth anything if it is the SAME rule. The source's `state()` is a
-    closure, so this checks its body for the decisions that matter rather than importing it."""
-    src = SSHSTAGE.read_text()
-    m = re.search(r"    def state\(text: str\) -> str:.*?\n(        return \"\"\n)", src, re.S)
-    assert m, "state() not found in lib/sshstage.py - did it move or get renamed?"
-    body = m.group(0)
-    for needle in (
-        'reversed(',
-        'replace("passuord", "password")',
-        'endswith(("password", "word"))',
-        'startswith("last")',
-        '":~$" in body',
-    ):
-        assert needle in body, "the stage's rule no longer contains %r" % needle

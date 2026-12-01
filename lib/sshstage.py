@@ -226,45 +226,6 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
     password - is repeated. The name is NEVER retyped at a `password` prompt, because the state is
     read from the console rather than assumed.
     """
-    def state(text: str) -> str:
-        """WHAT THE CONSOLE IS ASKING FOR NOW, read from the BOTTOM of the screen up.
-
-        = THE PROMPT IS THE LAST THING ON SCREEN, SO IT IS READ LAST ====================
-
-        MEASURED on nixos (run 3d54c28), one frame:
-
-            nixos login: umuser Password: _
-
-        The name has been typed, the console is waiting for the PASSWORD - but a test that looked
-        for `login:` anywhere on the screen answered `login`, and the next keystroke went in as a
-        password that was actually a second user name. The console draws top to bottom, so the
-        CURRENT prompt is the LAST prompt-looking thing on the frame: the code walks the lines from
-        the BOTTOM and the first line that is a prompt decides.
-
-        THE MISREADS THAT ARE TOLERATED, all measured on these consoles:
-            `Password:`  ->  `ssword:`, `Passuord :`, `assuord:`   (P cut, w read as u)
-            `vmuser`     ->  `umuser`                               (v read as u - but the NAME is
-                                                                      never used to decide anything)
-        """
-        low = text.lower().replace("passuord", "password").replace("assuord", "password")
-        for ln in reversed([l.strip() for l in low.splitlines() if l.strip()]):
-            # THE CURSOR IS PART OF THE FRAME, NOT PART OF THE PROMPT: `Password: _` ends with an
-            # underscore, and a test for `...word` at the line's end misses it without this strip.
-            body = ln.rstrip(":_ ").rstrip()
-            # A PASSWORD PROMPT IS THE WORD `password` (or its OCR tail `...word`) AT THE END.
-            if "password for" in body or body.endswith(("password", "word")):
-                return "password"
-            # A LOGIN PROMPT ENDS ITS LINE WITH `login:` - and `Last login:` is the false friend.
-            if (body.endswith("login") or "login:" in body) and not body.startswith("last"):
-                return "login"
-            # A SHELL PROMPT IS `user@host:~$` OR `...$` / `...#`.
-            if ":~$" in body or "~$" in body or "~#" in body:
-                return "shell"
-            # A BARE `$` OR `#` IS ALSO A SHELL PROMPT (a `sh` with no `PS1` decorations).
-            if body in ("$", "#", "~$", "~#") or (body.endswith(("$", "#")) and "@" in body):
-                return "shell"
-        return ""
-
     async def read() -> str:
         return await asyncio.to_thread(_text, await vm.screenshot())
 
@@ -274,7 +235,7 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             # THE SWITCH IS RE-ASSERTED BEFORE EVERY ATTEMPT: the desktop's display manager can keep
             # the VT and answer the keystrokes itself (`Invalid password` is LIGHTDM's sentence).
             for _ in range(8):
-                if state(await read()) == "login":
+                if console_state(await read()) == "login":
                     break
                 # A `Password:` OR A `Login incorrect` LINE IS NOT A DEAD END: Ctrl-C abandons a
                 # pending password, Return redraws the prompt.
@@ -305,7 +266,7 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             # is typed regardless: the reading decides nothing that the outcome does not decide.
             saw_prompt = False
             for _ in range(6):
-                if state(await read()) == "password":
+                if console_state(await read()) == "password":
                     saw_prompt = True
                     break
                 await step.sleep(2)
@@ -331,47 +292,84 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             # screen, means this attempt is over and the next one starts from the prompt.
             after = await read()
             refused = ("login incorrect" in after.lower()
-                       or state(after) == "login")
+                       or console_state(after) == "login")
             if refused:
                 step.note("the password was refused (console: %r)"
                           % (after[-90:].replace("\n", " ") if after else "(nothing readable)"))
                 continue
 
-            # = THE MARKER MUST PROVE A SHELL RAN IT, NOT THAT A KEYBOARD TYPED IT ==========
+            # = THE MARKER MUST PROVE A SHELL RAN IT, AND ITS OUTPUT MUST SURVIVE OCR ========
             #
-            # MEASURED on mx in CI (run 7cff7d2), the whole reason for this rewrite:
+            # MEASURED on mx in CI (run 7cff7d2): `echo EASYVM_SHELL_OK` typed at the `login:`
+            # PROMPT became the USER NAME, and OCR then found its own keystrokes - a FALSE POSITIVE
+            # that sent the stage on to a `sudo` that could not exist. So the output must not be a
+            # SUBSTRING of the command.
             #
-            #     mx login: echo EASYVM_SHELL_OK password
+            # AND IT MUST NOT BE DIGITS. MEASURED on mx (run 9028045): `expr 40 + 2` printed `42`,
+            # the login had WORKED - the MOTD and the shell prompt were right there - and OCR read
+            # the `42` as `12`, so the test failed a shell it could see. At this console's font a
+            # `4` is a `1`; lowercase letters are read reliably.
             #
-            # `echo EASYVM_SHELL_OK` had been typed at the `login:` PROMPT, become the USER NAME, and
-            # the OCR then found its own keystrokes - a FALSE POSITIVE that sent the stage on to a
-            # `sudo` that could not exist. So the marker is a command whose OUTPUT is not a substring
-            # of its own text: `expr 40 + 2` prints `42`, and the string `42` never appears in the
-            # characters `expr 40 + 2` because `40` and `2` are not adjacent. At a `login:` prompt
-            # `42` is never printed, so the test can only pass under a real shell.
-            await vm.type("expr 40 + 2", gap_ms=200)
+            # `id` PRINTS `uid=1000(vmuser) gid=1000(vmuser) ...`: `uid=` and `gid=` are lowercase
+            # words that never appear in the keystrokes (`id` is two letters) and a `login:` prompt
+            # never prints them - so this can only pass under a real shell, and it survives OCR.
+            await vm.type("id", gap_ms=200)
             await vm.key("ret")
             await step.sleep(3)
             text = await read()
-            if any(ln.strip() == "42" for ln in text.splitlines()):
-                step.note("a shell answered on the console")
+            if "uid=" in text.lower() and "gid=" in text.lower():
+                step.note("a shell answered on the console (id printed uid=... gid=...)")
+                return password
+            # A SHELL PROMPT IS A SECOND, INDEPENDENT WITNESS: a login that worked leaves
+            # `user@host:~$`, whether or not the `id` output was read.
+            if console_state(text) == "shell":
+                step.note("a shell prompt is on the console")
                 return password
             step.note("no shell yet (console says %r)"
                       % (text[-100:].replace("\n", " ") if text else "(nothing readable)"))
-            if state(text) == "login" and password == passwords[-1]:
+            if console_state(text) == "login" and password == passwords[-1]:
                 break
     raise SystemExit("no password in %r logged in at the console" % (passwords,))
 
 
-def _at_login(text: str) -> bool:
-    """IS THE CONSOLE BACK AT A LOGIN PROMPT? A login shell can exit; `login` at a line's end says so."""
-    low = text.lower()
-    return any(ln.rstrip().endswith(("login", "login:")) for ln in low.splitlines())
+def console_state(text: str) -> str:
+    """WHAT THE CONSOLE IS ASKING FOR NOW, read from the BOTTOM of the screen up.
 
+    = THE PROMPT IS THE LAST THING ON SCREEN, SO IT IS READ LAST ====================
 
-def _at_password(text: str) -> bool:
-    low = text.lower().replace("passuord", "password")
-    return "password" in low.rsplit("login", 1)[-1] if "login" in low else "password" in low
+    MEASURED on nixos (run 3d54c28), one frame:
+
+        nixos login: umuser Password: _
+
+    The name has been typed, the console is waiting for the PASSWORD - but a test that looked
+    for `login:` anywhere on the screen answered `login`, and the next keystroke went in as a
+    password that was actually a second user name. The console draws top to bottom, so the
+    CURRENT prompt is the LAST prompt-looking thing on the frame: the code walks the lines from
+    the BOTTOM and the first line that is a prompt decides.
+
+    THE MISREADS THAT ARE TOLERATED, all measured on these consoles:
+        `Password:`  ->  `ssword:`, `Passuord :`, `assuord:`   (P cut, w read as u)
+        `vmuser`     ->  `umuser`                               (v read as u - but the NAME is
+                                                                  never used to decide anything)
+    """
+    low = text.lower().replace("passuord", "password").replace("assuord", "password")
+    for ln in reversed([l.strip() for l in low.splitlines() if l.strip()]):
+        # THE CURSOR IS PART OF THE FRAME, NOT PART OF THE PROMPT: `Password: _` ends with an
+        # underscore, and a test for `...word` at the line's end misses it without this strip.
+        body = ln.rstrip(":_ ").rstrip()
+        # A PASSWORD PROMPT IS THE WORD `password` (or its OCR tail `...word`) AT THE END.
+        if "password for" in body or body.endswith(("password", "word")):
+            return "password"
+        # A LOGIN PROMPT ENDS ITS LINE WITH `login:` - and `Last login:` is the false friend.
+        if (body.endswith("login") or "login:" in body) and not body.startswith("last"):
+            return "login"
+        # A SHELL PROMPT IS `user@host:~$` OR `...$` / `...#`.
+        if ":~$" in body or "~$" in body or "~#" in body:
+            return "shell"
+        # A BARE `$` OR `#` IS ALSO A SHELL PROMPT (a `sh` with no `PS1` decorations).
+        if body in ("$", "#", "~$", "~#") or (body.endswith(("$", "#")) and "@" in body):
+            return "shell"
+    return ""
 
 
 async def ensure_shell(step, vm, user: str, passwords: list[str], password: str) -> str:
@@ -388,12 +386,16 @@ async def ensure_shell(step, vm, user: str, passwords: list[str], password: str)
     that is known to work; at `password:`, it answers; otherwise it returns and the caller types.
     """
     text = await asyncio.to_thread(_text, await vm.screenshot())
-    low = text.lower().replace("passuord", "password")
-    lines = [ln.rstrip() for ln in low.splitlines()]
-    at_login = any(ln.endswith(("login", "login:")) for ln in lines)
-    at_password = any(ln.endswith(("password", "password:")) for ln in lines)
-    if at_password or at_login:
-        step.note("the console left the shell; logging in again")
+    # = THE SAME BOTTOM-UP RULE AS THE LOGIN, AND THAT IS THE POINT ===================
+    #
+    # MEASURED on kubuntu (run 9028045): `a shell answered`, then ONE SECOND later
+    # `the console left the shell; logging in again` - because this used to scan EVERY line for
+    # `login:`, and the console still had the `login:` line it had typed at twenty seconds earlier
+    # in its SCROLLBACK. The prompt that is CURRENT is the last one on screen; `console_state`
+    # reads it that way, and a shell prompt at the bottom therefore answers for itself.
+    prompt = console_state(text)
+    if prompt in ("login", "password"):
+        step.note("the console left the shell (it says %r); logging in again" % prompt)
         # THE PASSWORD THAT ALREADY WORKED GOES FIRST, then the others in their own order.
         ordered = [password] + [p for p in passwords if p != password]
         return await login_tty(step, vm, user, ordered)
