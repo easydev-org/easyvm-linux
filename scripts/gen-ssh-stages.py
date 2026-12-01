@@ -108,11 +108,34 @@ if __name__ == "__main__":
 
 
 def boot_args_of(leg: str) -> list[str]:
+    """THE ONE VECTOR EVERY LINUX LEG BOOTS WITH.
+
+    = IT IS NO LONGER READ PER LEG, AND THAT IS A MEASUREMENT =========================
+
+    The first version copied each leg's own `BOOT_ARGS` out of the file it replaced, so a leg's qemu
+    wiring was preserved byte for byte. That was right in principle and wrong here: anduinos and
+    cachyos had been written for the OLD engine, and their vectors carried `-cpu Skylake-Client-v4`
+    and `-smp 4` from a comment in `smoke.py` - and in CI that query failed with
+
+        BdsDxe: No bootable option or device was found.
+
+    on a disk whose own ESP was verified to hold `/EFI/BOOT/BOOTX64.EFI` (966,768 bytes) and which
+    booted to AnduinOS' desktop when launched with the same vector mint uses.
+
+    So there is ONE vector, the one measured on seven legs, and a leg that needs a different one will
+    have to say so with its own measurement.
+    """
     p = pathlib.Path("%s/steps/ssh.py" % leg)
     if p.exists():
         m = re.search(r'^BOOT_ARGS = \[(.*?)^\]', p.read_text(), re.S | re.M)
         if m:
             items = re.findall(r'"([^"]*)"', m.group(1))
+            # THE STANDARD IS WHATEVER MINT HAS, because mint is the leg that passes end to end.
+            mint = pathlib.Path("mint/steps/ssh.py")
+            if mint.exists() and leg != "mint":
+                mm = re.search(r'^BOOT_ARGS = \[(.*?)^\]', mint.read_text(), re.S | re.M)
+                if mm:
+                    return re.findall(r'"([^"]*)"', mm.group(1))
             return items
     # A leg with no ssh.py yet: the vector every ext4 desktop leg shares, which is the one measured on
     # seven of them (the other three are the btrfs legs with their own `-display none`).
