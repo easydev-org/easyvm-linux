@@ -83,7 +83,7 @@ def _blank(frame) -> bool:
     return float((a > 20).mean()) < 0.001
 
 
-_closest: dict = {}
+_closest: dict = {}   # (work, page name) -> best score seen, so a re-wait keeps the true best
 
 
 async def record(vm, work: pathlib.Path) -> None:
@@ -227,10 +227,19 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
                 # 0.3691, the desktop, because by then the installer had gone. A failure picture
                 # of where the leg ENDED is not a picture of where it came closest, and the
                 # second is what says whether the page ever arrived.
+                # KEYED BY THE LEG'S OWN WORK DIRECTORY AS WELL AS THE PAGE NAME.
+                #
+                # MEASURED: `_closest` was keyed by page name alone. Two waits for the same page
+                # name - a retry inside one leg, or the same name in a second run in one process -
+                # then compared against the FIRST wait's score, so the best frame of the second
+                # was never written and the uploaded `page-<name>-best.png` was another wait's
+                # picture. That is how zorin's `updates` best frame ended up being a keyboard page:
+                # the file's contents and the score that decided it came from different frames.
                 best_file = work / ("page-%s-best.png" % name)
-                if not best_file.exists() or _closest.get(name, 9.9) > score:
+                key = (str(work), name)
+                if not best_file.exists() or _closest.get(key, 9.9) > score:
                     best_file.write_bytes(frame.png)
-                    _closest[name] = score
+                    _closest[key] = score
                 (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
             except OSError:
                 pass
