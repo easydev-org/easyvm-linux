@@ -259,7 +259,7 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # 320 ms, NOT 200: MEASURED on nixos, 200 ms lost a `v` from `vmuser`. The gap is the pause
         # between two keystrokes, and the console on this guest is slower to service the keyboard than
         # the desktops where 200 ms was measured as safe.
-        await vm.type(user, gap_ms=320)
+        await vm.type(user, gap_ms=500)
         await vm.key("ret")
         await step.sleep(3)
         echo_text = await asyncio.to_thread(_text, await vm.screenshot())
@@ -267,7 +267,7 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         if user.lower() not in shown and shown.strip():
             step.note("the console received %r instead of %r; typing it again"
                       % (shown.strip()[:30], user))
-            await vm.type(user, gap_ms=320)
+            await vm.type(user, gap_ms=500)
             await vm.key("ret")
             await step.sleep(3)
         # THE PROMPT NEEDS A MOMENT BEFORE IT READS THE PASSWORD: a Return followed 2 s later by
@@ -289,7 +289,7 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # THE SAME 320 ms AS THE USER NAME, for the same measured reason: a dropped character in a
         # password is indistinguishable from a wrong one, and the console reports both as `Login
         # incorrect`.
-        await vm.type(password, gap_ms=320)
+        await vm.type(password, gap_ms=500)
         await vm.key("ret")
         await step.sleep(4)
 
@@ -339,7 +339,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         await wait_console(step, vm, hostname)
 
     async with budget(LOGIN_BUDGET, "log in at the console") as step:
-        await login_tty(step, vm, user, [seed_password, gui_password])
+        await login_tty(step, vm, user,
+                        [seed_password, seed_password, gui_password, gui_password])
 
     async with budget(CONFIGURE_BUDGET, "configure the guest from its console") as step:
         # = FETCH TO A FILE, THEN RUN WITH `sudo -S` =======================================
@@ -451,7 +452,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             if any(ln.rstrip().endswith("login") or ln.rstrip().endswith("login:")
                    for ln in low.splitlines()):
                 step.note("the login shell is gone; logging in again")
-                await login_tty(step, vm, user, [seed_password, gui_password])
+                await login_tty(step, vm, user,
+                        [seed_password, seed_password, gui_password, gui_password])
             await vm.type("cat /run/easyvm-seed-done 2>/dev/null; echo MARK_END", gap_ms=200)
             await vm.key("ret")
             await step.sleep(8)
