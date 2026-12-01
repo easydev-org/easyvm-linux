@@ -126,8 +126,8 @@ jobs:
           {
             "name": "linux-ubuntu-ssh",
             "file": "ubuntu/steps/ssh.walk",
-            "pull": "${{ inputs.from_tag }}",
-            "out": "linux-ubuntu-ssh.qcow2",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
+            "out": "linux-ubuntu-ssh.raw",
             "publish": "linux-ubuntu-ssh",
             "seed": "true",
             "seed-family": "apt",

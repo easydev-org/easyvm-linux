@@ -46,7 +46,7 @@ BOOT_ARGS = [
     "-device", "qemu-xhci,id=xhci",
     "-device", "usb-tablet,bus=xhci.0",
     "-device", "usb-kbd,bus=xhci.0",
-    "-drive", "file={disk},if=none,format=qcow2,discard=unmap,id=target",
+    "-drive", "file={disk},if=none,format=raw,discard=unmap,id=target",
     "-device", "virtio-blk-pci,drive=target,bootindex=0",
     "-audiodev", "none,id=snd0",
     "-device", "ich9-intel-hda",
@@ -71,13 +71,13 @@ STOP_BUDGET = 300
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    disk = work / "disk.qcow2"
+    disk = work / "disk.raw"
     if not disk.exists():
         raise SystemExit("no disk at %s - the pull step must run first" % disk)
 
     # `out` IS A NAME, NOT A PATH: `qemu-img convert` runs HERE, in the job's container, where the
     # shared directory has the job's own name and not the daemon's `/work`.
-    out = work / os.environ.get("out", "linux-mint-ssh.qcow2")
+    out = work / os.environ.get("out", "linux-mint-ssh.raw")
     video = work / "ssh.mp4"
 
     # THE CREDENTIALS ARE SENT ON EVERY CALL. The daemon keeps no account.

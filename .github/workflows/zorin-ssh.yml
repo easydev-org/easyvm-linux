@@ -44,7 +44,7 @@ jobs:
     secrets: inherit
     with:
       daemon_image_tag: v0.0.5-rc
-      client_image_tag: v0.0.5
+      client_image_tag: v0.0.5-raw
       group: zorin-ssh
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
@@ -54,8 +54,8 @@ jobs:
           {
             "name": "linux-zorin-ssh",
             "script": "zorin/steps/ssh.py",
-            "pull": "${{ inputs.from_tag }}",
-            "out": "linux-zorin-ssh.qcow2",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
+            "out": "linux-zorin-ssh.raw",
             "publish": "linux-zorin-ssh",
             "seed": "true",
             "seed-family": "apt",

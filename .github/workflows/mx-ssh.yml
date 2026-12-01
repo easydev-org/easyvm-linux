@@ -44,7 +44,7 @@ jobs:
     secrets: inherit
     with:
       daemon_image_tag: v0.0.5-rc
-      client_image_tag: v0.0.5
+      client_image_tag: v0.0.5-raw
       group: mx-ssh
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
@@ -54,8 +54,8 @@ jobs:
           {
             "name": "linux-mx-ssh",
             "script": "mx/steps/ssh.py",
-            "pull": "${{ inputs.from_tag }}",
-            "out": "linux-mx-ssh.qcow2",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
+            "out": "linux-mx-ssh.raw",
             "publish": "linux-mx-ssh",
             "seed": "true",
             "seed-family": "apt",

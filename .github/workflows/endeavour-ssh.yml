@@ -44,7 +44,7 @@ jobs:
     secrets: inherit
     with:
       daemon_image_tag: v0.0.5-rc
-      client_image_tag: v0.0.5
+      client_image_tag: v0.0.5-raw
       group: endeavour-ssh
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
@@ -54,8 +54,8 @@ jobs:
           {
             "name": "linux-endeavour-ssh",
             "script": "endeavour/steps/ssh.py",
-            "pull": "${{ inputs.from_tag }}",
-            "out": "linux-endeavour-ssh.qcow2",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
+            "out": "linux-endeavour-ssh.raw",
             "publish": "linux-endeavour-ssh",
             "seed": "true",
             "seed-family": "pacman",
