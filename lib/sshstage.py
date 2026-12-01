@@ -266,11 +266,16 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # SO A HARMLESS CHARACTER GOES FIRST, and it is erased. `#` is a tty's own comment: `login`
         # reads the whole line, and a line of `#` is not a user name - so if the erase does NOT arrive
         # the login fails cleanly rather than trying to log in as `#vmuser`.
-        # TWO characters, because MEASURED at nixos the loss ate the warm-up `#` AND still the `v`:
-        # the console swallows the first TWO events after focus arrives.
-        await vm.type("##", gap_ms=500)
-        await vm.key("backspace")
-        await vm.key("backspace")
+        # = THE WARM-UP IS NOW WIDER THAN THE LOSS =====================================
+        #
+        # MEASURED at nixos three times: `##` plus two backspaces still produced `umuser` - so the
+        # console swallowed the two `#` AND the `v`. The loss is at least three events after focus.
+        # So SIX `#` are typed and six backspaces erase them; whatever the console eats comes out of
+        # the warm-up rather than out of the account name, and `login` reads a line of `#` as an
+        # unknown user rather than as a shell command, so a short erase fails cleanly.
+        await vm.type("######", gap_ms=500)
+        for _ in range(6):
+            await vm.key("backspace")
         await step.sleep(1)
         await vm.type(user, gap_ms=500)
         await vm.key("ret")
@@ -316,9 +321,9 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # THE SAME WARM-UP AS THE USER NAME, for the same measured reason: `umpass` lost its `v` at
         # 320 ms AND at 500, so the loss is at the START of the burst rather than in the gaps. A
         # password with a dropped character is indistinguishable from a wrong one.
-        await vm.type("##", gap_ms=500)
-        await vm.key("backspace")
-        await vm.key("backspace")
+        await vm.type("######", gap_ms=500)
+        for _ in range(6):
+            await vm.key("backspace")
         await step.sleep(1)
         await vm.type(password, gap_ms=500)
         await vm.key("ret")
@@ -469,14 +474,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # SO THE PASSWORD IS SPENT ON `sudo -v`, WHICH ONLY UPDATES THE TIMESTAMP, and the job is a
         # second command with no pipe at all. sudo's timestamp then authorises it (the default is 15
         # minutes, far longer than this install).
-        log_step("unlock sudo")
-        await vm.type("echo '" + seed_password + "' | sudo -S -p '' -v", gap_ms=320)
-        await vm.key("ret")
-        await step.sleep(8)
-
+        # = ONE LINE, AND IT IS `sh -c` THAT HOLDS THE JOB =============================
+        #
+        # MEASURED on kubuntu in CI (run c82841b): `unlock sudo` ran, `fetch and run the seeder`
+        # started, and the console was back at
+        #
+        #     Ubuntu 26.04.1 LTS vmuser-desktop tty2  vmuser-desktop login: _
+        #
+        # before the job ran. TWO commands is one command too many: the login shell exits between
+        # them, and the second lands on `login:`.
+        #
+        # SO THE PASSWORD AND THE JOB ARE ONE `sudo sh -c`: `sudo -v` is not needed, because
+        # `sudo -S` accepts the password on stdin for THIS command, and `sh -c` is started by sudo
+        # rather than by the login shell - so the job cannot be orphaned by a shell that exits.
         log_step("fetch and run the seeder")
-        one_line = ("sudo sh -c 'curl -fsSL -o /tmp/s %s && bash -x /tmp/s %s'"
-                    % (fetch_url, seed_password))
+        one_line = ("echo '%s' | sudo -S -p '' sh -c 'curl -fsSL -o /tmp/s %s && bash -x /tmp/s %s'"
+                    % (seed_password, fetch_url, seed_password))
         await vm.type(one_line, gap_ms=320)
         await vm.key("ret")
         await step.sleep(20)
