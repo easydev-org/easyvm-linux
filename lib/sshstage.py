@@ -595,7 +595,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # `ID`, which for a DERIVATIVE is its PARENT (`ubuntu` on kubuntu, `debian` on mx). The leg
             # knows its own name - `hostname` is the argument this stage was handed - so it is passed
             # as the seeder's third argument, and the account as its second.
-            seeding = "sudo bash -x /tmp/s %s %s %s" % (seed_password, user, hostname)
+            # = THE SEEDER'S OUTPUT IS ALSO A FILE, SO ITS FAILURE CAN BE READ OVER SSH ======
+            #
+            # MEASURED on endeavour (run 273d543): the seeder `die`d at the sshd check, and the only
+            # record of WHY was the console - where OCR turned the message into `(sshd -T said: ':
+            # stderr: '* + exit 1  CNTUNT SD stderr: Dey`. The ssh wait reads a log file for
+            # `easyvm-seed: FAILED`, and nothing was ever writing that file: the seeder's output went
+            # only to the console.
+            #
+            # `>/tmp/l 2>&1` INSIDE `sudo bash -c` writes BOTH streams to `/tmp/l`, so the failure is a
+            # FILE ssh can read. The redirect is in the `bash -c` string, not typed on the console, so
+            # its `>` is not a tty keystroke that can be lost - and `/tmp/l` keeps the typed line SHORT
+            # (68 characters) where `/tmp/easyvm-seed.log` was 90.
+            seeding = ("sudo bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1'"
+                       % (seed_password, user, hostname))
             await say_line("run the seeder as root", seeding, 6)
             await vm.type(pw, gap_ms=320)   # the answer to sudo's own `Password:` prompt
             await vm.key("ret")
@@ -634,12 +647,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # `easyvm-seed: FAILED: <reason>` to the log and exits, and the log is a file ssh can read.
             try:
                 fail = await vm.ssh(
-                    "test -s /tmp/easyvm-seed.log && grep -a 'easyvm-seed: FAILED' "
-                    "/tmp/easyvm-seed.log | tail -1", ssh=creds, timeout=20)
+                    "test -s /tmp/l && grep -a 'easyvm-seed: FAILED' /tmp/l | tail -1", ssh=creds, timeout=20)
             except Exception:  # noqa: BLE001 - ssh not up yet is the normal state here
                 fail = None
             if fail is not None and "FAILED" in (fail.output or ""):
-                tail = await vm.ssh("tail -40 /tmp/easyvm-seed.log 2>/dev/null",
+                tail = await vm.ssh("tail -40 /tmp/l 2>/dev/null",
                                     ssh=creds, timeout=20)
                 raise SystemExit("the seeder FAILED; its own log ends:\n%s"
                                  % (tail.output or "")[-1200:])
@@ -658,9 +670,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # EVERY line sent the stage to log in over a working install. `console_state` reads the
             # BOTTOM of the frame and only answers `login` when the prompt that is CURRENT is a login
             # prompt; a frame scrolling package output answers `""` and nothing is retried.
-            low = text.lower()
-            at_login = console_state(text) == "login"
-            if retried < 2 and (at_login or "login incorrect" in low):
+            # = ONLY THE CURRENT PROMPT, NEVER A WORD IN SCROLLBACK =========================
+            #
+            # MEASURED on mint (run 273d543): `apt-get update` was running and the self-heal fired
+            # anyway, because `"login incorrect"` from a login attempt TWO MINUTES EARLIER was still
+            # in the scrollback. `console_state` reads the BOTTOM of the frame, so it answers `login`
+            # only when the CURRENT prompt is a login prompt - which a frame scrolling package output
+            # never is. The scrollback test is gone for that reason.
+            if retried < 2 and console_state(text) == "login":
                 retried += 1
                 step.note("the short lines did not reach a shell (%r); logging in and repeating"
                           % (text[-80:].replace("\n", " ") if text else "(nothing readable)"))
