@@ -162,7 +162,19 @@ BOOT_BUDGET = 5 * 60
 LOGIN_BUDGET = 5 * 60
 # CONFIGURE covers the guest fetching the script and running it: `apt-get update` plus one package is
 # the long part, and a runner's first apt trace can take two minutes on its own.
-CONFIGURE_BUDGET = 10 * 60
+# = TWENTY MINUTES, BECAUSE THIS PHASE IS A PACKAGE INSTALL AND NOT A SCREEN WAIT ====
+#
+# MEASURED on the mint disk in the sandbox pod: `configure the guest from inside` hit its 600 s budget
+# with the seeder still in `apt-get`, and the disk had grown 0 MiB over a 15 s sample - it was waiting
+# on the network, not working slowly. A guest that reaches its own mirror through a proxy pays for
+# metadata, a dependency solve and one package per call, and the FIRST apt run on a fresh disk is the
+# slowest one there is.
+#
+# THE BUDGET IS NOT A DETECTION THRESHOLD: the phase ends the moment the guest's own marker says so
+# (`/run/easyvm-seed-done`), and this number only decides how long a HUNG one is tolerated. A
+# CONFIGURE_BUDGET that is too small does not fail faster, it fails on a seeder that would have
+# finished - which is exactly what happened here.
+CONFIGURE_BUDGET = 20 * 60
 # SSH normally answers within seconds of sshd starting, but the guest has just changed its own
 # password and enabled a unit, so a minute of margin is a real allowance.
 SSH_BUDGET = 3 * 60
@@ -308,44 +320,42 @@ async def qga_command(daemon: str, command: str, timeout: float = 120.0):
 
 
 async def _open_terminal(vm, step) -> None:
-    """OPEN A TERMINAL, trying the chord and then the launcher.
+    """OPEN ONE TERMINAL, from the desktop's own launcher.
 
-    = THE CHORD IS TRIED FIRST, AND THAT ORDER IS A MEASUREMENT ======================
+    = WHY THE LAUNCHER AND NOT THE CHORD ================================================
 
-    MEASURED in the sandbox pod, on the real `linux-ubuntu` disk: the launcher opened a terminal that
-    answered
+    `ctrl+alt+t` is unbound on some desktops - MEASURED on nixos, where it opened no window at all and
+    every later `run:` was typed into nothing. The launcher's own search exists on every GNOME and
+    Cinnamon and is reached by the key that opens the overview.
 
-        Failed to launch terminal
-        Failed to change to directory "/home/vmuser" (No such file or directory)
+    = AND WHY ONLY ONE ===================================================================
 
-    - a session whose account names a home directory that is not there. That is a REAL state a
-    published disk can be in (a seed phase that empties `/home/<user>` can leave the directory gone),
-    and it is the LAUNCHER that fails on it: it tells the terminal to start in `$HOME`, and `$HOME`
-    does not exist. `ctrl+alt+t` starts the same terminal WITHOUT a working-directory handoff, so it
-    survives the state the launcher cannot.
+    MEASURED on the mint disk: this used to try the chord AND the launcher, so TWO terminals opened.
+    Every later keystroke went to whichever had focus while the seeder ran in the other, and the frame
+    at failure was a bare desktop - the window doing the work had been closed with the one that was
+    focused. One method, one window.
 
-    AND THE CHORD IS NOT UNIVERSAL: MEASURED on nixos, it left no window and every later `run:` was
-    typed into nothing. So it is TRIED and not relied on - the launcher is still there for the desktops
-    where the chord is unbound.
-
-    = WHICH ONE ACTUALLY OPENED IS NOT DETECTED HERE, ON PURPOSE ====================
-
-    A terminal that opened takes `meta_l` as the overview, and the Escape after the search closes it
-    again - so the extra round trip costs seconds and leaves the first terminal focused. The thing
-    that decides is the next phase: `seed.sh` writes to the screen, and its own `READY`/`FAILED` line
-    is read back there. A terminal that never opened produces neither, and the wait says so by name.
+    A TERMINAL THAT DID NOT OPEN IS NOT DETECTED HERE, ON PURPOSE: the next phase's seeder writes to
+    the screen, and the marker file it creates is read over ssh. A terminal that never opened produces
+    neither, and the wait says so by name.
     """
-    log_step("open a terminal with the chord")
-    await vm.key("ctrl+alt+t")
-    await step.sleep(20)
-
-    log_step("and, in case the chord made no window, from the launcher")
+    # = TWO WAYS TO OPEN A TERMINAL WERE OPENING TWO TERMINALS ======================
+    #
+    # MEASURED on the mint disk: the chord opened a terminal AND the launcher opened another, so every
+    # later keystroke went to whichever had focus while the seeder ran in the other. The frame at
+    # failure was a bare desktop - the window that was doing the work had been closed with the one
+    # that was focused.
+    #
+    # ONE METHOD, AND IT IS THE LAUNCHER. It is the control that exists on every GNOME and Cinnamon
+    # (the chord is unbound on some desktops - measured on nixos, where it opened nothing), and it
+    # leaves exactly one terminal focused.
+    log_step("open a terminal from the launcher")
     await vm.key("meta_l")
-    await step.sleep(4)
+    await step.sleep(5)
     await vm.type("terminal")
-    await step.sleep(4)
+    await step.sleep(5)
     await vm.key("ret")
-    await step.sleep(15)
+    await step.sleep(20)
 
 
 async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
