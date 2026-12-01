@@ -334,10 +334,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # `setsid ... &` puts the seeder in its own session, so the tty it was started from no longer
         # owns its lifetime. The marker file is the only thing the caller needs, and it is read by
         # typing `cat` - which works whether the old shell is there or a fresh login is.
-        log_step("run it as root, detached from the login shell")
+        # = FOREGROUND, NOT `&`, BECAUSE `sudo -S` NEEDS THE TTY IT WAS STARTED ON ==========
+        #
+        # MEASURED on mint: `setsid ... &` replied
+        #
+        #     vmuser-desktop login: ass >/tmp/seed.log 2>81 < /dev/null & Password: Login incorrect
+        #
+        # - the seeder was backgrounded, `sudo` asked for its password on a tty that no longer
+        # belonged to it, `Login incorrect` came from the SHELL's own re-login, and the rest of the
+        # line was typed at a `login:` prompt. `sudo -S` reads the password from stdin and needs the
+        # SESSION it was started in; `&` takes that away.
+        #
+        # SO IT RUNS IN THE FOREGROUND, and `nohup` is enough to survive the tty: the console shows
+        # `-x` progress while it works, and the caller waits on the marker file from the SAME shell.
+        log_step("run it as root")
         await vm.type("printf '%s\\n' '" + seed_password + "' | sudo -S -p '' "
-                      "setsid bash -x /tmp/s " + seed_password
-                      + " >/tmp/seed.log 2>&1 < /dev/null &", gap_ms=200)
+                      "bash -x /tmp/s " + seed_password + " 2>&1 | tee /tmp/seed.log",
+                      gap_ms=200)
         await vm.key("ret")
         await step.sleep(20)
 
@@ -346,7 +359,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # `seed.sh` writes `/run/easyvm-seed-done` after every one of its own checks passed, and the
         # console's shell can `cat` it. That is a stronger witness than a sentence drawn on a screen:
         # the file is the seeder's own conclusion, and the shell answering proves the session is alive.
-        log_step("wait for the seeder's marker")
+        # = THE SHELL PROMPT COMING BACK IS WHAT SAYS THE FOREGROUND JOB ENDED ============
+        #
+        # The seeder runs in the foreground, so typing anything while it works would be typed INTO
+        # its stdin. This waits for the console to show a prompt again - `$` or `#` at the end of a
+        # line - and only then asks for the marker. `seed.sh` prints its own last line
+        # (`easyvm-seed: READY`), so a frame carrying that word ends the wait directly.
+        log_step("wait for the seeder to finish")
+        while True:
+            frame = await vm.screenshot()
+            text = await asyncio.to_thread(_text, frame)
+            low = text.lower()
+            done = ("easyvm-seed: ready" in low or "easyvm-seed: failed" in low
+                    or any(ln.rstrip().endswith(("$", "#")) for ln in text.splitlines()[-3:]))
+            if done:
+                break
+            step.note("seeder working (console: %r)"
+                      % (text[-90:].replace("\n", " ") if text else "(nothing readable)"))
+            await step.sleep(30)
+
+        log_step("read the seeder's marker")
         while True:
             # = THE PROMPT SAYS WHETHER A SHELL IS THERE ======================
             #
