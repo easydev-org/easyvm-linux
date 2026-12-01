@@ -269,6 +269,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             while True:
                 rounds += 1
                 await step.sleep(20)
+                # THE POINTER MOVES BEFORE THE SHOT, LIKE EVERY OTHER LONG WAIT IN THIS REPOSITORY.
+                # MEASURED on this leg: the install phase has read a constant 0.8914 for 11, 28 and
+                # then 35+ minutes across runs - which is the NORMAL installing reading, but a
+                # session that blanks during a half-hour copy draws nothing and would print the same
+                # number forever, because this loop had no awake step. The top centre is above the
+                # installer's content (see lib/walk: the pointer must not hover a control).
+                await vm.move(960, 8)
                 frame = await vm.screenshot()
                 score = await asyncio.to_thread(diff_from, frame, "complete")
                 if score <= PAGE_THRESHOLD:
