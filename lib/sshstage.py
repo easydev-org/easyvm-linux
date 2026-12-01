@@ -289,9 +289,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         await vm.key("ret")
         await step.sleep(8)
 
-        log_step("run it as root")
-        await vm.type("printf '%s\\n' '" + seed_password + "' | sudo -S -p '' bash -x /tmp/s "
-                      + seed_password, gap_ms=200)
+        # = THE SEEDER RUNS UNDER `setsid`, SO A SHELL THAT EXITS TAKES NOTHING WITH IT =====
+        #
+        # MEASURED on the second CI dispatch: the console was back at
+        #
+        #     vmuser-desktop login: cat /run/easyvm-seed-done 2>/dev/null; echo MARK_END
+        #
+        # - A LOGIN PROMPT WEARING THE MARKER CHECK AS ITS USER NAME. That is the signature of a shell
+        # that WENT AWAY while the seeder was still working: sudo's timeout, a `bash -x` that ended,
+        # or the console session being closed. Every later command then landed on `login:`.
+        #
+        # `setsid ... &` puts the seeder in its own session, so the tty it was started from no longer
+        # owns its lifetime. The marker file is the only thing the caller needs, and it is read by
+        # typing `cat` - which works whether the old shell is there or a fresh login is.
+        log_step("run it as root, detached from the login shell")
+        await vm.type("printf '%s\\n' '" + seed_password + "' | sudo -S -p '' "
+                      "setsid bash -x /tmp/s " + seed_password
+                      + " >/tmp/seed.log 2>&1 < /dev/null &", gap_ms=200)
         await vm.key("ret")
         await step.sleep(20)
 
@@ -302,12 +316,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # the file is the seeder's own conclusion, and the shell answering proves the session is alive.
         log_step("wait for the seeder's marker")
         while True:
+            # = THE PROMPT SAYS WHETHER A SHELL IS THERE ======================
+            #
+            # MEASURED: typing `echo` at a `login:` prompt makes `echo` the USER NAME and the login
+            # fails, which is a worse state than the one being tested for. So the SCREEN is read
+            # first: a console line ending in `login` means no shell, and nothing is typed.
+            frame = await vm.screenshot()
+            low = (await asyncio.to_thread(_text, frame)).lower()
+            if "login" in low and ("tty" in low or user in low):
+                step.note("the login shell is gone; logging in again")
+                await login_tty(step, vm, user, [seed_password, gui_password])
             await vm.type("cat /run/easyvm-seed-done 2>/dev/null; echo MARK_END", gap_ms=200)
             await vm.key("ret")
             await step.sleep(8)
             frame = await vm.screenshot()
             text = await asyncio.to_thread(_text, frame)
-            if "READY" in text:
+            # THE MARKER'S OWN FIRST WORD IS `READY`, and the seeder prints `easyvm-seed: READY` on
+            # its last line too - so either spelling of that word in this frame is the conclusion.
+            # (`READY_CHK` is not used any more, so there is nothing else that could match it.)
+            if "READY" in text.upper():
                 step.note("the seeder reported READY")
                 break
             if "FAILED" in text:
