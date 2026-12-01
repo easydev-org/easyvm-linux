@@ -115,9 +115,20 @@ def main() -> int:
             v = float((np.abs(a - b) > 38).mean())
             candidates[name].append((v, fp))
 
+    # = THE COARSE PASS IS ALLOWED TO SHORTLIST, NEVER TO CHOOSE =======================
+    #
+    # MEASURED: a 480x270 downsample of ubuntu's language page scored 0.0000 at f0115, which is
+    # the BOOT SPLASH - the shrunken comparison cannot tell a small centred card from a logo on
+    # a plain background. With three candidates the true frame (f0180, 0.0000 at full size) was
+    # not among them, so a re-cut from this tool would have written a splash screen over a
+    # reference picture.
+    #
+    # So a much wider shortlist is measured at full size - enough that the true frame is in it -
+    # and the leg's own `diff_from` still makes the decision. 12 candidates per page is about
+    # 12 x 0.114 s x 20 pages = 27 s per leg on top of the coarse pass.
     best = {p: (9.9, None) for p in pages}
     for name in pages:
-        for _, fp in sorted(candidates[name])[:3]:
+        for _, fp in sorted(candidates[name])[:12]:
             f = Frame(png=fp.read_bytes(), width=1920, height=1080)
             try:
                 score = mod.diff_from(f, name)
