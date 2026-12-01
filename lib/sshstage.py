@@ -166,8 +166,22 @@ async def wait_console(step, vm, hostname: str = "") -> None:
             # BOTH in that line, and neither appears on a greeter (`VM User`, `Not listed?`) or on a
             # boot splash, so the pair is what is required: a prompt naming this machine and asking
             # to log in.
+            # = A PROMPT IS `login` AT THE END OF A LINE ================================
+            #
+            # MEASURED on mx: the console read `Welcome to MX Linux! Powered by Debian. mx login: `
+            # and this test rejected it - the hostname there is `mx`, not `easyvm-mx`, and there is
+            # no `tty` on that line. The FIRST version of this test asked for `login:` with a colon
+            # (zorin lost the colon) and the second for a hostname or `tty` (mx has neither).
+            #
+            # WHAT IS ACTUALLY TRUE OF EVERY CONSOLE LOGIN PROMPT AND OF NOTHING ELSE: `login` sits
+            # at the END OF A LINE. A greeter draws `VM User` and `[Password]`, a splash draws
+            # bootloader text, and a UEFI screen draws `BdsDxe:` - none of them ends a line with
+            # `login`. So the test is "some line ends with `login`", which needs no hostname, no
+            # colon and no `tty`.
             low = text.lower()
-            if "login" in low and (hostname_fragment in low or "tty" in low):
+            ends_with_login = any(ln.rstrip().endswith("login") or ln.rstrip().endswith("login:")
+                                  for ln in low.splitlines())
+            if ends_with_login or ("login" in low and (hostname_fragment in low or "tty" in low)):
                 step.note("a login prompt is on tty2 (brightness %.1f)" % brightness)
                 return
             step.note("a console is drawn but it is not a login prompt yet: %r"
@@ -201,7 +215,8 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         for _ in range(8):
             frame = await vm.screenshot()
             low = (await asyncio.to_thread(_text, frame)).lower()
-            if "login" in low and ("tty" in low or user in low):
+            if any(ln.rstrip().endswith("login") or ln.rstrip().endswith("login:")
+                   for ln in low.splitlines()):
                 break
             await vm.key("ctrl+alt+f2")
             await step.sleep(3)
@@ -223,6 +238,23 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         await vm.type(user, gap_ms=200)
         await vm.key("ret")
         await step.sleep(2)
+        # = READ THE NAME BACK BEFORE TYPING THE PASSWORD ===========================
+        #
+        # MEASURED on nixos: the console read `nixos login: umuser` - the `v` was LOST between the
+        # keystrokes and the console, so the login was refused for an account that does not exist
+        # and the password was never the problem. A tty still has a keyboard in front of it, and a
+        # dropped character is the same hazard here as in the install legs.
+        #
+        # WHAT THE PROMPT SHOWS IS THE ECHO, so the frame right after the Return is the check: the
+        # word after `login:` must be the account. Different, and the attempt is abandoned and the
+        # name retyped rather than a password being sent for an account that is not there.
+        echo = await asyncio.to_thread(_text, await vm.screenshot())
+        typed = (echo.lower().rsplit("login", 1)[1] if "login" in echo.lower() else "")
+        if user.lower() not in typed:
+            step.note("the console did not receive the user name (%r); retyping" % typed[:40])
+            await vm.type(user, gap_ms=200)
+            await vm.key("ret")
+            await step.sleep(2)
         await vm.type(password, gap_ms=200)
         await vm.key("ret")
         await step.sleep(4)
@@ -323,7 +355,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # first: a console line ending in `login` means no shell, and nothing is typed.
             frame = await vm.screenshot()
             low = (await asyncio.to_thread(_text, frame)).lower()
-            if "login" in low and ("tty" in low or user in low):
+            if any(ln.rstrip().endswith("login") or ln.rstrip().endswith("login:")
+                   for ln in low.splitlines()):
                 step.note("the login shell is gone; logging in again")
                 await login_tty(step, vm, user, [seed_password, gui_password])
             await vm.type("cat /run/easyvm-seed-done 2>/dev/null; echo MARK_END", gap_ms=200)
