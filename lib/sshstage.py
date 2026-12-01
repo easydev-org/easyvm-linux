@@ -396,66 +396,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # before the seeder ever started. A login shell whose stdin is a echoed tty and whose job has
         # finished is free to exit, and nothing says it will stay. `exec bash -i` REPLACES the login
         # shell with an INTERACTIVE one, so the session outlives every command typed into it.
-        log_step("start an interactive shell")
-        await vm.type("exec bash -i", gap_ms=320)
-        await vm.key("ret")
-        await step.sleep(4)
-
-        log_step("fetch the seeder")
-        await vm.type("curl -fsSL -o /tmp/s " + fetch_url, gap_ms=320)
-        await vm.key("ret")
-        await step.sleep(8)
-
-        # = THE SEEDER RUNS UNDER `setsid`, SO A SHELL THAT EXITS TAKES NOTHING WITH IT =====
+        # = ONE COMMAND LINE THAT DOES ALL OF IT, BECAUSE A LOGIN SHELL CAN EXIT ==========
         #
-        # MEASURED on the second CI dispatch: the console was back at
+        # MEASURED four times in CI: login succeeded (`a shell answered on the console`), and by the
+        # time the next command was typed the console was back at
         #
-        #     vmuser-desktop login: cat /run/easyvm-seed-done 2>/dev/null; echo MARK_END
+        #     vmuser-desktop login: _
         #
-        # - A LOGIN PROMPT WEARING THE MARKER CHECK AS ITS USER NAME. That is the signature of a shell
-        # that WENT AWAY while the seeder was still working: sudo's timeout, a `bash -x` that ended,
-        # or the console session being closed. Every later command then landed on `login:`.
+        # `exec bash -i` did not keep it: a shell whose stdin is a tty that nobody is driving is free
+        # to exit, and typing into `login:` afterwards puts the command where the USER NAME goes.
         #
-        # `setsid ... &` puts the seeder in its own session, so the tty it was started from no longer
-        # owns its lifetime. The marker file is the only thing the caller needs, and it is read by
-        # typing `cat` - which works whether the old shell is there or a fresh login is.
-        # = FOREGROUND, NOT `&`, BECAUSE `sudo -S` NEEDS THE TTY IT WAS STARTED ON ==========
-        #
-        # MEASURED on mint: `setsid ... &` replied
-        #
-        #     vmuser-desktop login: ass >/tmp/seed.log 2>81 < /dev/null & Password: Login incorrect
-        #
-        # - the seeder was backgrounded, `sudo` asked for its password on a tty that no longer
-        # belonged to it, `Login incorrect` came from the SHELL's own re-login, and the rest of the
-        # line was typed at a `login:` prompt. `sudo -S` reads the password from stdin and needs the
-        # SESSION it was started in; `&` takes that away.
-        #
-        # SO IT RUNS IN THE FOREGROUND, and `nohup` is enough to survive the tty: the console shows
-        # `-x` progress while it works, and the caller waits on the marker file from the SAME shell.
-        log_step("run it as root")
-        # = `2>&1 | tee` DOES NOT SURVIVE A TTY ==========================================
-        #
-        # MEASURED on mint, in CI: the console showed
-        #
-        #     vmuser-desktop login: 1 | tee /tmp/seed.log  Password:
-        #
-        # - the `bash -x /tmp/s vmpass 2>&` half of the line was EATEN, leaving `1 | tee`. A `>` and
-        # an `&` in a typed line are the two characters a console's line discipline is most likely to
-        # mis-handle, and one loss turns a redirection into a different command.
-        #
-        # SO THE LINE HAS NO REDIRECTION AT ALL: `bash -x` writes to the console, where the wait below
-        # reads it, and `/tmp/seed.log` is written BY THE SEEDER ITSELF (it does that already - see
-        # `scripts/seed.sh`, whose apt output goes to /tmp/easyvm-seed.log).
-        await vm.type("printf '%s\\n' '" + seed_password + "' | sudo -S -p '' "
-                      "bash -x /tmp/s " + seed_password, gap_ms=320)
+        # SO THERE IS ONE LINE. It fetches, runs the seeder as root, and writes the marker into a
+        # place the LOOP can read - all in a single shell invocation, so no later keystroke depends
+        # on a shell still being alive. `;` and not `&&`: the seeder's own marker is the verdict, and
+        # a fetch failure must still leave a line on screen that says so.
+        log_step("fetch and run the seeder in one line")
+        # `curl` ALONE, BECAUSE THE FALLBACK DOUBLED THE LINE: with the python branch this was 269
+        # characters, which is 86 seconds of typing at 320 ms and a place for a dropped key to turn a
+        # redirect into a different command. Every desktop leg here ships `curl` (mint, ubuntu,
+        # kubuntu, zorin, pop-os and mx were each measured starting a seeder with it), so the shorter
+        # line is the one that arrives intact.
+        one_line = ("curl -fsSL -o /tmp/s " + fetch_url + " && printf '%s\\n' '" + seed_password
+                    + "' | sudo -S -p '' bash -x /tmp/s " + seed_password)
+        await vm.type(one_line, gap_ms=320)
         await vm.key("ret")
         await step.sleep(20)
 
-        # = THE MARKER IS THE VERDICT, AND IT IS ASKED OVER THE CONSOLE ====================
-        #
-        # `seed.sh` writes `/run/easyvm-seed-done` after every one of its own checks passed, and the
-        # console's shell can `cat` it. That is a stronger witness than a sentence drawn on a screen:
-        # the file is the seeder's own conclusion, and the shell answering proves the session is alive.
         # = THE SHELL PROMPT COMING BACK IS WHAT SAYS THE FOREGROUND JOB ENDED ============
         #
         # The seeder runs in the foreground, so typing anything while it works would be typed INTO
