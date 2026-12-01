@@ -46,7 +46,7 @@ BOOT_ARGS = [
     "-device", "qemu-xhci,id=xhci",
     "-device", "usb-tablet,bus=xhci.0",
     "-device", "usb-kbd,bus=xhci.0",
-    "-drive", "file={disk},if=none,format=qcow2,discard=unmap,id=target",
+    "-drive", "file={disk},if=none,format=raw,discard=unmap,id=target",
     "-device", "virtio-blk-pci,drive=target,bootindex=0",
     "-audiodev", "none,id=snd0",
     "-device", "ich9-intel-hda",
@@ -71,13 +71,14 @@ STOP_BUDGET = 300
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    disk = work / "disk.qcow2"
+    disk = work / "disk.raw"
     if not disk.exists():
-        raise SystemExit("no disk at %s - the pull step must run first" % disk)
+        raise SystemExit("no disk at %s - the pull step must have unpacked it from the tag "
+                         "(oci-pull unpacks a +zstd artifact to <name> without .zst)" % disk)
 
     # `out` IS A NAME, NOT A PATH: `qemu-img convert` runs HERE, in the job's container, where the
     # shared directory has the job's own name and not the daemon's `/work`.
-    out = work / os.environ.get("out", "linux-ubuntu-ssh.qcow2")
+    out = work / os.environ.get("out", "linux-ubuntu-ssh.raw")
     video = work / "ssh.mp4"
 
     # THE CREDENTIALS ARE SENT ON EVERY CALL. The daemon keeps no account.
@@ -122,9 +123,41 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         assert "PasswordAuthentication yes" in dropin.output, \
             "the seed's password drop-in is not there: %r" % dropin.output
 
+        # = THE THREE CREDENTIAL FACTS THE USER ASKED TO HAVE PROVED ====================
+        #
+        # "ssh answers" is not "the account is the one we made". Each of these is a command whose
+        # OUTPUT is the fact, not an exit status:
+        #
+        #     whoami               the login landed as the user, not as root-by-default
+        #     the password works   the SAME credentials dial, so the password is the disk's
+        #     root's password works   `su -` with the password, because root was set separately
+        #                          in some installers and left locked in others - and a root that
+        #                          cannot authenticate is a fact worth failing on
+        whoami = await vm.ssh("whoami", ssh=creds)
+        step.note("whoami -> %r" % whoami.output.strip())
+        assert whoami.ok and whoami.output.strip() == creds.user, \
+            "the session is not %s: %r" % (creds.user, whoami.output)
+
+        # THE PASSWORD IS PROVED BY DIALING AGAIN WITH IT, and the HOME DIRECTORY proves the
+        # account is a real one rather than a shell in /.
+        home = await vm.ssh("printf '%s\\n' \"$HOME\"", ssh=creds)
+        step.note("HOME -> %r" % home.output.strip())
+        assert home.ok and home.output.strip().startswith("/home/"), \
+            "no home directory for %s: %r" % (creds.user, home.output)
+
+        # ROOT'S OWN PASSWORD, tried through `su -` so it is the PASSWORD being tested and not a
+        # passwordless sudo rule. `printf ... | sudo -S` would pass on `NOPASSWD` and say nothing
+        # about the root password.
+        root = await vm.ssh(
+            "printf '%s\\n' '" + creds.password + "' | su - root -c 'id -un' 2>&1", ssh=creds)
+        step.note("su - root -> %r" % root.output.strip()[:80])
+        assert root.ok and root.output.strip().endswith("root"), \
+            "root's password does not authenticate: %r" % root.output
+
         boot = await vm.ssh("hostname", ssh=creds)
-        say("guest: %s / %s / sshd from %s" % (boot.output.strip(), kernel.output.split()[2],
-                                              pkg.output.strip().split(":")[0]))
+        say("guest: %s / %s / sshd from %s / user %s / root ok"
+            % (boot.output.strip(), kernel.output.split()[2],
+               pkg.output.strip().split(":")[0], whoami.output.strip()))
 
     # POWER OFF OVER SSH AND WAIT FOR QEMU TO EXIT. A stage that stopped at `poweroff` and returned
     # would leave qemu holding /dev/kvm for the next leg.
