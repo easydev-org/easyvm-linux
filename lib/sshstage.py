@@ -474,22 +474,46 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # SO THE PASSWORD IS SPENT ON `sudo -v`, WHICH ONLY UPDATES THE TIMESTAMP, and the job is a
         # second command with no pipe at all. sudo's timestamp then authorises it (the default is 15
         # minutes, far longer than this install).
-        # = ONE LINE, AND IT IS `sh -c` THAT HOLDS THE JOB =============================
+        # = THREE SHORT LINES, EACH PROVED BEFORE THE NEXT ONE IS TYPED ==================
         #
-        # MEASURED on kubuntu in CI (run c82841b): `unlock sudo` ran, `fetch and run the seeder`
-        # started, and the console was back at
+        # MEASURED on mint, ubuntu and kubuntu in CI (run 4459f92), all three identically: the console
+        # showed the TAIL of the command only -
         #
-        #     Ubuntu 26.04.1 LTS vmuser-desktop tty2  vmuser-desktop login: _
+        #     @/shared/s && bash -x /tmp/s vmpass' Password: _
         #
-        # before the job ran. TWO commands is one command too many: the login shell exits between
-        # them, and the second lands on `login:`.
+        # - the `echo '<pw>' | sudo -S -p '' sh -c 'curl -fsSL -o /tmp/s http://...` in front of it was
+        # never typed, or was typed and never arrived. A 115-character line is 37 seconds of
+        # keystrokes on a console that has been measured to DROP the first several, and the characters
+        # it drops are the ones at the START.
         #
-        # SO THE PASSWORD AND THE JOB ARE ONE `sudo sh -c`: `sudo -v` is not needed, because
-        # `sudo -S` accepts the password on stdin for THIS command, and `sh -c` is started by sudo
-        # rather than by the login shell - so the job cannot be orphaned by a shell that exits.
-        log_step("fetch and run the seeder")
-        one_line = ("echo '%s' | sudo -S -p '' sh -c 'curl -fsSL -o /tmp/s %s && bash -x /tmp/s %s'"
-                    % (seed_password, fetch_url, seed_password))
+        # SO NOTHING LONG IS TYPED. Three lines, each short enough that a dropped character is visible
+        # in the next step's verification:
+        #
+        #     u=http://.../shared/s        31 chars  - the URL, on its own
+        #     curl -fsSL -o /tmp/s $u      24 chars  - the fetch, no pipe and no quoting
+        #     sudo -v (password first)     then the job, both short
+        log_step("name the seeder's URL")
+        await vm.type("u=" + fetch_url, gap_ms=320)
+        await vm.key("ret")
+        await step.sleep(3)
+
+        log_step("fetch it")
+        await vm.type("curl -fsSL -o /tmp/s $u", gap_ms=320)
+        await vm.key("ret")
+        await step.sleep(10)
+
+        log_step("check the fetch")
+        await vm.type("wc -c /tmp/s", gap_ms=320)
+        await vm.key("ret")
+        await step.sleep(4)
+
+        log_step("unlock sudo")
+        await vm.type("echo '" + seed_password + "' | sudo -S -p '' -v", gap_ms=320)
+        await vm.key("ret")
+        await step.sleep(8)
+
+        log_step("run the seeder as root")
+        one_line = "sudo bash -x /tmp/s " + seed_password
         await vm.type(one_line, gap_ms=320)
         await vm.key("ret")
         await step.sleep(20)
