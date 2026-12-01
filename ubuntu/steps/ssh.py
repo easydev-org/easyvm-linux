@@ -35,8 +35,6 @@ from easyvm.progress import say, step as log_step  # noqa: F401 - budget is the 
 BOOT_ARGS = [
     "-machine", "q35,accel=kvm,vmport=off",
     "-serial", "file:console.log",
-    # PROBE (temporary): does ttyS0 give a root shell with init=/bin/sh?
-    "-append", "console=ttyS0,115200 init=/bin/sh rw",
     "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
     "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
     "-m", "4096",
