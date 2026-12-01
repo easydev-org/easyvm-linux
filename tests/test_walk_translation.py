@@ -718,6 +718,51 @@ def test_the_awake_pointer_rests_where_no_control_is() -> None:
         "installer can hover a row and make a page read 0.0111 forever")
 
 
+def test_no_two_pages_of_a_leg_are_indistinguishable() -> None:
+    """EVERY LEG'S PAGES MUST BE SEPARABLE FROM EACH OTHER BY THEIR OWN COMPARISON.
+
+    = MEASURED, AND IT IS THE DEFECT THE THREE-ROUND CHECK FOUND ON KUBUNTU ===========
+
+    `SUMMARY_RECT` was the left 200 pixels of the screen, and over that strip a CONFIRMATION frame
+    scored 0.0000 as `summary` - a modal dialog does not change the sidebar behind it. The wait
+    "worked" only because summary is awaited before the dialog can exist. Re-cutting the pictures
+    is exactly the change that can move under that assumption.
+
+    This test loads each leg, and for every reference picture checks that the leg's own `diff_from`
+    puts ITS page closest and every OTHER page at least 0.012 away (the 0.01 threshold with a
+    margin, so the comparison has room). It is the invariant that makes "the picture is the proof"
+    true rather than merely stated.
+
+    `frame.differs_from` needs `easyvm`, which the rest of this file already stubs when absent; the
+    legs import it at module scope.
+    """
+    from easyvm import Frame
+
+    problems = []
+    for d in LEGS:
+        path = HERE / d / "steps/install.py"
+        spec = importlib.util.spec_from_file_location("_sep_" + d, str(path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        ref_dir = HERE / d / "steps/reference"
+        pics = {}
+        for p in sorted(ref_dir.glob("page-*.png")):
+            name = p.stem.replace("page-", "")
+            pics[name] = Frame(png=p.read_bytes(), width=1920, height=1080)
+        if len(pics) < 2:
+            continue
+        for name, frame in pics.items():
+            scores = sorted((mod.diff_from(frame, other), other) for other in pics)
+            own = dict((o, v) for v, o in scores)[name]
+            other_v, other_n = [(v, o) for v, o in scores if o != name][0]
+            if own > 0.01:
+                problems.append("%s: page-%s does not match ITSELF (%.4f)" % (d, name, own))
+            elif other_v <= 0.012:
+                problems.append("%s: page-%s reads %.4f as `%s` - indistinguishable"
+                                % (d, name, other_v, other_n))
+    assert not problems, "\n    ".join(["a page cannot be told from another:"] + problems)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

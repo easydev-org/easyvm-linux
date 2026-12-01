@@ -195,7 +195,16 @@ CARD_RECT = (780, 390, 1140, 700)
 # The rectangle stops above it. MEASURED at (0,200)-(1920,960), over which the closest two
 # CALAMARES pages are welcome/complete at 0.0082 - still separable at the 0.01 threshold - and
 # black is 0.0112 or more from every page.
-FULL_RECT = (0, 200, 1920, 960)
+# = THE CALAMARES PAGES ARE COMPARED OVER THE WHOLE FRAME, DOCK AND ALL ABOVE y=1040 ========
+#
+# MEASURED with the separability check: `complete` and `welcome` read 0.0082 apart over
+# (0,200)-(1920,960), UNDER the 0.01 threshold - two Calamares pages that differ only in their
+# body text, and that strip cut the body off. Over the full frame above the dock they are 0.0182,
+# and every other pair is further still.
+#
+# THE DOCK IS STILL EXCLUDED (it is below y=1040 and its icons highlight), which is what the
+# earlier (0,200)-(1920,960) was for; the fix is only to stop cutting the wizard's own body.
+FULL_RECT = (0, 0, 1920, 1040)
 CARD_PAGES = ("language", "recovery")
 
 
