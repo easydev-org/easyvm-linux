@@ -57,8 +57,7 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-mint-ssh.raw",
             "publish": "linux-mint-ssh",
-            "seed": "true",
-            "seed-family": "apt",
+            "seed_hostname": "easyvm-linuxmint",
             "timeout": 60
           }
         ]

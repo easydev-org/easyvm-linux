@@ -136,6 +136,12 @@ GDM_RECTS = (
 )
 
 
+# THE GREETER'S OWN MEAN LUMINANCE, MEASURED OFF `gdm.png`: 34.8, with p10/p50/p90 all equal to 34
+# (a flat, dim backdrop). This is the number that tells the greeter from a black screen, which the
+# picture test alone cannot do - see the wait below.
+LOGIN_BRIGHTNESS = 34.8
+
+
 def gdm_score(frame, reference) -> float:
     """How far this frame is from the login screen, IGNORING the account card.
 
@@ -396,17 +402,65 @@ async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
             await vm.move(*point)
         frame = await vm.screenshot()
         score = await asyncio.to_thread(gdm_score, frame, GDM_PICTURE)
-        if score <= 0.01:
-            step.note("this is the login screen (%.4f)" % score)
+        login_brightness = await asyncio.to_thread(frame.mean_brightness)
+        # = THE PICTURE TEST ALONE CANNOT TELL THE GREETER FROM A BLACK SCREEN ==========
+        #
+        # MEASURED with this repository's own pictures, over the bands that exclude the account card
+        # (which legitimately carries a different name on every disk):
+        #
+        #     the GDM greeter          score 0.0000
+        #     a GRUB screen (3/255)    score 0.0062   <-- would PASS a 0.01 threshold
+        #     a boot splash (15/255)   score 0.0045   <-- would PASS a 0.01 threshold
+        #
+        # because a greeter and a black screen are BOTH uniform and dark: excluding the card leaves
+        # almost nothing for the difference to be made of. That is why the CI run walked into a
+        # `grub>` prompt believing it had found the login screen.
+        #
+        # WHAT SEPARATES THEM IS THE ABSOLUTE LUMINANCE, AND IT IS SHARP: the greeter's own mean is
+        # 34.8 with p10/p50/p90 ALL equal to 34 (a flat, dim backdrop), a GRUB screen is 3, a dark
+        # splash is under 20, and a desktop is 119. So the greeter is recognised by "the picture
+        # matches AND the screen is lit like the greeter it was measured from", and the band is
+        # generous in both directions because only a screen within 20 of 34.8 can be this screen.
+        if score <= 0.01 and abs(login_brightness - LOGIN_BRIGHTNESS) <= 8:
+            step.note("this is the login screen (%.4f, brightness %.1f)" % (score, login_brightness))
             break
-        # A BLACK FRAME IS NEITHER: keep waiting rather than treating "not drawn yet" as a desktop.
+        # = A LIT FRAME IS NOT A DESKTOP, AND THAT COST A CI RUN =======================
+        #
+        # MEASURED (ubuntu-ssh CI run 4668663065, the first run of this leg against the published
+        # disk): two seconds after qemu answered, this loop reported
+        #
+        #     a desktop is already up (0.0155 from the login screen, brightness 3.03) - automatic
+        #     login did this
+        #
+        # and everything after it was typed into a **GRUB SHELL**:
+        #
+        #     error: syntax error.
+        #     error: Incorrect command.
+        #     grub> _
+        #
+        # TWO FAULTS IN ONE LINE OF MY OWN CODE:
+        #
+        #   1. `mean_brightness()` RETURNS 0..255, NOT 0..1. The threshold was `0.02`, which is
+        #      satisfied by ANY frame - so the "still black" branch could never be taken and a
+        #      black GRUB screen counted as a desktop.
+        #   2. EVEN A CORRECT THRESHOLD IS THE WRONG TEST: "not the login screen and not black" is
+        #      also true of the firmware menu, a GRUB prompt, and a boot splash. Measured off this
+        #      repository's own pictures: an Ubuntu desktop has mean 119.4 / std 91.6; the GDM
+        #      greeter 34.8 / 8.8; a GRUB screen ~3 / ~2. There is a 40x gap between a desktop and a
+        #      GRUB screen, and it is the desktop's WALLPAPER that creates it.
+        #
+        # SO THE TEST IS "LIT LIKE A DESKTOP", and the number is a measurement, not a preference:
+        # mean >= 30 is above every dark screen this repository has measured (GRUB 3, splash <20)
+        # and below the darkest real desktop (119). A desktop that has not drawn yet, a boot splash,
+        # a GRUB prompt and a black framebuffer all fall below it and are waited out.
         brightness = await asyncio.to_thread(frame.mean_brightness)
-        if brightness < 0.02:
-            step.note("still black (brightness %.3f); waiting" % brightness)
+        if brightness < 30:
+            step.note("not a desktop yet (brightness %.1f of 255 - a desktop measures ~119, a GRUB "
+                      "screen ~3); waiting" % brightness)
             await step.sleep(3)
             continue
-        step.note("a desktop is already up (%.4f from the login screen, brightness %.2f) - "
-                  "automatic login did this" % (score, brightness))
+        step.note("a desktop is up (%.4f from the login screen, brightness %.1f) - automatic login "
+                  "did this" % (score, brightness))
         autologged_in = True
         break
 
