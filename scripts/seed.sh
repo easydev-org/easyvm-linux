@@ -231,6 +231,30 @@ AUTOSTART
 }
 apply_screen
 
+# = 1f  THE GUEST'S OWN PATH TO THE NETWORK, WHICH IS NOT THE SAME IN EVERY ENVIRONMENT ====
+#
+# A SANDBOX POD HAS NO PORT 80 OUTBOUND. MEASURED in this one: `echo > /dev/tcp/<ip>/80` is refused
+# while 443 connects, and `apt-get update` - whose sources are `http://` - therefore never finishes.
+# A GitHub runner has ordinary outbound HTTP, so nothing in CI needs this; a pod that reaches the
+# internet through a proxy does.
+#
+# THE PROXY IS TAKEN FROM THE HOST IF THE HOST HAS ONE, and that is the only place it can come from:
+# the daemon's own environment is what knows. `EASYVM_GUEST_PROXY` is read from the script's argument
+# environment when the caller exports it, and written into apt's own configuration as well as the
+# environment, because `apt` is the one consumer that does not reliably inherit a shell variable.
+if [ -n "${EASYVM_GUEST_PROXY:-}" ]; then
+    say "proxy: $EASYVM_GUEST_PROXY (from EASYVM_GUEST_PROXY)"
+    export http_proxy="$EASYVM_GUEST_PROXY" https_proxy="$EASYVM_GUEST_PROXY" \
+           HTTP_PROXY="$EASYVM_GUEST_PROXY" HTTPS_PROXY="$EASYVM_GUEST_PROXY"
+    mkdir -p /etc/apt/apt.conf.d
+    cat >/etc/apt/apt.conf.d/99-easyvm-proxy <<PROXYEOF
+Acquire::http::Proxy "$EASYVM_GUEST_PROXY";
+Acquire::https::Proxy "$EASYVM_GUEST_PROXY";
+PROXYEOF
+    # AND IT DOES NOT SHIP ON THE DISK: a published image must not carry a proxy its next user's
+    # network knows nothing about. The apt file is removed at the end of this script; see phase 13.
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 
 # = 1e  THE CHANNEL BACK TO THE HOST, PROVED BY USING IT ===========================
@@ -635,8 +659,27 @@ else
 fi
 
 # = 9  NAME, ZONE, LOCALE =======================================================
-hostnamectl set-hostname "$TARGET_HOST" 2>/dev/null || printf '%s\n' "$TARGET_HOST" >/etc/hostname
+#
+# = THE KERNEL'S OWN NAME IS SET AS WELL AS THE FILE, AND THAT IS THE BUG THIS FIXES =====
+#
+# MEASURED in the sandbox pod: the seeder ran to completion, sshd answered, and the proof phase then
+# failed with
+#
+#     hostname is wrong: expected 'easyvm-ubuntu' in 'vm-user-Standard-PC-Q35-ICH9-2009'
+#
+# `/etc/hostname` HAD been written - the next boot would have been right - but `hostname` returns the
+# KERNEL's name, which only `hostnamectl`/`hostname <name>` changes and only a reboot re-reads from
+# the file. So the disk was correct and the RUNNING SYSTEM was not, and a check that asks the running
+# system is the check worth having.
+#
+# THREE WRITERS, EACH FOR A DIFFERENT READER:
+#   hostnamectl      the systemd front end, which sets the kernel name AND the file AND the static
+#                    name; it needs dbus, which is why it is allowed to fail
+#   `hostname NAME`  the kernel name directly, the one `hostname` reports - no dbus, no systemd
+#   the file         what the NEXT boot reads
 printf '%s\n' "$TARGET_HOST" >/etc/hostname
+hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1 || true
+command -v hostname >/dev/null 2>&1 && hostname "$TARGET_HOST" 2>/dev/null || true
 if [ -f /etc/hosts ]; then
     grep -v '^127\.0\.1\.1' /etc/hosts >/etc/hosts.new || true
     printf '127.0.1.1\t%s\n' "$TARGET_HOST" >>/etc/hosts.new
@@ -784,6 +827,16 @@ chmod 0755 "$TARGET_HOME" 2>/dev/null || true
 chmod 0700 /root 2>/dev/null || true
 say "homes emptied: $TARGET_HOME and /root"
 
+# = 12b  THE PROXY IS NOT PART OF THE PUBLISHED DISK ==================================
+#
+# It was needed to install; it is wrong for the next boot, because the disk's next owner has a
+# different network and an apt.conf naming a host that is not there makes every later `apt-get`
+# wait for a connection that cannot be made.
+if [ -f /etc/apt/apt.conf.d/99-easyvm-proxy ]; then
+    rm -f /etc/apt/apt.conf.d/99-easyvm-proxy
+    say "proxy: removed from /etc/apt (it was for this install only)"
+fi
+
 # = 13  THE SUMMARY ============================================================
 #
 # EVERY FACT THE HOST WILL CHECK OVER SSH, PRINTED HERE FIRST, so a failure in the ssh leg can be read
@@ -799,6 +852,19 @@ printf 'timezone   %s\n' "$(readlink -f /etc/localtime)"
 printf 'locale     %s\n' "$(head -1 /etc/default/locale)"
 printf 'autologin  %s\n' "${DM:-none}"
 echo "-----------------------------"
+
+# = A MARKER ON THE FILESYSTEM, BECAUSE A LOCKED SCREEN CANNOT REPORT SUCCESS =========
+#
+# `easyvm-seed: READY` below is the human-readable contract, and MEASURED: when the guest locks its
+# screen the line is drawn on a picture nothing can read, so a caller waiting for it waits out its
+# budget. The marker is the same statement in a form that survives the lock - `cat` over ssh answers it
+# whether the desktop is on a terminal or a password box.
+#
+# /run IS DELIBERATELY NOT PERSISTENT: a published disk must not carry a "seeded" marker into its next
+# boot, where it would describe work this boot did not do.
+mkdir -p /run
+printf '%s %s %s\n' "READY" "$TARGET_USER" "$(cat /etc/hostname 2>/dev/null)" \
+    >/run/easyvm-seed-done
 
 # THE LAST LINE IS THE CONTRACT. It is printed only after every `die` above was passed, so a terminal
 # that shows it is a guest that is configured - and the host still proves the same facts again over

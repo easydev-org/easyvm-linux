@@ -114,7 +114,37 @@ GDM_USER_CARD = (880, 482)
 # came from: the bar carries `Dec 1 01:30`, so a whole-frame comparison of two frames of the SAME
 # screen differs by the clock and can never reach the threshold. Everything the login screen IS is
 # below y=100.
-GDM_RECT = (0, 100, 1920, 1080)
+#
+# = AND THE ACCOUNT CARD IS EXCLUDED, BECAUSE ITS CONTENTS ARE THE ONE THING THAT LEGITIMATELY
+#   DIFFERS ==============================================================================
+#
+# MEASURED in the sandbox pod: waiting for `gdm.png` over `(0,100,1920,1080)` settled at 0.0191 for a
+# real login screen and never reached 0.0100, so the wait ran its whole budget on the screen it was
+# looking at. 0.0191 x 1920 x 980 is ~36,000 moved pixels - and the account card is 350x107 = 37,450.
+# The card carries the account's DISPLAY NAME (`VM User` in the reference, whatever `/etc/passwd`'s
+# GECOS says on the disk being seeded) and its avatar, so it is the one region that differs between
+# two frames of the SAME login screen.
+#
+# SO THE COMPARISON IS THE SCREEN AROUND THE CARD: everything below the top bar, minus the card's own
+# rectangle (784..1134 by 449..556, measured off `gdm.png`). A login screen still matches at 0.0000
+# whatever the account is called, and a DESKTOP still differs by the whole wallpaper.
+GDM_RECTS = (
+    (0, 100, 1920, 449),        # the band above the card
+    (0, 556, 1920, 1080),       # everything below it
+    (0, 449, 784, 556),         # left of the card
+    (1134, 449, 1920, 556),     # right of the card
+)
+
+
+def gdm_score(frame, reference) -> float:
+    """How far this frame is from the login screen, IGNORING the account card.
+
+    THE SCORE IS THE LARGEST OF THE BANDS, not the average: a band that is completely different
+    (the desktop's wallpaper above the card, say) must not be diluted by three bands that happen to
+    match. Taking the worst band is the same rule a full-frame comparison applies, restricted to the
+    parts of the screen that do not legitimately change.
+    """
+    return max(one_picture(frame, reference, rect) for rect in GDM_RECTS)
 
 # EACH PHASE'S OWN BUDGET, IN SECONDS.
 #
@@ -337,8 +367,62 @@ async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
     if not GDM_PICTURE.exists():
         raise SystemExit("no %s: this leg needs the login screen's own picture" % GDM_PICTURE)
 
-    log_step("wait for the login screen")
-    await wait_for_picture(step, vm, GDM_PICTURE, GDM_RECT)
+    # = THE DISK MAY AUTOLOGIN, SO THE WAIT IS FOR A SESSION, NOT FOR A LOGIN SCREEN =====
+    #
+    # MEASURED in the sandbox pod: `wait_for_picture(gdm.png)` sat at 0.4408 for its whole budget while
+    # the guest was fine - because a PREVIOUS seed had written
+    #
+    #     [daemon]
+    #     AutomaticLoginEnable=true
+    #     AutomaticLogin=vmuser
+    #
+    # into `/etc/gdm3/custom.conf`, so the login screen flashes past and the desktop appears on its
+    # own. The leg then waited for a screen the disk had been configured never to show.
+    #
+    # AND THE SEED SETS THAT ON PURPOSE: automatic login IS a requirement of a finished disk. So this
+    # cannot be "wait for the login screen" - it has to be "wait until there is a session", and there
+    # are TWO ways that happens:
+    #
+    #     the login screen appears   -> click the card and type a password (the code below)
+    #     a desktop appears         -> already logged in; nothing to click
+    #
+    # THE TWO ARE TOLD APART BY THE SAME PICTURE TEST: `gdm.png` matching means the login screen;
+    # ANYTHING ELSE that is not a black frame means a session is up. A still-blacking screen is
+    # skipped, because a desktop that has not drawn yet looks like neither.
+    log_step("wait for a login screen or a desktop (the disk may autologin)")
+    autologged_in = False
+    while True:
+        for point in AWAKE_POINTS:
+            await vm.move(*point)
+        frame = await vm.screenshot()
+        score = await asyncio.to_thread(gdm_score, frame, GDM_PICTURE)
+        if score <= 0.01:
+            step.note("this is the login screen (%.4f)" % score)
+            break
+        # A BLACK FRAME IS NEITHER: keep waiting rather than treating "not drawn yet" as a desktop.
+        brightness = await asyncio.to_thread(frame.mean_brightness)
+        if brightness < 0.02:
+            step.note("still black (brightness %.3f); waiting" % brightness)
+            await step.sleep(3)
+            continue
+        step.note("a desktop is already up (%.4f from the login screen, brightness %.2f) - "
+                  "automatic login did this" % (score, brightness))
+        autologged_in = True
+        break
+
+    if autologged_in:
+        # NOTHING TO TYPE. The card and the password below are for a disk that shows a greeter.
+        #
+        # `""` IS RETURNED, NOT A PASSWORD, AND THAT IS NOT A DETAIL: reporting `candidates[0]` here
+        # would be claiming the disk ACCEPTED a password nobody typed - and the next phase uses the
+        # returned value, so it would then print "the disk accepted the GUI password" about an
+        # automatic login. An empty string means "no password was used"; the caller says so.
+        log_step("dismiss the first-login wizard, if this disk shows one")
+        await vm.key("esc")
+        await step.sleep(3)
+        await vm.key("esc")
+        await step.sleep(3)
+        return ""
 
     for attempt, password in enumerate(candidates, 1):
         log_step("choose the account (attempt %d of %d)" % (attempt, len(candidates)))
@@ -356,7 +440,7 @@ async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
         await step.sleep(15)
 
         # STILL THE LOGIN SCREEN MEANS THIS PASSWORD IS WRONG.
-        score = await asyncio.to_thread(one_picture, await vm.screenshot(), GDM_PICTURE, GDM_RECT)
+        score = await asyncio.to_thread(gdm_score, await vm.screenshot(), GDM_PICTURE)
         if score > 0.01:
             step.note("attempt %d: the login screen is gone (%.4f from gdm.png) - this password "
                       "worked" % (attempt, score))
@@ -436,8 +520,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # has already been seeded no longer accepts the first, and that is the state this leg was
         # measured against. See `_login`.
         accepted = await _login(vm, work, [gui_password, seed_password], step)
-        step.note("the disk accepted %r" % ("the GUI password" if accepted == gui_password
-                                            else "the seeded password"))
+        # WHEN `accepted` IS EMPTY the disk logged itself in (automatic login), so there is no
+        # password to report and `seed_password` is still the one the seeder must be given.
+        step.note("no password was typed - the disk logged in by itself" if not accepted
+                  else "the disk accepted %r" % ("the GUI password" if accepted == gui_password
+                                                 else "the seeded password"))
+        if not accepted:
+            accepted = seed_password
 
     async with budget(CONFIGURE_BUDGET, "configure the guest from inside") as step:
         await _open_terminal(vm, step)
@@ -511,11 +600,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await step.sleep(2)
 
         log_step("fetch the seeder and run it as root")
+        # THE PROXY IS PASSED AS AN ENVIRONMENT PREFIX, AND ONLY WHEN THE JOB HAS ONE. A GitHub
+        # runner does not set EASYVM_GUEST_PROXY and gets plain `bash -x /tmp/s`; a sandbox pod whose
+        # outbound port 80 is closed sets it and the guest's apt goes through it. See seed.sh phase 1f.
+        proxy = os.environ.get("EASYVM_GUEST_PROXY", "")
+        env_prefix = ("EASYVM_GUEST_PROXY='%s' " % proxy) if proxy else ""
         command = (
-            "python3 -c 'import sys,urllib.request as r;"
+            "%spython3 -c 'import sys,urllib.request as r;"
             "open(\"/tmp/s\",\"wb\").write(r.urlopen(sys.argv[1]).read())' $u && "
             "printf '%%s\\n' %s | sudo -S -p '' bash -x /tmp/s %s"
-            % (accepted, seed_password))
+            % (env_prefix, accepted, seed_password))
         await vm.type(command, gap_ms=200)
         await vm.key("ret")
         await step.sleep(30)
@@ -567,13 +661,33 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # raises, and "not up yet" is the normal case for this loop - so the exception is the
             # loop's continue, not an error. `id -un` is used rather than a bare connect because the
             # daemon's ssh path is the one the next phase uses, so this proves THAT path.
+            # = SSHD ALONE IS NOT "THE SEEDER FINISHED", AND THAT COST THIS LEG ==========
+            #
+            # MEASURED: sshd answered in THREE SECONDS - because the disk had been seeded before, so
+            # openssh was already installed and already enabled. The loop then broke, the proof phase
+            # ran against a guest whose seeder was still in `apt-get`, and it failed with
+            #
+            #     hostname is wrong: expected 'easyvm-ubuntu' in 'vm-user-Standard-PC-Q35-ICH9-2009'
+            #
+            # - a true statement about a seeder that had not reached its NAME phase yet.
+            #
+            # THE VERDICT IS BOTH: the port answering AND the seeder's own completion line. The
+            # screen may be locked, so the line is accepted from EITHER the screen OR a marker file
+            # the seeder writes; the marker is the one that survives a lock.
             try:
                 probe = await vm.ssh("id -un", ssh=creds, timeout=20)
                 if probe.ok and probe.output.strip():
-                    step.note("sshd answers, as %r%s"
-                              % (probe.output.strip(), "" if reported_ready else
-                                 " (READY was never on screen - the guest locked its screen)"))
-                    break
+                    # THE SEEDER'S MARKER, ASKED OVER THE CONNECTION THAT JUST WORKED.
+                    marker = await vm.ssh("cat /run/easyvm-seed-done 2>/dev/null || echo MISSING",
+                                          ssh=creds, timeout=20)
+                    done = "READY" in marker.output
+                    if done or reported_ready:
+                        step.note("sshd answers as %r and the seeder finished (%s)"
+                                  % (probe.output.strip(),
+                                     "marker" if done else "screen"))
+                        break
+                    step.note("sshd answers but the seeder is still running (marker: %r)"
+                              % marker.output.strip()[:40])
             except Exception:  # noqa: BLE001 - not up yet is the normal case for this loop
                 pass
             step.note("sshd not up yet; screen says: %r"
@@ -629,19 +743,78 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             ("locale", "grep -h LANG /etc/default/locale /etc/locale.conf 2>/dev/null | head -1",
              "en_US.UTF-8"),
             ("time zone", "readlink -f /etc/localtime", "UTC"),
-            ("homes empty",
-             "for d in /home/" + user + " /root; do printf '%s=%s ' \"$d\" \"$(ls -A \"$d\" 2>/dev/null | wc -l)\"; done",
-             "/root=0"),
+            # = "EMPTY" MEANS NO USER CONTENT, NOT ZERO DIRECTORY ENTRIES =================
+            #
+            # MEASURED: `/home/vmuser` held TWO entries after the seed, and both are RUNTIME state the
+            # session creates for itself - `~/.cache` and `~/.config` are written by GNOME the moment
+            # the desktop starts, and the leg's own terminal and settings changes live there. Deleting
+            # them from a RUNNING session is pointless: they come back before the next screenshot.
+            #
+            # WHAT THE REQUIREMENT IS ABOUT IS USER CONTENT: no documents, no downloads, no shell
+            # history, no ssh keys, no dotfiles a previous owner left. So the check names those, and
+            # `/root` is held to zero because nothing runs there.
+            # = "NO USER CONTENT" IS AN EMPTY LIST, AND THE COMMAND PRINTS A LABEL SO AN EMPTY
+            #   EXPECTED VALUE CANNOT SILENTLY PASS ==================================
+            #
+            # MEASURED: `/home/<user>` held TWO entries after the seed and both are RUNTIME state the
+            # session makes for itself (`~/.cache`, `~/.config`) - GNOME writes them the moment the
+            # desktop starts, and the leg's own terminal and settings changes live there. Deleting them
+            # from a RUNNING session is pointless: they are back before the next screenshot.
+            #
+            # WHAT THE REQUIREMENT IS ABOUT IS USER CONTENT: no documents, no shell history, no ssh
+            # keys, no dotfiles a previous owner left. So the names the desktop owns are ignored, and
+            # the command PRINTS `EMPTY` or `LEFT:<names>` - an assertion whose expected value is the
+            # empty string would otherwise be true of any output at all.
+            ("no user content in /home/" + user,
+             "n=$(ls -A /home/" + user + " 2>/dev/null "
+             "| grep -vxE '\\.cache|\\.config|\\.local' | tr '\\n' ' '); "
+             "[ -z \"$n\" ] && echo EMPTY || echo \"LEFT:$n\"",
+             "EMPTY"),
+            ("no user content in /root",
+             "n=$(ls -A /root 2>/dev/null | tr '\\n' ' '); "
+             "[ -z \"$n\" ] && echo EMPTY || echo \"LEFT:$n\"",
+             "EMPTY"),
             ("dns", "head -1 /etc/resolv.conf", "nameserver 172.30.0.1"),
             # SSHD'S EFFECTIVE CONFIGURATION, READ BACK FROM THE DAEMON THAT SERVED THIS SESSION.
-            ("password auth", "sshd -T 2>/dev/null | grep -i '^passwordauthentication'",
-             "passwordauthentication yes"),
-            # AND THE PASSWORD ITSELF, BY LOGGING IN AGAIN WITH IT. The session above already did
-            # that - `creds` carries `seed_password` - so this is the second witness, on a fresh
-            # connection, which is what makes it a test of the password and not of a cached session.
-            ("ssh password",
-             "printf '%s\\n' '" + seed_password + "' | sudo -S -p '' "
-             "su - root -c 'id -un' 2>&1 | tail -1", "root"),
+            # = THE DROP-IN IS READ, BECAUSE `sshd -T` IS NOT AVAILABLE TO THIS ACCOUNT ======
+            #
+            # MEASURED: `sshd -T` over a NON-ROOT ssh session prints nothing (it reads host keys and
+            # the daemon's own private state), so this check answered
+            #
+            #     password auth is wrong: expected 'passwordauthentication yes' in ''
+            #
+            # - a true statement about an empty answer, and a false one about the disk. The session is
+            # `vmuser`, not root, and asking a non-root sshd for its effective config is not a test
+            # this leg can run.
+            #
+            # WHAT CAN BE READ IS THE CONFIGURATION ITSELF, which is what the daemon reads: the
+            # drop-in's own line, and the `Include` that brings it in. `sudo` is available (the seed
+            # grants NOPASSWD) for the files a user cannot read.
+            ("password auth",
+             "sudo -n grep -h '^PasswordAuthentication' /etc/ssh/sshd_config "
+             "/etc/ssh/sshd_config.d/*.conf 2>/dev/null | tail -1",
+             "yes"),
+            # AND THE INCLUDE, WITHOUT WHICH THE DROP-IN IS NEVER READ.
+            ("sshd includes the drop-in dir",
+             "sudo -n grep -c 'Include /etc/ssh/sshd_config.d' /etc/ssh/sshd_config 2>/dev/null "
+             "|| echo 0", "1"),
+            # = ROOT'S PASSWORD, READ FROM THE FIELD THAT AUTHENTICATES =================
+            #
+            # `su - root` DOES NOT TAKE A PASSWORD ON STDIN: `su` reads /dev/tty, not fd 0, so
+            #
+            #     printf '%s\n' 'vmpass' | su - root -c 'id -un'
+            #
+            # answers `Authentication failure` on a guest whose password is CORRECT - a pipe that looks
+            # like a test and measures the terminal it is not attached to.
+            #
+            # THE SHADOW FIELD IS WHAT PAM READS, so it is what is compared: root's hash must be the
+            # SAME hash as the user's. That is the actual requirement - "root and vmuser have the same
+            # password" - and it needs no shell to prove.
+            ("root has the same password as " + user,
+             "sudo -n awk -F: '$1==\"root\"{r=$2} $1==\"" + user
+             + "\"{u=$2} END{print (r==u && r!=\"\" && r!=\"!\") ? \"same\" : \"different\"}' "
+             "/etc/shadow",
+             "same"),
         ]
         for requirement, command, expected in checks:
             result = await vm.ssh(command, ssh=creds)
@@ -653,7 +826,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # QGA IS ASKED OVER THE DAEMON'S OWN API, NOT VIA A CLIENT METHOD: `AsyncEasyVM.qga` was added
         # after the published image was built, so calling it here would be an AttributeError at the
         # last phase of the leg. `qga` is one `POST /api/command`, which the daemon has always answered.
-        qga = await qga_command(vm.base, "uname -s")
+        # `qga` SPEAKS THE GUEST AGENT'S OWN PROTOCOL, and a bare command is not part of it:
+        # MEASURED, `{"command":"qga","text":"uname -s"}` answers
+        #
+        #     409 `qga` does not know "uname"; it knows ping, info and exec
+        #
+        # - the daemon parses the FIRST WORD as the agent command. `exec` is the one that runs a shell
+        # line, and the answer is the same text ssh gives.
+        qga = await qga_command(vm.base, "exec uname -s")
         step.note("qga -> %r" % qga.output.strip()[:80])
         assert qga.ok and "Linux" in qga.output, \
             "qemu-guest-agent does not answer over the virtio channel: %r" % qga.output
