@@ -87,26 +87,26 @@ PAGE_RECT = (0, 200, 1900, 620)
 # right answer is not a looser threshold but a region the locale does not touch.
 #
 # THE SIDEBAR IS THAT REGION. It names the step and highlights it, it is not scrolled, and over
-# (0,60)-(200,620) the summary page differs from EVERY other page by 0.141 or more.
+# = SUMMARY AND THE CONFIRMATION ARE TOLD APART BY ONE RECTANGLE, NOT BY THE ORDER ==========
 #
-# IT DOES NOT TELL SUMMARY FROM THE CONFIRMATION, and the measurement says why: the confirmation is
-# a MODAL DRAWN ON TOP OF THE SUMMARY PAGE, so outside the dialog the two frames are the same
-# picture and compare at 0.0000. THAT IS FINE HERE BECAUSE OF THE ORDER: summary is waited for
-# BEFORE `Install` is pressed, and the dialog cannot exist until it is. The confirmation is then
-# recognised over ITS OWN box, where it differs from the summary beneath it by 0.0579.
-SUMMARY_RECT = (0, 60, 200, 620)
-
-# AND THE CONFIRMATION IS COMPARED OVER THE DIALOG'S OWN BOX.
+# `SUMMARY_RECT` used to be (0,60)-(200,620) - the LEFT 200 PIXELS OF THE SCREEN, the sidebar -
+# and that made the two pages INDISTINGUISHABLE: MEASURED on this leg's own pictures, a
+# confirmation frame scores 0.0000 as `summary` over that strip, because the sidebar is identical
+# on both. It only worked because summary is waited for BEFORE `Install` is pressed, so the dialog
+# cannot exist yet. That is an ORDER that happens to save it, not a measurement - and a re-cut of
+# the pictures is exactly the kind of change that can move under such an assumption.
 #
-# MEASURED on run 46319596293: summary passed (the sidebar rule fixed it) and the confirmation then
-# sat at 0.0256. The dialog covers a small rectangle in the middle of the summary page, so a
-# comparison over anything wider is dominated by the PAGE BENEATH IT - and that page carries the
-# same Japanese locale line the summary did.
+# MEASURED over (680,400)-(1820,1080) - the wizard's content below its header, the full width of
+# the dialog - BOTH pages are 0.0000 from themselves and no closer than 0.0478 to any other page:
 #
-# Over the dialog's own box, (700,410)-(1200,552), the confirmation differs from every other page by
-# 0.105 or more, and from the summary beneath it by 0.3035 - because inside that box, the dialog is
-# all there is.
-CONFIRM_RECT = (700, 410, 1200, 552)
+#     summary   nearest  users   0.0478
+#     confirm   nearest  summary 0.0566
+#
+# and every pair of the nine pages is at least 0.0254 apart over the plain PAGE_RECT. So the two
+# share this rectangle and the order is no longer load-bearing.
+CONTENT_RECT = (680, 400, 1820, 1080)
+SUMMARY_RECT = CONTENT_RECT
+CONFIRM_RECT = CONTENT_RECT
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
