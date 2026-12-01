@@ -46,7 +46,7 @@ workarounds can be deleted rather than maintained.
 1  A leg's recording is the artifact `linux-<distro>-install-video`, which contains the mp4 plus
    any frames the run saved. DOWNLOAD IT THROUGH THE PROXY:
 
-       export https_proxy=http://mihomo.develop.svc.cluster.local:7890
+       export https_proxy=http://mihomo.infra.svc.cluster.local:7890
 
    WITHOUT THAT THE ZIP TRUNCATES AT ~1.4 MB OFTEN 3-5 MB AND CANNOT BE OPENED. Every round that
    reasoned about a picture it had not actually opened was a round wasted.
