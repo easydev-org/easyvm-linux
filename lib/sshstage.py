@@ -313,6 +313,41 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
     if not disk.exists():
         raise SystemExit("no disk at %s - the pull step must have unpacked it from the tag" % disk)
 
+    # = A DISK THAT IS STILL A ZSTD STREAM IS NOT A DISK, AND THIS UNPACKS IT HERE =========
+    #
+    # MEASURED on anduinos/cachyos/manjaro in CI (run at 93cca19), with the magic-number check the
+    # pull step had just gained:
+    #
+    #     disk.raw: 28b52ffd (2859660055 bytes)
+    #     ##[error]disk.raw IS STILL ZSTD-COMPRESSED
+    #
+    # `28b52ffd` is zstd's magic, and a disk starts with a GPT header - so the firmware was handed a
+    # compressed stream and answered `BdsDxe: No bootable option or device was found`. THE SAME TAG,
+    # THE SAME CLIENT IMAGE AND THE SAME `pull` CALL unpack to 137438953472 bytes in the sandbox pod,
+    # so the difference is in that job rather than in the file.
+    #
+    # THIS CHECK IS HERE BECAUSE THE STAGE MUST NOT DEPEND ON WHY. It is four bytes and one `zstd -d`;
+    # a leg that boots a disk whose first bytes say `28b52ffd` can only fail, and failing HERE names
+    # the cause instead of leaving a firmware message to be interpreted.
+    with open(disk, "rb") as f:
+        magic = f.read(4)
+    if magic == b"\x28\xb5\x2f\xfd":
+        import shutil
+        import subprocess
+        zstd = shutil.which("zstd")
+        if zstd is None:
+            raise SystemExit("%s is a zstd stream (magic 28b52ffd) and there is no `zstd` to unpack "
+                             "it. The pull step wrote the compressed bytes." % disk)
+        say("%s is still a zstd stream; unpacking it here (the pull step did not)" % disk.name)
+        tmp = disk.with_suffix(disk.suffix + ".unzstd")
+        proc = subprocess.run([zstd, "-d", "-q", "-f", "--sparse", str(disk), "-o", str(tmp)],
+                              capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise SystemExit("zstd could not unpack %s: %s" % (disk, (proc.stderr or "")[:300]))
+        disk.unlink()
+        tmp.replace(disk)
+        say("%s unpacked: %d bytes" % (disk.name, disk.stat().st_size))
+
     out = work / os.environ.get("out", out_name)
     video = work / "ssh.mp4"
     user = os.environ.get("user", "vmuser")
