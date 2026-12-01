@@ -304,6 +304,10 @@ def install_sshd(opt: Options, tree: pathlib.Path) -> None:
     log("sshd is present (%d bytes)" % (tree / "usr/sbin/sshd").stat().st_size)
 
 
+def _chroot(tree: pathlib.Path, cmd: str, **kw):
+    return run(["chroot", str(tree), "/bin/sh", "-c", cmd], **kw)
+
+
 def configure_ssh_auth(tree: pathlib.Path) -> None:
     cfg = tree / "etc/ssh/sshd_config"
     dropin_dir = tree / "etc/ssh/sshd_config.d"
@@ -314,7 +318,24 @@ def configure_ssh_auth(tree: pathlib.Path) -> None:
         write(cfg, "Include /etc/ssh/sshd_config.d/*.conf\n" + body)
     write(dropin_dir / "99-easyvm.conf",
           "PasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM yes\n")
-    log("sshd: password authentication on, no key required")
+
+    # = AND THE GUEST'S OWN `sshd -T` IS ASKED, NOT ASSUMED =============================
+    #
+    # A drop-in is only real if sshd READS it: an `Include` that sorts after a later `Match`, a
+    # `PasswordAuthentication no` in the base file, or a distro default can each win. `sshd -T`
+    # prints the effective configuration, so the two lines that matter are read back from the
+    # daemon that will actually serve the connection.
+    #
+    # MEASURED need: the ubuntu-ssh run answered "unable to authenticate, attempted methods
+    # [none password]" - the server did not offer a password method - and nothing in the seed
+    # checked that it would.
+    probe = _chroot(tree, "sshd -T 2>/dev/null | grep -E '^(passwordauthentication|usepam) '",
+                    check=False, env=chroot_env())
+    eff = ((probe.stdout or "") + (probe.stderr or "")).lower()
+    log("sshd effective: %s" % eff.replace("\n", " | ").strip())
+    if "passwordauthentication yes" not in eff:
+        raise SystemExit("[seed] sshd will NOT accept a password (sshd -T: %r) - the drop-in is "
+                         "not being read" % eff.strip()[:200])
 
 
 def configure_system(opt: Options, tree: pathlib.Path) -> None:
@@ -410,33 +431,66 @@ def _set_kv(text: str, key: str, value: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _verify_password(tree: pathlib.Path, user: str, password: str) -> bool:
+    """Prove the password AUTHENTICATES, inside the chroot, with the guest's own tools.
+
+    = MEASURED: WRITING /etc/shadow IS NOT THE SAME AS A PASSWORD THAT WORKS ===========
+
+    On ubuntu-ssh run 46626221572 the seed reported "the same password is set for root and vmuser"
+    and the guest's sshd then answered
+
+        ssh: handshake failed: ssh: unable to authenticate, attempted methods [none password]
+
+    so the account did not accept it. Writing a line into /etc/shadow cannot tell you whether the
+    hash PAM will read is the one you wrote - and the only honest check is to make PAM read it.
+
+    `chpasswd` IS THE GUEST'S OWN TOOL and writes the hash THE GUEST CAN VERIFY; `su` then asks PAM
+    the same question sshd will. Doing both INSIDE THE CHROOT means a wrong password fails here,
+    in seconds, instead of after a boot and an ssh handshake.
+    """
+    # 1) `su` from another user to `user`, feeding the password on stdin. `-c true` means no shell
+    #    got a chance to do anything - only the PAM password question is answered.
+    r = _chroot(tree, "printf '%%s\\n' '%s' | su - %s -c true 2>&1" % (password, user),
+               check=False, env=chroot_env())
+    out = (r.stdout or "") + (r.stderr or "")
+    ok = r.returncode == 0 and "Authentication failure" not in out and "incorrect" not in out.lower()
+    if not ok:
+        log("  password check for %s FAILED: %s" % (user, out.strip()[:160]))
+    return ok
+
+
 def configure_account(opt: Options, tree: pathlib.Path) -> None:
-    shadow = tree / "etc/shadow"
-    if not shadow.exists():
+    if not (tree / "etc/shadow").exists():
         log("WARNING: no /etc/shadow; passwords left as the installer set them")
         return
-    h = run(["openssl", "passwd", "-6", opt.password], check=False)
-    hashed = h.stdout.strip()
-    if not hashed:
-        log("WARNING: could not hash the password; passwords unchanged")
-        return
-    lines = shadow.read_text(errors="replace").splitlines()
-    out, seen = [], set()
-    for ln in lines:
-        f = ln.split(":")
-        if f and f[0] in ("root", opt.user):
-            f[1] = hashed
-            seen.add(f[0])
-            ln = ":".join(f)
-        out.append(ln)
-    for name in ("root", opt.user):
-        if name not in seen:
-            out.append("%s:%s:19000:0:99999:7:::" % (name, hashed))
-    write(shadow, "\n".join(out) + "\n")
-    log("the same password is set for root and %s" % opt.user)
+
+    # = THE PASSWORD IS SET WITH THE GUEST'S OWN TOOL, THEN PROVED =====================
+    #
+    # `chpasswd` is what a running system uses; it writes the hash `pam_unix` will read, with the
+    # guest's own crypt method. MEASURED on ubuntu-ssh run 46626221572 that hand-writing a
+    # `openssl passwd -6` line into /etc/shadow reported success and produced an account sshd
+    # refused - so the write is not the evidence, the LOGIN is.
+    for user in ("root", opt.user):
+        r = _chroot(tree, "printf '%%s:%%s\\n' '%s' '%s' | chpasswd 2>&1"
+                   % (user, opt.password), check=False, env=chroot_env())
+        out = (r.stdout or "").strip() + (r.stderr or "").strip()
+        if out:
+            log("  chpasswd %s: %s" % (user, out[:120]))
+        if not _verify_password(tree, user, opt.password):
+            raise SystemExit("[seed] %s's password does not authenticate after chpasswd - refusing "
+                             "to publish a disk whose account cannot log in" % user)
+    log("the same password is set for root and %s, and BOTH LOG IN in the chroot" % opt.user)
 
     write(tree / "etc/sudoers.d/90-easyvm",
           "%s ALL=(ALL) NOPASSWD: ALL\n" % opt.user, mode=0o440)
+    # AND SUDO IS PROVED, NOT ASSUMED: the drop-in is only real if the guest's sudo reads it.
+    r = _chroot(tree, "su - %s -c 'sudo -n true' 2>&1" % opt.user, check=False, env=chroot_env())
+    if r.returncode != 0:
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        raise SystemExit("[seed] %s cannot sudo without a password (%s) - the drop-in is not "
+                         "being read" % (opt.user, out[:160]))
+    log("sudo without a password for %s, proved with `sudo -n true`" % opt.user)
+
     group = tree / "etc/group"
     if group.exists():
         g = group.read_text(errors="replace").splitlines()
@@ -449,7 +503,6 @@ def configure_account(opt: Options, tree: pathlib.Path) -> None:
                     f[3] = ",".join(members)
                     g[i] = ":".join(f)
         write(group, "\n".join(g) + "\n")
-    log("sudo without a password for %s" % opt.user)
 
 
 def drop_extra_users(opt: Options, tree: pathlib.Path) -> None:
