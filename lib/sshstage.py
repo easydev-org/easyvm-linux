@@ -266,7 +266,10 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # SO A HARMLESS CHARACTER GOES FIRST, and it is erased. `#` is a tty's own comment: `login`
         # reads the whole line, and a line of `#` is not a user name - so if the erase does NOT arrive
         # the login fails cleanly rather than trying to log in as `#vmuser`.
-        await vm.type("#", gap_ms=500)
+        # TWO characters, because MEASURED at nixos the loss ate the warm-up `#` AND still the `v`:
+        # the console swallows the first TWO events after focus arrives.
+        await vm.type("##", gap_ms=500)
+        await vm.key("backspace")
         await vm.key("backspace")
         await step.sleep(1)
         await vm.type(user, gap_ms=500)
@@ -275,11 +278,25 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         echo_text = await asyncio.to_thread(_text, await vm.screenshot())
         shown = echo_text.lower().rsplit("login", 1)[-1] if "login" in echo_text.lower() else ""
         if user.lower() not in shown and shown.strip():
-            step.note("the console received %r instead of %r; typing it again"
-                      % (shown.strip()[:30], user))
-            await vm.type(user, gap_ms=500)
-            await vm.key("ret")
-            await step.sleep(3)
+            # UP TO THREE RETRIES: MEASURED on nixos, the console swallowed the warm-up `#` AND the
+            # `v` of `vmuser` in the same attempt, so one retry is not a guarantee. Each retry gets
+            # its own warm-up, and a name that still arrives wrong falls through to the password -
+            # the marker test after the password is what decides, not this echo.
+            for _ in range(3):
+                step.note("the console received %r instead of %r; typing it again"
+                          % (shown.strip()[:30], user))
+                await vm.type("##", gap_ms=500)
+                await vm.key("backspace")
+                await vm.key("backspace")
+                await step.sleep(1)
+                await vm.type(user, gap_ms=500)
+                await vm.key("ret")
+                await step.sleep(3)
+                echo2 = await asyncio.to_thread(_text, await vm.screenshot())
+                shown2 = echo2.lower().rsplit("login", 1)[-1] if "login" in echo2.lower() else ""
+                if user.lower() in shown2:
+                    break
+                shown = shown2
         # THE PROMPT NEEDS A MOMENT BEFORE IT READS THE PASSWORD: a Return followed 2 s later by
         # keystrokes can arrive while `login` is still hashing, and those characters then land on
         # the NEXT prompt. 4 s is the round trip measured on this disk.
@@ -299,7 +316,8 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # THE SAME WARM-UP AS THE USER NAME, for the same measured reason: `umpass` lost its `v` at
         # 320 ms AND at 500, so the loss is at the START of the burst rather than in the gaps. A
         # password with a dropped character is indistinguishable from a wrong one.
-        await vm.type("#", gap_ms=500)
+        await vm.type("##", gap_ms=500)
+        await vm.key("backspace")
         await vm.key("backspace")
         await step.sleep(1)
         await vm.type(password, gap_ms=500)
