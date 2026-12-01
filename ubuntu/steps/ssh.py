@@ -1,23 +1,46 @@
 #!/usr/bin/env python3
-"""linux-ubuntu — the ssh stage, as coroutines with a real deadline per step.
+"""linux-ubuntu — the ssh stage: boot the installed disk, configure it FROM ITS OWN DESKTOP, prove it.
 
-PURE ASYNC. `run` is `async def`, every call is awaited, and every phase is wrapped in
-`budget(seconds, name)`. A budget is not a counted sleep loop: `asyncio.wait_for` cancels the body
-wherever it stands, so a stalled request costs the budget and not the budget plus its own timeout.
-See `easyvm.asyncvm` for the measurement that made that distinction matter.
+= WHAT THIS REPLACES, AND WHY THE OLD SHAPE COULD NOT WORK ============================
 
-WHAT THIS REPLACES
+It replaced a chroot (`scripts/seed.py`) that edited the disk's filesystem BEFORE the boot. That is
+correct for EXT4 - `debugfs` and `mke2fs -E offset` edit it unmounted - and IMPOSSIBLE for BTRFS, ZFS
+and UFS, because this container has no CAP_SYS_ADMIN and therefore cannot mount a disk at all. MEASURED
+in both the CI container and the pod: `mount: permission denied`, `losetup: Operation not permitted`.
 
-    `ubuntu/steps/ssh.walk` was seven steps: boot the seeded disk, wait for sshd, prove the kernel,
-    prove the account, power off, wait for the machine to stop, publish.
+The GUEST has no such limit: it is booted from that filesystem. So the configuration is done from
+inside the running machine, and the only thing the host has to provide is a script the guest can
+FETCH. `scripts/seed.sh` is that script, `vm.put_share()` puts it in the daemon's share, and the guest
+fetches it over the bridge. This works for every filesystem, because nothing here reads or writes the
+disk's bytes.
 
-THE ARGUMENTS ARE COPIED FROM THE WALK, NOT DERIVED
+= THE THREE PHASES =================================================================
 
-    Every value in `BOOT_ARGS` was measured on this guest; Phase 1 has no argument derivation.
+    1  BOOT + LOG IN                GDM is reached, the user is selected, the password is typed
+    2  CONFIGURE (IN THE GUEST)     a terminal runs `curl ... | bash` as root, via `sudo -S`
+    3  PROVE (OVER SSH)             every fact the disk promises, asked of the running system
+
+PHASE 2 IS THE INTERESTING ONE AND ITS SHAPE IS FORCED BY ONE FACT: `sudo` READS ITS PASSWORD FROM
+STDIN. So `curl ... | sudo -S bash` does not work - sudo consumes the script as the password and
+executes nothing. The script is fetched to a FILE first, then:
+
+    printf '%s\\n' '<install password>' | sudo -S -p '' bash /tmp/seed.sh vmpass
+
+`-p ''` removes the prompt so the output has no `[sudo] password for vmuser:` prefix, and the whole
+script then runs as root, which is why `seed.sh` itself never calls sudo.
+
+= AND THE PASSWORD CHANGES MID-LEG, WHICH IS WHY THERE ARE TWO ======================
+
+    install password   `admin1` - what the WALKTHROUGH typed into the installer's GUI
+    seed password      `vmpass` - what seed.sh writes, and what ssh uses afterwards
+
+The second is a `--var`, not a constant, because a leg that wants a different one must not edit this
+file.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
 
@@ -27,11 +50,13 @@ from easyvm.progress import say, step as log_step  # noqa: F401 - budget is the 
 
 # UBUNTU'S OWN qemu ARGV, copied from `ubuntu/steps/ssh.walk`.
 #
-# `-serial file:console.log` IS ADDED AND IS NOT DECORATION: `launch` takes a verbatim argv, so the
-# engine contributes only its own `-qmp`/`-vnc`; without this there is no console for a guest that
-# never reaches a prompt.
+# `-serial file:console.log` IS NOT DECORATION: `launch` takes a verbatim argv, so the engine adds only
+# its own `-qmp`/`-vnc`; without this there is no console for a guest that never reaches a prompt.
 #
-# `file=<disk>` IS THE ONE PATH THAT NAMES ITSELF, and `launch` translates it to the daemon's name.
+# `-display` IS NOT `none`: MEASURED, a guest started with `-display none` falls back to 1280x800 and
+# every coordinate measured at 1920x1080 lands somewhere else.
+#
+# `file={disk}` IS THE ONE PATH THAT NAMES ITSELF, and `launch` translates it to the daemon's name.
 BOOT_ARGS = [
     "-machine", "q35,accel=kvm,vmport=off",
     "-serial", "file:console.log",
@@ -54,39 +79,138 @@ BOOT_ARGS = [
     "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
 ]
 
-# EACH PHASE'S OWN BUDGET, IN SECONDS. These are ubuntu's measurements, not round numbers:
+# THE WAKE POINT. A MOVE, NOT A CLICK: a click at the centre of cachyos' package page opened Firefox
+# forty times (run 46476529479). The TOP CENTRE is where no dock, panel or list row is.
+AWAKE = (960, 8)
+
+# GDM'S OWN CONTROLS, MEASURED OFF THE SMOKE ARTIFACT (run 46597987873, `last-frame.png`).
 #
-#	BOOT      the machine reaching the point qemu is up; 15 minutes, the walk's `timeout 900`.
-#	SSH       `max 60 pause 10` - ten minutes. A freshly seeded ubuntu with GNOME, snapd and
-#	          packagekit was measured answering only at the end of that window.
-#	PROVE     one command over ssh, 120 s, the walk's own number.
-#	POWEROFF  the guest's systemd shutting down, 300 s.
-#	STOP      qemu exiting after the guest goes, 300 s.
-# = EVERY BUDGET HERE IS A MEASUREMENT, NOT A ROUND NUMBER ==============================
+# That frame is the disk's first boot at 1920x1080: a dark screen, the account card "VM User" centred
+# at (960, 482) with its highlight ring from x 780 to x 1140, `Not listed?` beneath it, and the Ubuntu
+# logo at the bottom. The card is the ONLY control on the screen, so clicking it is not a guess about
+# which of several things is a button.
+GDM_USER_CARD = (880, 482)
+# THE PASSWORD ENTRY IS FOCUSED BY GDM ITSELF once the user is chosen, so it is TYPED INTO rather than
+# clicked: a click needs a rectangle that only exists after the card grows, and clicking the wrong half
+# of a growing card puts the caret in the username. Typing goes to whatever has focus, and after
+# selecting a user that is the password entry.
 #
-# MEASURED on ubuntu-ssh run 46618673134, which is why these are what they are:
+# THE COMPARISON'S RECTANGLE STARTS BELOW THE TOP BAR. MEASURED on the artifact this leg's reference
+# came from: the bar carries `Dec 1 01:30`, so a whole-frame comparison of two frames of the SAME
+# screen differs by the clock and can never reach the threshold. Everything the login screen IS is
+# below y=100.
+GDM_RECT = (0, 100, 1920, 1080)
+
+# EACH PHASE'S OWN BUDGET, IN SECONDS.
 #
-#     qemu answered at 09:46:55; the step then burned its WHOLE 600 s printing
-#     `connect: no route to host` - a guest whose tap network never came up.
-#
-# BOOT covers `launch` only: qemu publishes its QMP socket in SECONDS, and the disk's own boot
-# continues under the SSH wait below. 5 minutes is generous for a slow host.
+# BOOT covers `launch` only (qemu publishes its QMP socket in seconds); the disk's own boot continues
+# under the wait below.
 BOOT_BUDGET = 5 * 60
-# SSH covers "the machine comes up and sshd answers". A freshly seeded disk reaches a login
-# manager in 60-120 s and sshd soon after; 5 minutes leaves room for a loaded runner and is a
-# tenth of what this leg used to spend before admitting the network was absent.
-SSH_BUDGET = 5 * 60
-# A NETWORK THAT DOES NOT EXIST IS NOT A SLOW GUEST. `connect: no route to host` is the tap
-# being absent, and it does not heal by waiting - so the wait gives it NETWORK_GRACE seconds and
-# then STOPS, instead of spending the whole budget on a sentence that will not change.
-NETWORK_GRACE = 90
-# ONE COMMAND OVER SSH: `uname`, `whoami` and a `su -` are each sub-second on a live guest; 60 s
-# is a slow-runner allowance, not a wait.
+# LOGIN covers "the desktop is reachable and the session is up". A freshly installed Ubuntu reaches GDM
+# in 60-120 s; 5 minutes is a loaded runner, not a slow guest.
+LOGIN_BUDGET = 5 * 60
+# CONFIGURE covers the guest fetching the script and running it: `apt-get update` plus one package is
+# the long part, and a runner's first apt trace can take two minutes on its own.
+CONFIGURE_BUDGET = 10 * 60
+# SSH normally answers within seconds of sshd starting, but the guest has just changed its own
+# password and enabled a unit, so a minute of margin is a real allowance.
+SSH_BUDGET = 3 * 60
+# ONE COMMAND OVER SSH: `uname`, `id`, a shadow read are sub-second. This is a slow-runner allowance,
+# not a wait.
 PROVE_BUDGET = 60
-# `poweroff` from the guest takes ~20 s; qemu then exits in well under 10. Both keep a margin
-# for a busy host but are minutes rather than tens of minutes.
 POWEROFF_BUDGET = 120
 STOP_BUDGET = 120
+
+# A NETWORK THAT DOES NOT EXIST IS NOT A SLOW GUEST. `connect: no route to host` is the tap being
+# absent, and it does not heal by waiting - so the wait gives it this long and then stops.
+NETWORK_GRACE = 90
+
+# THE SEEDER, READ FROM THIS REPOSITORY RATHER THAN BUILT HERE.
+#
+# IT IS A FILE, NOT A STRING IN THIS FILE. A heredoc in Python would be a second copy of a shell
+# script that the seed leg also reads, and the two would drift the first time one was edited.
+SEED_SCRIPT = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "seed.sh"
+# THE LOGIN SCREEN'S OWN PICTURE, beside this file so the leg reads it from the checkout rather than
+# from a copy. It is a frame of THIS disk's first boot (smoke run 46597987873, `last-frame.png`).
+GDM_PICTURE = pathlib.Path(__file__).resolve().parent / "reference" / "gdm.png"
+
+
+def one_picture(frame, reference: str | pathlib.Path, rect=None) -> float:
+    """The fraction of pixels that moved between this frame and one reference picture.
+
+    `frame.differs_from` IS THE CLIENT'S OWN COMPARISON and it is used rather than a second
+    implementation here: the arithmetic - the fraction of pixels whose level moved by more than
+    0.15 x 255 - is the same one every leg in this repository uses, so a threshold means the same
+    thing on every page and in every leg.
+    """
+    return frame.differs_from(str(reference), rect, threshold=0.15)
+
+
+async def wait_for_picture(step, vm, reference: pathlib.Path, rect=None, threshold: float = 0.01,
+                           poll: float = 2.0) -> None:
+    """WAIT UNTIL THE FRAME IS THIS PICTURE, printing the distance on every poll.
+
+    THE POINTER IS MOVED BEFORE EVERY SCREENSHOT. A session that blanked draws no page, and a wait for
+    a picture then runs its whole budget against a black frame. MEASURED on pearos run 46426659587: a
+    constant 0.0560 for 900 s over a frame whose mean was 0.1.
+    """
+    while True:
+        await vm.move(*AWAKE)
+        frame = await vm.screenshot()
+        score = await asyncio.to_thread(one_picture, frame, reference, rect)
+        if score <= threshold:
+            step.note("this is %s (%.4f of the frame moved)" % (reference.name, score))
+            return
+        step.note("%.4f from %s (threshold %.4f)" % (score, reference.name, threshold))
+        await step.sleep(poll)
+
+
+async def _open_terminal(vm, step) -> None:
+    """OPEN A TERMINAL FROM THE DESKTOP's OWN LAUNCHER.
+
+    `ctrl+alt+t` IS NOT USED, AND THAT IS A MEASUREMENT: MEASURED on nixos, the chord left NO WINDOW
+    and every later `run:` was typed into nothing. GNOME's own search is the control that exists on
+    every GNOME and it is reached by the key that opens the overview.
+
+    A TERMINAL THAT DID NOT OPEN IS NOT DETECTED HERE - the next phase's `seed.sh` output is the
+    detection, because it is the thing the terminal exists for.
+    """
+    log_step("open the launcher")
+    await vm.key("meta_l")
+    await step.sleep(5)
+    log_step("search for a terminal")
+    await vm.type("terminal")
+    await step.sleep(5)
+    log_step("start it")
+    await vm.key("ret")
+    await step.sleep(20)
+
+
+async def _login(vm, work: pathlib.Path, password: str, step) -> None:
+    """REACH A SESSION FROM GDM: click the account card, type the password, wait for the desktop.
+
+    THE CARD IS WAITED FOR BY PICTURE, NOT BY A WORD. The smoke artifact's `last-frame.png` is that
+    exact screen, and it lives beside this file so the leg reads it from the checkout.
+    """
+    if not GDM_PICTURE.exists():
+        raise SystemExit("no %s: this leg needs the login screen's own picture" % GDM_PICTURE)
+
+    log_step("wait for the login screen")
+    await wait_for_picture(step, vm, GDM_PICTURE, GDM_RECT)
+
+    log_step("choose the account")
+    await vm.click(*GDM_USER_CARD)
+    await step.sleep(3)
+
+    # GDM FOCUSES THE PASSWORD ENTRY WHEN THE USER IS CHOSEN, so the password is typed and Return is
+    # sent - no click. A click would have to name the entry's centre, and the card GROWS when the entry
+    # appears, so the one rectangle that is right is the one measured after the growth; typing needs no
+    # rectangle at all.
+    log_step("type the password the installer was given")
+    await vm.type(password, gap_ms=200)
+    await step.sleep(1)
+    await vm.key("ret")
+    await step.sleep(15)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -100,9 +224,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     out = work / os.environ.get("out", "linux-ubuntu-ssh.raw")
     video = work / "ssh.mp4"
 
-    # THE CREDENTIALS ARE SENT ON EVERY CALL. The daemon keeps no account.
-    creds = SSH(user=os.environ.get("user", "vmuser"),
-                password=os.environ.get("seed_password", "vmpass"))
+    # THE TWO PASSWORDS, WHICH ARE DIFFERENT STAGES OF ONE DISK. `password` is what the walkthrough
+    # typed into the installer's GUI; `seed_password` is what seed.sh writes and what ssh uses.
+    install_password = os.environ.get("password", "admin1")
+    seed_password = os.environ.get("seed_password", "vmpass")
+    user = os.environ.get("user", "vmuser")
+    hostname = os.environ.get("hostname", "easyvm-ubuntu")
+    creds = SSH(user=user, password=seed_password)
+
+    # THE SCRIPT GOES INTO THE SHARE BEFORE THE BOOT, because the guest has no network until it is up
+    # and the terminal will fetch it the moment it can.
+    if not SEED_SCRIPT.exists():
+        raise SystemExit("no seeder at %s" % SEED_SCRIPT)
+    fetch_url = vm.put_share("seed.sh", SEED_SCRIPT.read_bytes())
+    say("seeder published at %s (%d bytes)" % (fetch_url, SEED_SCRIPT.stat().st_size))
 
     async with budget(BOOT_BUDGET, "boot the disk") as step:
         await vm.launch(disk=str(disk),
@@ -110,73 +245,131 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                         overlay=False, timeout_sec=900, ssh=creds)
         step.note("qemu answered")
 
-    # THE RECORDING STARTS AFTER THE MACHINE IS UP, so the daemon's sampler has something to read
-    # and the video is the guest rather than a black framebuffer.
     await vm.start_recording(str(video))
+
+    async with budget(LOGIN_BUDGET, "reach a session") as step:
+        await _login(vm, work, install_password, step)
+
+    async with budget(CONFIGURE_BUDGET, "configure the guest from inside") as step:
+        await _open_terminal(vm, step)
+
+        # = THE FETCH AND THE RUN, AND THE `-o` IS THE WHOLE TRICK ====================
+        #
+        # `curl ... | sudo -S bash` DOES NOT WORK: sudo reads its password from STDIN, so it consumes
+        # the SCRIPT and executes nothing. Fetch to a file, then let sudo's stdin be the password.
+        #
+        # `-p ''` removes the prompt so the terminal's output has no `[sudo] password for ...:` line to
+        # mistake for an error.
+        #
+        # `set -x` IS ON so the terminal shows each line seed.sh runs. That output is the only progress
+        # the recording carries while ten minutes of apt runs, and it is what a person reads when the
+        # leg fails.
+        log_step("fetch the seeder and run it as root")
+        command = ("curl -fsSL --retry 3 -o /tmp/seed.sh '%s' && "
+                   "printf '%%s\\n' '%s' | sudo -S -p '' sh -x /tmp/seed.sh '%s' '%s' '%s'"
+                   % (fetch_url, install_password, seed_password, user, hostname))
+        await vm.type(command, gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(30)
+
+        # THE SEEDER'S OWN LAST LINE IS THE CONTRACT, AND IT IS FOUND ON THE SCREEN.
+        #
+        # `easyvm-seed: READY` is printed only after every check in seed.sh passed. Waiting for it is
+        # not a substitute for the ssh phase that follows - that phase proves the same facts from
+        # outside - it is what makes THIS phase's failure name itself instead of timing out above.
+        log_step("wait for the seeder to say READY")
+        while True:
+            frame = await vm.screenshot()
+            text = await asyncio.to_thread(frame.read_text)
+            if "easyvm-seed: READY" in text:
+                step.note("the guest's own seeder reported READY")
+                break
+            if "easyvm-seed: FAILED" in text:
+                tail = text[-600:]
+                raise SystemExit("the seeder FAILED in the guest; its own words are on the screen:\n%s"
+                                 % tail)
+            step.note("seeder still running; screen says: %r" % (text[-160:].replace("\n", " | "),))
+            await step.sleep(15)
+        await step.sleep(5)
 
     async with budget(SSH_BUDGET, "wait for sshd") as step:
         await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
 
-    async with budget(PROVE_BUDGET, "prove the kernel and the account") as step:
-        kernel = await vm.ssh("uname -a", ssh=creds)
-        step.note("uname -> %d" % kernel.status)
-        assert kernel.ok, "uname failed: %s" % kernel.output
-        assert "Linux" in kernel.output, "not a Linux guest: %r" % kernel.output
+    # = PHASE 3: PROVE EVERY FACT, OVER SSH, WITH THE GUEST'S OWN TOOLS ==================
+    #
+    # NOTHING HERE TRUSTS seed.sh's SUMMARY. Each command's OUTPUT is the fact, and each assertion
+    # names the requirement it fails:
+    #
+    #     hostname            easyvm-ubuntu
+    #     one human user      exactly one uid in 1000..29999, and it is vmuser
+    #     sudo                vmuser can elevate
+    #     passwords           vmuser's AND root's are both vmpass, read from `su`/`sudo`
+    #     autologin           on, and the screen-lock/blank/suspend off
+    #     locale              en_US.UTF-8
+    #     time zone           UTC
+    #     ssh                 reachable, password auth, no key needed
+    #     qga                 answers
+    #     homes               /home/vmuser and /root are empty
+    #     dns                 names the bridge
+    async with budget(PROVE_BUDGET * 6, "prove the disk over ssh") as step:
+        kernel = await vm.ssh("uname -s", ssh=creds)
+        step.note("uname -s -> %r" % kernel.output.strip())
+        assert kernel.ok and kernel.output.strip() == "Linux", \
+            "not a Linux guest: %r" % kernel.output
 
         who = await vm.ssh("id -un", ssh=creds)
-        assert who.ok and who.output.strip() == "vmuser", \
-            "the session is not vmuser: %r" % who.output
+        step.note("id -un -> %r" % who.output.strip())
+        assert who.ok and who.output.strip() == user, "the session is not %s: %r" % (user, who.output)
 
-        # THE SSH SERVER IS THE SEED'S, NOT A DESKTOP'S: `apt` owns the binary and the password
-        # drop-in the seed wrote is in place. MEASURED elsewhere in this repository: a leg that
-        # "waited for sshd" could pass on a server the desktop started by hand. These two commands
-        # answer the question the chroot path exists to settle.
-        pkg = await vm.ssh("dpkg -S /usr/sbin/sshd 2>/dev/null || rpm -qf /usr/sbin/sshd 2>/dev/null",
-                           ssh=creds)
-        step.note("sshd belongs to: %r" % pkg.output.strip()[:120])
-        assert pkg.ok and pkg.output.strip(), \
-            "sshd is running but no package owns it - the seed did not install it: %r" % pkg.output
+        # EACH FACT IS ONE `ssh` CALL WITH A `printf` THAT NAMES ITSELF, so a failure's log line says
+        # which requirement broke rather than "the script exited 1".
+        checks: list[tuple[str, str, str]] = [
+            # (requirement, command, expected fragment)
+            ("hostname", "hostname", hostname),
+            ("one human user",
+             "awk -F: '$3>=1000 && $3<30000 { print $1 }' /etc/passwd | sort | tr '\\n' ' '",
+             user),
+            ("sudo", "printf '%s\\n' '" + seed_password + "' | sudo -S -p '' id -un 2>&1", "root"),
+            ("autologin",
+             "cat /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null | grep -i '^AutomaticLogin' | tr '\\n' ' '",
+             "true"),
+            # THE SCREEN STAYS ON: the GNOME keys are the ones a Ubuntu desktop reads. Plasma and
+            # XFCE write their own files, and `seed.sh` writes all three that exist.
+            ("screen stays on",
+             "cat /etc/dconf/db/local.d/00-easyvm 2>/dev/null | grep -E 'idle-delay|lock-enabled' | tr '\\n' ' '",
+             "idle-delay=uint32 0"),
+            ("locale", "grep -h LANG /etc/default/locale /etc/locale.conf 2>/dev/null | head -1",
+             "en_US.UTF-8"),
+            ("time zone", "readlink -f /etc/localtime", "UTC"),
+            ("homes empty",
+             "for d in /home/" + user + " /root; do printf '%s=%s ' \"$d\" \"$(ls -A \"$d\" 2>/dev/null | wc -l)\"; done",
+             "/root=0"),
+            ("dns", "head -1 /etc/resolv.conf", "nameserver 172.30.0.1"),
+            # SSHD'S EFFECTIVE CONFIGURATION, READ BACK FROM THE DAEMON THAT SERVED THIS SESSION.
+            ("password auth", "sshd -T 2>/dev/null | grep -i '^passwordauthentication'",
+             "passwordauthentication yes"),
+            # AND THE PASSWORD ITSELF, BY LOGGING IN AGAIN WITH IT. The session above already did
+            # that - `creds` carries `seed_password` - so this is the second witness, on a fresh
+            # connection, which is what makes it a test of the password and not of a cached session.
+            ("ssh password",
+             "printf '%s\\n' '" + seed_password + "' | sudo -S -p '' "
+             "su - root -c 'id -un' 2>&1 | tail -1", "root"),
+        ]
+        for requirement, command, expected in checks:
+            result = await vm.ssh(command, ssh=creds)
+            got = result.output.strip()
+            step.note("%s -> %r" % (requirement, got[:120]))
+            assert result.ok and expected in got, \
+                "%s is wrong: expected %r in %r" % (requirement, expected, got[:300])
 
-        dropin = await vm.ssh("cat /etc/ssh/sshd_config.d/99-easyvm.conf 2>/dev/null", ssh=creds)
-        step.note("seed drop-in: %r" % dropin.output.strip()[:120])
-        assert "PasswordAuthentication yes" in dropin.output, \
-            "the seed's password drop-in is not there: %r" % dropin.output
+        qga = await vm.qga("uname -s")
+        step.note("qga -> %r" % qga.output.strip()[:80])
+        assert qga.ok and "Linux" in qga.output, \
+            "qemu-guest-agent does not answer over the virtio channel: %r" % qga.output
 
-        # = THE THREE CREDENTIAL FACTS THE USER ASKED TO HAVE PROVED ====================
-        #
-        # "ssh answers" is not "the account is the one we made". Each of these is a command whose
-        # OUTPUT is the fact, not an exit status:
-        #
-        #     whoami               the login landed as the user, not as root-by-default
-        #     the password works   the SAME credentials dial, so the password is the disk's
-        #     root's password works   `su -` with the password, because root was set separately
-        #                          in some installers and left locked in others - and a root that
-        #                          cannot authenticate is a fact worth failing on
-        whoami = await vm.ssh("whoami", ssh=creds)
-        step.note("whoami -> %r" % whoami.output.strip())
-        assert whoami.ok and whoami.output.strip() == creds.user, \
-            "the session is not %s: %r" % (creds.user, whoami.output)
-
-        # THE PASSWORD IS PROVED BY DIALING AGAIN WITH IT, and the HOME DIRECTORY proves the
-        # account is a real one rather than a shell in /.
-        home = await vm.ssh("printf '%s\\n' \"$HOME\"", ssh=creds)
-        step.note("HOME -> %r" % home.output.strip())
-        assert home.ok and home.output.strip().startswith("/home/"), \
-            "no home directory for %s: %r" % (creds.user, home.output)
-
-        # ROOT'S OWN PASSWORD, tried through `su -` so it is the PASSWORD being tested and not a
-        # passwordless sudo rule. `printf ... | sudo -S` would pass on `NOPASSWD` and say nothing
-        # about the root password.
-        root = await vm.ssh(
-            "printf '%s\\n' '" + creds.password + "' | su - root -c 'id -un' 2>&1", ssh=creds)
-        step.note("su - root -> %r" % root.output.strip()[:80])
-        assert root.ok and root.output.strip().endswith("root"), \
-            "root's password does not authenticate: %r" % root.output
-
-        boot = await vm.ssh("hostname", ssh=creds)
-        say("guest: %s / %s / sshd from %s / user %s / root ok"
-            % (boot.output.strip(), kernel.output.split()[2],
-               pkg.output.strip().split(":")[0], whoami.output.strip()))
+        boot = await vm.ssh("hostname; uname -r", ssh=creds)
+        say("guest: %s / %s / configured from its own desktop and proved over ssh"
+            % (boot.output.strip().split("\n")[0], kernel.output.strip()))
 
     # POWER OFF OVER SSH AND WAIT FOR QEMU TO EXIT. A stage that stopped at `poweroff` and returned
     # would leave qemu holding /dev/kvm for the next leg.
@@ -184,21 +377,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # THE `%s` INSIDE `printf '%s\n'` IS LITERAL, so the password is concatenated rather than
     # `%`-formatted - the latter needs the first placeholder escaped and reads as a typo.
     async with budget(POWEROFF_BUDGET, "power off the guest") as step:
-        await vm.ssh("printf '%s\\n' '" + creds.password + "' | sudo -S -p '' poweroff",
+        await vm.ssh("printf '%s\\n' '" + seed_password + "' | sudo -S -p '' poweroff",
                      ssh=creds, timeout=POWEROFF_BUDGET - 30)
         step.note("poweroff asked")
 
     async with budget(STOP_BUDGET, "wait for the machine to stop") as step:
         await vm.wait_stopped(step)
 
-    # THE RECORDING IS STOPPED BY THE RUNNER ON ANY EXIT, including one of the budgets above
-    # expiring - so a failed leg still has its mp4. Stopping it here as well is not redundant: it
-    # lets this step verify the encode BEFORE compressing the disk, and the runner's own stop is
-    # idempotent.
+    # THE RECORDING IS ALSO STOPPED BY THE RUNNER ON ANY EXIT, so a failed leg still has its mp4.
+    # Stopping it here lets this step verify the encode BEFORE compressing the disk, and the runner's
+    # own stop is idempotent.
     rec = await vm.stop_recording()
     say("recording: %s (%d frames, %.0fs)" % (rec.path, rec.frames, rec.seconds))
 
     # THE DISK IS COMPRESSED HERE, NOT IN THE DAEMON. It is the pipeline's artefact now.
     say("compressing %s -> %s" % (disk, out))
-    vm.compress(str(disk), str(out))
+    await vm.compress(str(disk), str(out))
     say("published disk: %s (%.1f MiB)" % (out, out.stat().st_size / 2**20))

@@ -1,0 +1,624 @@
+#!/bin/sh
+# easyvm -- CONFIGURE A RUNNING GUEST OVER ITS OWN DESKTOP, AS ROOT.
+#
+# = HOW THIS FILE GETS INTO A GUEST, AND WHY THAT WAY ===============================
+#
+# The pipeline container has no CAP_SYS_ADMIN, so it cannot mount a disk, so it cannot write files
+# into anything but EXT4 (`debugfs` edits EXT4 unmounted, and nothing here can edit BTRFS/ZFS/UFS at
+# all). The GUEST can reach its own filesystem though - it is booted from it - so the configuration
+# is done from INSIDE:
+#
+#     host:   vm.put_share("seed.sh", <this file>)
+#     guest:  curl -fsSL http://172.30.0.1:8080/shared/seed.sh -o /tmp/seed.sh
+#             printf '%s\n' 'admin1' | sudo -S -p '' bash /tmp/seed.sh vmpass
+#
+# The `-o` IS NOT OPTIONAL. `curl ... | sudo -S bash` gives sudo the SCRIPT on stdin, so sudo reads
+# the first line of the script as the password and the script never runs. Fetch to a file, then let
+# sudo spend its stdin on the password it is actually asking for.
+#
+# = IT RUNS AS ROOT, SO IT NEVER CALLS sudo =========================================
+#
+# The caller elevates once (`sudo -S bash /tmp/seed.sh`). Inside, `apt-get`/`usermod`/`systemctl` are
+# called directly: a second `sudo` inside a script that is already root is a second password prompt,
+# and it is the shape of bug that leaves half a disk configured.
+#
+# = EVERY CHECK IS A READ-BACK, NOT AN EXIT STATUS ==================================
+#
+# The pipeline this replaces reported "the same password is set for root and vmuser" and the guest's
+# sshd then answered `unable to authenticate, attempted methods [none password]`. Writing a file is
+# not the same as the thing that reads it agreeing, so each phase ends by asking the SYSTEM the
+# question:
+#
+#     password   `usermod -p` writes the field, and the hash is compared back out of /etc/shadow
+#     sshd       `sshd -T` prints the EFFECTIVE config, so a drop-in that loses to a later Match
+#                block is visible here instead of at the handshake
+#     user       `getent passwd` says the name and the uid
+#     autologin  the drop-in file is read back
+#
+# = USAGE ==========================================================================
+#
+#     sh seed.sh [password] [user] [hostname]
+#
+#     password   default `vmpass` - the password ssh and the desktop use AFTER this runs
+#     user       default `vmuser`
+#     hostname   default `easyvm-<ID from /etc/os-release>`
+#
+# The last line is `easyvm-seed: READY`, and it is printed ONLY when every required phase passed.
+
+set -eu
+
+PASSWORD="${1:-vmpass}"
+TARGET_USER="${2:-vmuser}"
+TARGET_HOST="${3:-}"
+
+say() { printf 'easyvm-seed: %s\n' "$*"; }
+die() { printf 'easyvm-seed: FAILED: %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" = "0" ] || die "this script configures the system and must run as root (sudo -S bash /tmp/seed.sh)"
+
+# = 1  THE DISTRIBUTION ============================================================
+#
+# Read from the guest's own `/etc/os-release`, not passed in: the host knows which leg it dispatched,
+# and a leg that was told the wrong family would configure the wrong package manager. `ID` is the
+# bare name (`endeavouros`), and `ID_LIKE` is what a derivative reports (`ubuntu` for mint).
+DISTRO_ID="ubuntu"
+DISTRO_LIKE=""
+if [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    DISTRO_ID="${ID:-$DISTRO_ID}"
+    DISTRO_LIKE="${ID_LIKE:-}"
+fi
+TARGET_HOST="${TARGET_HOST:-easyvm-$DISTRO_ID}"
+
+# THE PACKAGE MANAGER, BY WHAT IS INSTALLED. `ID_LIKE` is a hint and the binary is the fact: peppermint
+# says `ID_LIKE=debian` and its own `ID` names nothing a case statement would know.
+if command -v apt-get >/dev/null 2>&1; then
+    FAMILY=apt
+elif command -v pacman >/dev/null 2>&1; then
+    FAMILY=pacman
+elif command -v dnf >/dev/null 2>&1; then
+    FAMILY=dnf
+elif command -v zypper >/dev/null 2>&1; then
+    FAMILY=zypper
+elif command -v apk >/dev/null 2>&1; then
+    FAMILY=apk
+else
+    FAMILY=none
+fi
+say "distro=$DISTRO_ID like=${DISTRO_LIKE:-none} family=$FAMILY host=$TARGET_HOST user=$TARGET_USER"
+
+export DEBIAN_FRONTEND=noninteractive
+
+# = 2  PACKAGES ===================================================================
+#
+# ONE INSTALLER PER FAMILY, AND ITS OUTPUT IS KEPT. A package that is already present is not fetched
+# again on apt/dnf/zypper; `pacman --needed` and `apk` are the same idea. The exit status is NOT the
+# test - the file each package provides is, in `require_bin` below - because `apt-get` returns 0 with
+# "0 upgraded, 0 newly installed" for a package whose files another package owns.
+install_pkgs() {
+    # ONE PACKAGE PER CALL, ON PURPOSE. `apt-get install -y a b` where `b` does not exist refuses the
+    # WHOLE transaction - so a name that is right for one family and wrong for another (`openssh` is a
+    # pacman name and not an apt one) would install NOTHING and report "E: Unable to locate package".
+    # Per package, a wrong name costs that package and not its neighbours.
+    [ "$#" -gt 0 ] || return 0
+    case "$FAMILY" in
+        apt)
+            apt-get update -o Acquire::Retries=3 >/tmp/easyvm-seed.log 2>&1 || true
+            for pkg in "$@"; do
+                say "installing: $pkg"
+                apt-get install -y --no-install-recommends "$pkg" >>/tmp/easyvm-seed.log 2>&1 || true
+            done
+            ;;
+        pacman)
+            for pkg in "$@"; do
+                say "installing: $pkg"
+                pacman -Sy --noconfirm --needed "$pkg" >>/tmp/easyvm-seed.log 2>&1 || true
+            done
+            ;;
+        dnf)
+            for pkg in "$@"; do
+                say "installing: $pkg"
+                dnf install -y "$pkg" >>/tmp/easyvm-seed.log 2>&1 || true
+            done
+            ;;
+        zypper)
+            for pkg in "$@"; do
+                say "installing: $pkg"
+                zypper --non-interactive install "$pkg" >>/tmp/easyvm-seed.log 2>&1 || true
+            done
+            ;;
+        apk)
+            for pkg in "$@"; do
+                say "installing: $pkg"
+                apk add --no-cache "$pkg" >>/tmp/easyvm-seed.log 2>&1 || true
+            done
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+    return 0
+}
+
+require_bin() {
+    # `require_bin /usr/sbin/sshd openssh-server` - the FILE is the check, and the message names the
+    # package so the reader does not have to guess which install failed.
+    if [ ! -x "$1" ]; then
+        say "log tail:"; tail -12 /tmp/easyvm-seed.log 2>/dev/null || true
+        die "$1 is missing after installing $2 - the disk cannot be published"
+    fi
+}
+
+# = 3  THE ONE HUMAN ACCOUNT =====================================================
+#
+# THE INSTALLERS RENAME WHAT IS TYPED. MEASURED on ubuntu: the account page reformats `vmuser` to
+# `vm-user`, because Ubuntu's installer will not accept a name without a separator - so a disk whose
+# walkthrough typed `vmuser` very often carries `vm-user`, and every later `ssh vmuser@...` fails on
+# an account that was never created. The account is therefore NORMALISED here rather than trusted:
+# whatever uid 1000 is called, it becomes exactly $TARGET_USER.
+OLD_USER=""
+while IFS=: read -r name _pass uid _gid _gecos home shell; do
+    case "$uid" in ''|*[!0-9]*) continue ;; esac
+    if [ "$uid" -eq 1000 ] && [ "$name" != "$TARGET_USER" ]; then
+        OLD_USER="$name"
+    fi
+done </etc/passwd
+
+if [ -n "$OLD_USER" ]; then
+    say "uid 1000 is '$OLD_USER'; renaming it to '$TARGET_USER'"
+    # THE GROUP FIRST: `usermod -l` refuses a new name whose primary group does not exist, and an
+    # installer-made account always has a group of its own name.
+    if getent group "$OLD_USER" >/dev/null 2>&1; then
+        groupmod -n "$TARGET_USER" "$OLD_USER" || die "could not rename group $OLD_USER"
+    fi
+    usermod -l "$TARGET_USER" -d "/home/$TARGET_USER" -m "$OLD_USER" \
+        || die "could not rename user $OLD_USER to $TARGET_USER"
+fi
+
+if ! getent passwd "$TARGET_USER" >/dev/null 2>&1; then
+    say "no uid-1000 account at all; creating $TARGET_USER"
+    if command -v useradd >/dev/null 2>&1; then
+        useradd -m -s /bin/bash -u 1000 "$TARGET_USER" || die "useradd $TARGET_USER failed"
+    else
+        adduser -D -u 1000 "$TARGET_USER" || die "adduser $TARGET_USER failed"
+    fi
+fi
+
+# A NAME THE SHELL CANNOT USE IS NOT A LOGIN. `getent passwd` answering is the proof the account
+# exists; the shell check is the proof it can run one.
+TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+TARGET_SHELL=$(getent passwd "$TARGET_USER" | cut -d: -f7)
+say "account: $TARGET_USER uid=$(id -u "$TARGET_USER") home=$TARGET_HOME shell=$TARGET_SHELL"
+[ -n "$TARGET_HOME" ] || die "$TARGET_USER has no home directory in /etc/passwd"
+if [ ! -x "$TARGET_SHELL" ]; then
+    say "  $TARGET_USER's shell $TARGET_SHELL is not executable; setting /bin/bash"
+    usermod -s /bin/bash "$TARGET_USER" || die "could not set $TARGET_USER's shell"
+fi
+[ -d "$TARGET_HOME" ] || { mkdir -p "$TARGET_HOME" && chown "$TARGET_USER:" "$TARGET_HOME"; }
+
+# = 4  ONLY THAT ACCOUNT IS A HUMAN =============================================
+#
+# "ONE NORMAL USER" IS A REQUIREMENT, and a leftover live-session account (`ubuntu`, `live`) is a
+# uid-1000 account with a password and a sudo rule. The range is bounded at 30000 because NixOS builds
+# with `nixbld1..32` at 30001+, and deleting those makes every later `nix` command fail.
+cut -d: -f1,3 /etc/passwd | while IFS=: read -r name uid; do
+    case "$uid" in ''|*[!0-9]*) continue ;; esac
+    [ "$uid" -ge 1000 ] || continue
+    [ "$uid" -lt 30000 ] || continue
+    [ "$name" = "$TARGET_USER" ] && continue
+    [ "$name" = "nobody" ] && continue
+    say "removing the extra human account: $name (uid $uid)"
+    userdel -r "$name" >/dev/null 2>&1 || userdel "$name" >/dev/null 2>&1 || true
+done
+
+# = 5  THE PASSWORD, BYPASSING PAM ==============================================
+#
+# `chpasswd` RUNS pam_chauthtok -> pam_pwquality, WHICH REFUSES THIS PASSWORD. MEASURED:
+#
+#     chpasswd root:   BAD PASSWORD: The password is shorter than 8 characters
+#     chpasswd vmuser: pam_chauthtok() failed
+#
+# ROOT DOES NOT HELP: pam_pwquality is a POLICY module, not a permission check, so uid 0 gets the same
+# refusal. `usermod -p` WRITES THE FIELD DIRECTLY - it checks only that the value does not start with
+# `!` or `*`, stores the hash as given, and sets the "last change" day itself - which is exactly what
+# an image builder does and what makes a deliberately short password possible.
+hash_password() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl passwd -6 "$1" 2>/dev/null && return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$1" <<'PY'
+import sys
+try:
+    import crypt
+except ImportError:
+    sys.exit(1)
+print(crypt.crypt(sys.argv[1], crypt.mksalt(crypt.METHOD_SHA512)))
+PY
+        return 0
+    fi
+    if command -v mkpasswd >/dev/null 2>&1; then
+        mkpasswd -m sha-512 "$1" && return 0
+    fi
+    return 1
+}
+
+HASH=$(hash_password "$PASSWORD") || die "no tool could hash the password (openssl, python3, mkpasswd)"
+case "$HASH" in
+    '$6$'*) : ;;
+    *) die "the hash does not look like sha512-crypt: $HASH" ;;
+esac
+
+for who in root "$TARGET_USER"; do
+    usermod -p "$HASH" "$who" || die "usermod -p failed for $who"
+
+    # = THE READ-BACK IS THE POINT =============================================
+    #
+    # The field that matters is the one pam_unix will read, so it is read back OUT OF /etc/shadow and
+    # compared with the hash that was written. A `usermod` that reported success and wrote somewhere
+    # else is the failure this catches - and it catches it here, in seconds, instead of after a
+    # reboot and an ssh handshake.
+    got=$(awk -F: -v u="$who" '$1 == u { print $2 }' /etc/shadow)
+    [ "$got" = "$HASH" ] || die "/etc/shadow does not carry the hash written for $who (got ${got%${got#??????}}...)"
+    # AND THE ISO 8601 FIELD IS NOT EMPTY: a shadow entry with no last-change day is read as EXPIRED
+    # by some `su` implementations, which then refuses a correct password.
+    day=$(awk -F: -v u="$who" '$1 == u { print $3 }' /etc/shadow)
+    case "$day" in ''|*[!0-9]*) die "$who's shadow entry has no numeric last-change day: '$day'" ;; esac
+    say "password set for $who (sha512-crypt, last change day $day)"
+done
+
+# = 6  SUDO, AS A FILE ==========================================================
+#
+# The account must be able to elevate. `sudo` itself is not RUN here on every distro (it needs /proc
+# and a stream fd, and a half-initialised guest can lack them), so what is checked is the CONFIG:
+# the drop-in exists, is root-owned, is 0440 - a group- or other-writable sudoers file is IGNORED by
+# sudo, silently - grants NOPASSWD, and the main file includes the directory.
+install_pkgs sudo
+cat >/etc/sudoers.d/90-easyvm <<EOF
+$TARGET_USER ALL=(ALL) NOPASSWD: ALL
+EOF
+chown root:root /etc/sudoers.d/90-easyvm
+chmod 0440 /etc/sudoers.d/90-easyvm
+if [ -f /etc/sudoers ]; then
+    grep -Eq '^[#@]?includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers \
+        || printf '\n@includedir /etc/sudoers.d\n' >>/etc/sudoers
+fi
+for grp in sudo wheel; do
+    if getent group "$grp" >/dev/null 2>&1; then
+        usermod -aG "$grp" "$TARGET_USER" >/dev/null 2>&1 || true
+    fi
+done
+mode=$(stat -c '%a' /etc/sudoers.d/90-easyvm)
+[ "$mode" = "440" ] || die "/etc/sudoers.d/90-easyvm is mode $mode; sudo ignores a file that is not 0440"
+grep -q NOPASSWD /etc/sudoers.d/90-easyvm || die "the sudoers drop-in does not grant NOPASSWD"
+say "sudo: 0440 NOPASSWD for $TARGET_USER, included from /etc/sudoers"
+
+# PASSWORDS THAT NEVER EXPIRE, AND AN ACCOUNT THAT IS NOT LOCKED. `usermod -p` sets the day, but an
+# account can also be locked with `chage -E 0` by an installer, and that refusal reads exactly like a
+# wrong password at the ssh handshake.
+chage -E -1 -M 99999 "$TARGET_USER" >/dev/null 2>&1 || true
+chage -E -1 -M 99999 root >/dev/null 2>&1 || true
+for who in root "$TARGET_USER"; do
+    st=$(passwd -S "$who" 2>/dev/null | awk '{ print $2 }')
+    case "$st" in
+        L|LK|locked) die "$who's account is LOCKED (passwd -S says '$st'); a correct password would still be refused" ;;
+    esac
+done
+
+# = 7  SSHD =====================================================================
+#
+# INSTALLED, CONFIGURED, AND THEN ASKED. The three ways a stock sshd refuses a password even with
+# `PasswordAuthentication yes` are: no host keys (it starts and then rejects every client), the drop-in
+# losing to a later `Match` block, and PAM. The first two are checked here.
+install_pkgs openssh-server openssh
+SSHD=""
+for cand in /usr/sbin/sshd /usr/local/sbin/sshd; do
+    [ -x "$cand" ] && SSHD="$cand" && break
+done
+[ -n "$SSHD" ] || { say "log tail:"; tail -15 /tmp/easyvm-seed.log 2>/dev/null || true; die "no sshd after installing openssh-server"; }
+
+mkdir -p /etc/ssh/sshd_config.d
+cat >/etc/ssh/sshd_config.d/99-easyvm.conf <<'EOF'
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PermitRootLogin yes
+UsePAM yes
+EOF
+# THE INCLUDE MUST BE AT THE TOP. A base file's later `Match` block wins over a drop-in that is
+# included after it, and some distros ship the Include at the bottom.
+if [ -f /etc/ssh/sshd_config ] && ! grep -q '^Include /etc/ssh/sshd_config.d' /etc/ssh/sshd_config; then
+    { printf 'Include /etc/ssh/sshd_config.d/*.conf\n'; cat /etc/ssh/sshd_config; } >/etc/ssh/sshd_config.new
+    mv /etc/ssh/sshd_config.new /etc/ssh/sshd_config
+fi
+
+# THE HOST KEYS THE INSTALLER DID NOT MAKE. `ssh-keygen -A` is idempotent and skips existing keys; it
+# is the difference between "sshd is running" and "sshd can complete a handshake".
+ssh-keygen -A >/dev/null 2>&1 || die "ssh-keygen -A failed; sshd would refuse every client"
+
+# = `sshd -T` IS THE GUEST'S OWN ANSWER ABOUT ITS OWN CONFIGURATION =============
+#
+# It prints the EFFECTIVE settings after every Include and Match, so `passwordauthentication yes` here
+# means the daemon that will serve the connection agrees. MEASURED: a leg reported the drop-in in place
+# and sshd answered `unable to authenticate, attempted methods [none password]`.
+eff=$("$SSHD" -T 2>/dev/null | grep -E '^(passwordauthentication|usepam|permitrootlogin) ' || true)
+say "sshd -T: $(printf '%s' "$eff" | tr '\n' ' ')"
+printf '%s\n' "$eff" | grep -q '^passwordauthentication yes$' \
+    || die "sshd will NOT accept a password (sshd -T said: $(printf '%s' "$eff" | tr '\n' ' '))"
+
+# ENABLE AND START. The socket unit is preferred where it exists because it starts on the first
+# connection, before the desktop is ready; the service unit is the fallback.
+if command -v systemctl >/dev/null 2>&1; then
+    if systemctl list-unit-files 2>/dev/null | grep -q '^ssh\.socket'; then
+        systemctl enable --now ssh.socket >/dev/null 2>&1 || true
+    fi
+    for unit in ssh.service sshd.service; do
+        systemctl enable --now "$unit" >/dev/null 2>&1 || true
+    done
+    say "sshd unit: $(systemctl is-active ssh.service 2>/dev/null || systemctl is-active sshd.service 2>/dev/null || echo unknown)"
+elif command -v rc-update >/dev/null 2>&1; then
+    rc-update add sshd default >/dev/null 2>&1 || true
+    rc-service sshd restart >/dev/null 2>&1 || true
+fi
+
+# THE HOST FIREWALL IS OPENED, because a default-deny INPUT table drops the connection and reads to the
+# caller as "the guest is not up". Both firewall front ends are asked; whichever is absent is a no-op.
+if command -v ufw >/dev/null 2>&1; then ufw disable >/dev/null 2>&1 || true; fi
+if command -v firewall-cmd >/dev/null 2>&1; then
+    firewall-cmd --permanent --add-service=ssh >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+fi
+if command -v nft >/dev/null 2>&1; then nft flush ruleset >/dev/null 2>&1 || true; fi
+
+# = 8  THE GUEST AGENT ==========================================================
+#
+# qga is the channel that needs no network and no account: the daemon can ask the guest to run a
+# command when ssh is refused. It is a required fact of a finished disk, so a failure here is fatal.
+install_pkgs qemu-guest-agent
+QGA_UNIT=""
+for d in /usr/lib/systemd/system /lib/systemd/system; do
+    for name in qemu-guest-agent.service qemu-ga.service; do
+        [ -f "$d/$name" ] && QGA_UNIT="$name" && break 2
+    done
+done
+if [ -n "$QGA_UNIT" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl enable --now "$QGA_UNIT" >/dev/null 2>&1 || true
+    say "guest agent: $QGA_UNIT $(systemctl is-active "$QGA_UNIT" 2>/dev/null || echo unknown)"
+else
+    say "WARNING: no qemu-guest-agent unit in this tree"
+fi
+
+# = 9  NAME, ZONE, LOCALE =======================================================
+hostnamectl set-hostname "$TARGET_HOST" 2>/dev/null || printf '%s\n' "$TARGET_HOST" >/etc/hostname
+printf '%s\n' "$TARGET_HOST" >/etc/hostname
+if [ -f /etc/hosts ]; then
+    grep -v '^127\.0\.1\.1' /etc/hosts >/etc/hosts.new || true
+    printf '127.0.1.1\t%s\n' "$TARGET_HOST" >>/etc/hosts.new
+    mv /etc/hosts.new /etc/hosts
+else
+    printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$TARGET_HOST" >/etc/hosts
+fi
+say "hostname: $(hostname) (file: $(cat /etc/hostname))"
+
+# THE ZONE IS A SYMLINK AND A FILE, because different tools read different ones (`timedatectl` reads
+# the symlink, the Debian installer wrote /etc/timezone, some RPM tools read /etc/sysconfig/clock).
+ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+printf 'UTC\n' >/etc/timezone
+timedatectl set-timezone UTC >/dev/null 2>&1 || true
+say "time zone: $(readlink -f /etc/localtime)"
+
+# THE LOCALE IS GENERATED, NOT JUST NAMED. A locale named in /etc/default/locale and never generated
+# gives every program "Cannot set LC_ALL to default locale" and leaves the desktop in English anyway.
+case "$FAMILY" in
+    apt)
+        if [ -f /etc/locale.gen ]; then
+            sed -i 's/^# *\(en_US\.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+        fi
+        command -v locale-gen >/dev/null 2>&1 && locale-gen >/dev/null 2>&1 || true
+        update-locale LANG=en_US.UTF-8 >/dev/null 2>&1 || true
+        ;;
+    pacman)
+        if [ -f /etc/locale.gen ]; then
+            sed -i 's/^# *\(en_US\.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+        fi
+        command -v locale-gen >/dev/null 2>&1 && locale-gen >/dev/null 2>&1 || true
+        printf 'LANG=en_US.UTF-8\n' >/etc/locale.conf
+        ;;
+    dnf|zypper)
+        printf 'LANG=en_US.UTF-8\n' >/etc/locale.conf
+        ;;
+    apk)
+        printf 'export LANG=en_US.UTF-8\n' >/etc/profile.d/locale.sh
+        ;;
+esac
+printf 'LANG=en_US.UTF-8\nLC_ALL=en_US.UTF-8\n' >/etc/default/locale
+say "locale: $(cat /etc/default/locale | tr '\n' ' ')"
+
+# = 10  AUTOMATIC LOGIN, AND A SCREEN THAT STAYS ON =============================
+#
+# THE THREE DESKTOP MANAGERS, EACH WITH ITS OWN FILE, AND EACH WRITTEN ONLY IF THE PACKAGE IS THERE.
+# Writing all three would leave files that a later package installation would read as its own config,
+# which is the class of bug where a disk boots into a login prompt because an unrelated dm won.
+DM=""
+for cand in gdm3 gdm lightdm sddm; do
+    command -v "$cand" >/dev/null 2>&1 && DM="$cand" && break
+done
+if [ -z "$DM" ]; then
+    for f in /etc/gdm3/custom.conf /etc/gdm/custom.conf /etc/lightdm/lightdm.conf /etc/sddm.conf; do
+        [ -e "$f" ] && DM=$(basename "$(dirname "$f")") && break
+    done
+fi
+say "display manager: ${DM:-none found}"
+
+set_kv() {
+    # `set_kv FILE SECTION KEY VALUE` - replace an existing KEY= in the section, or add one, creating
+    # the section if it is absent. ONE awk PASS, because two passes over the same file is how a
+    # section ends up duplicated: the first pass rewrites, the second reads the rewritten file.
+    _file=$1 _section=$2 _key=$3 _val=$4
+    [ -d "$(dirname "$_file")" ] || mkdir -p "$(dirname "$_file")"
+    [ -f "$_file" ] || : >"$_file"
+    awk -v sec="[$_section]" -v key="$_key" -v val="$_val" '
+        BEGIN { insec = 0; seen = 0; wrote = 0 }
+        /^\[.*\]$/ {
+            if (insec && !wrote) { print key "=" val; wrote = 1 }
+            insec = ($0 == sec) ? 1 : 0
+            if (insec) { seen = 1 }
+            print
+            next
+        }
+        insec && index($0, key "=") == 1 {
+            if (!wrote) { print key "=" val; wrote = 1 }
+            next
+        }
+        { print }
+        END {
+            if (insec && !wrote) { print key "=" val }
+            else if (!seen) { print ""; print sec; print key "=" val }
+        }
+    ' "$_file" >"$_file.new" || { rm -f "$_file.new"; return 1; }
+    mv "$_file.new" "$_file"
+}
+
+case "$DM" in
+    gdm3|gdm)
+        for conf in /etc/gdm3/custom.conf /etc/gdm/custom.conf; do
+            if [ -d "$(dirname "$conf")" ]; then
+                set_kv "$conf" daemon AutomaticLoginEnable true
+                set_kv "$conf" daemon AutomaticLogin "$TARGET_USER"
+                say "autologin: $conf"
+            fi
+        done
+        ;;
+    lightdm)
+        set_kv /etc/lightdm/lightdm.conf Seat:* autologin-user "$TARGET_USER"
+        set_kv /etc/lightdm/lightdm.conf Seat:* autologin-user-timeout 0
+        say "autologin: /etc/lightdm/lightdm.conf"
+        ;;
+    sddm)
+        SDDM_SESSION=""
+        for s in /usr/share/xsessions/plasma.desktop /usr/share/xsessions/plasmax11.desktop; do
+            [ -f "$s" ] && SDDM_SESSION=$(basename "$s" .desktop) && break
+        done
+        set_kv /etc/sddm.conf.d/50-easyvm.conf Autologin User "$TARGET_USER"
+        if [ -n "$SDDM_SESSION" ]; then
+            set_kv /etc/sddm.conf.d/50-easyvm.conf Autologin Session "$SDDM_SESSION"
+        fi
+        say "autologin: /etc/sddm.conf.d/50-easyvm.conf"
+        ;;
+esac
+
+# THE SCREEN-SAVER, THE BLANK AND THE SUSPEND, TURNED OFF FOR EVERY DESKTOP THAT HAS A SWITCH.
+#
+# A session that blanks is a session the pixel comparison cannot see: MEASURED, a page wait sat at a
+# black frame for its whole budget while the guest was healthy. GNOME reads a system dconf database,
+# Plasma reads kscreenlockerrc, XFCE reads xfconf XML, and each is written only where its directory
+# already exists.
+if [ -d /usr/share/glib-2.0/schemas ]; then
+    mkdir -p /etc/dconf/db/local.d /etc/dconf/profile
+    cat >/etc/dconf/db/local.d/00-easyvm <<'EOF'
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+idle-activation-enabled=false
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+EOF
+    printf 'user-db:user\nsystem-db:local\n' >/etc/dconf/profile/user
+    command -v dconf >/dev/null 2>&1 && dconf update >/dev/null 2>&1 || true
+    say "screen: GNOME dconf turns the lock, the blank and the suspend off"
+fi
+if [ -d /etc/xdg ]; then
+    mkdir -p /etc/xdg
+    cat >/etc/xdg/kscreenlockerrc <<'EOF'
+[Daemon]
+Autolock=false
+LockOnResume=false
+EOF
+    mkdir -p /etc/xdg/powermanagementprofilesrc.d
+    cat >/etc/xdg/powermanagementprofilesrc <<'EOF'
+[AC][DPMSControl]
+idleTime=0
+[AC][SuspendSession]
+idleTime=0
+EOF
+    say "screen: Plasma kscreenlockerrc and powermanagementprofilesrc written"
+fi
+if [ -d /etc/xdg/xfce4 ]; then
+    mkdir -p /etc/xdg/xfce4/xfconf/xfce-perchannel-xml
+    cat >/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="dpms-enabled" type="bool" value="false"/>
+    <property name="blank-on-ac" type="int" value="0"/>
+    <property name="dpms-on-ac-sleep" type="uint" value="0"/>
+    <property name="dpms-on-ac-off" type="uint" value="0"/>
+    <property name="lock-screen-suspend-hibernate" type="bool" value="false"/>
+  </property>
+</channel>
+EOF
+    say "screen: XFCE power manager XML written"
+fi
+# THE X SCREEN SAVER, WHICH IS STILL WHAT MX RUNS. `xset` in a login hook covers every X session on the
+# disk, including the ones whose own settings manager is not installed.
+mkdir -p /etc/xdg/autostart
+cat >/etc/xdg/autostart/00-easyvm-noblank.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=easyvm: keep the screen on
+Exec=sh -c "xset s off; xset -dpms; xset s noblank"
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+
+# = 11  DNS =====================================================================
+#
+# THE GUEST'S RESOLVER NAMES THE BRIDGE, which is the daemon's own DNS forwarder. `resolv.conf` is the
+# file every libc resolver reads; systemd-resolved's drop-in is written too, because on a system where
+# resolved owns the stub `resolv.conf` is a symlink and the file is ignored.
+BRIDGE_DNS="172.30.0.1"
+if [ -L /etc/resolv.conf ] && [ -d /etc/systemd ]; then
+    mkdir -p /etc/systemd/resolved.conf.d
+    printf '[Resolve]\nDNS=%s\nFallbackDNS=\n' "$BRIDGE_DNS" >/etc/systemd/resolved.conf.d/99-easyvm.conf
+    systemctl restart systemd-resolved >/dev/null 2>&1 || true
+fi
+rm -f /etc/resolv.conf
+printf 'nameserver %s\nnameserver 1.1.1.1\n' "$BRIDGE_DNS" >/etc/resolv.conf
+say "dns: $(head -1 /etc/resolv.conf)"
+
+# = 12  EMPTY HOMES =============================================================
+#
+# THE TWO DIRECTORIES ARE EMPTY, AND THEY ARE TWO DIFFERENT SIZES OF TROUBLE. A stale
+# `~/.config/autostart` in the user's home re-enables the lock screen the phase above just turned off,
+# and a non-empty `/root` is the live session's shell history and ssh keys on a published image.
+for home in "$TARGET_HOME" /root; do
+    [ -d "$home" ] || continue
+    find "$home" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+done
+chown "$TARGET_USER:" "$TARGET_HOME" 2>/dev/null || true
+chmod 0755 "$TARGET_HOME" 2>/dev/null || true
+chmod 0700 /root 2>/dev/null || true
+say "homes emptied: $TARGET_HOME and /root"
+
+# = 13  THE SUMMARY ============================================================
+#
+# EVERY FACT THE HOST WILL CHECK OVER SSH, PRINTED HERE FIRST, so a failure in the ssh leg can be read
+# against what the guest said about itself before the caller ever connected.
+echo "---- easyvm-seed summary ----"
+printf 'hostname   %s\n' "$(hostname)"
+printf 'user       %s (uid %s, home %s)\n' "$TARGET_USER" "$(id -u "$TARGET_USER")" "$TARGET_HOME"
+printf 'password   sha512 hash for root and %s\n' "$TARGET_USER"
+printf 'sudo       %s\n' "$(cat /etc/sudoers.d/90-easyvm | head -1)"
+printf 'sshd       passwordauthentication=yes, keys=%s\n' "$(ls /etc/ssh/ssh_host_*_key 2>/dev/null | wc -l)"
+printf 'kernel     %s\n' "$(uname -r)"
+printf 'timezone   %s\n' "$(readlink -f /etc/localtime)"
+printf 'locale     %s\n' "$(head -1 /etc/default/locale)"
+printf 'autologin  %s\n' "${DM:-none}"
+echo "-----------------------------"
+
+# THE LAST LINE IS THE CONTRACT. It is printed only after every `die` above was passed, so a terminal
+# that shows it is a guest that is configured - and the host still proves the same facts again over
+# ssh, because a script that says it succeeded is not evidence.
+say "READY"
