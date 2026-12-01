@@ -28,13 +28,6 @@ on:
         description: >-
           the PUBLISHED disk this stage continues from (default linux-ubuntu)
         default: "linux-ubuntu"
-      python_stage:
-        description: >-
-          true runs the PYTHON walkthrough (`stage-python.yml`); false runs the old `.walk` through
-          `stage.yml`. It is an input rather than a replacement so the two can be measured against
-          the same disk in the same week - see docs/V0.0.5-DESIGN.md.
-        type: boolean
-        default: true
 
 concurrency:
   group: ubuntu-ssh
@@ -67,7 +60,6 @@ jobs:
   # (`POST /shared/seed.sh`, served to the guest over the bridge) and runs it as root. Nothing here
   # reads or writes the disk's bytes, which is what makes this work for every filesystem.
   ssh-python:
-    if: inputs.python_stage
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
     secrets: inherit
     with:
@@ -86,52 +78,6 @@ jobs:
             "out": "linux-ubuntu-ssh.raw",
             "publish": "linux-ubuntu-ssh",
             "seed_hostname": "easyvm-ubuntu",
-            "timeout": 60
-          }
-        ]
-
-  # = THE OLD PATH, KEPT UNTIL THE PYTHON ONE HAS A GREEN RUN ============================
-  #
-  # The `.walk` file and `stage.yml` still work; deleting them is the LAST step of v0.0.5, not the
-  # first. A caller that turns `python_stage` off measures the same disk through the old engine, which
-  # is how a difference between the two is told apart from a difference in the disk.
-  ssh-walk:
-    if: ${{ !inputs.python_stage }}
-    uses: easydev-org/easyvm/.github/workflows/stage.yml@v0.0.4
-    secrets: inherit
-    with:
-      # THE DAEMON'S SSH CLIENT NEEDS THE PASSWORD AS A FLAG.
-      #
-      # MEASURED (lab pod, this image, this disk): `walk.File` has NO password field -
-      # `password admin1` only feeds `{{ password }}` substitution - and stage.yml passes
-      # `--password` to `easyvm run` only when this input is non-empty. Without it `easyvm
-      # run`'s own default ("admin") reaches the daemon and overrides nothing but IS what
-      # the ssh client dials with, while the disk's account is `admin1`. The result is a
-      # machine whose sshd is active and listening, whose guest-side commands all worked,
-      # and whose every probe and `ssh:` step answers
-      #
-      #	ssh: handshake failed: unable to authenticate, attempted methods [none password],
-      #	no supported methods remain
-      #
-      # - reproduced in the pod with the engine's own client: `admin1` succeeded and the
-      # default failed on the very same guest. anduinos and pearos pass because their
-      # workflows already spell it out.
-      password: "admin1"
-      image_repository: easydev-org/easyvm
-      image_tag: v0.0.4
-      disk_gb: "20"
-      group: ubuntu-ssh
-      disks_repository: ${{ inputs.disks_repository }}
-      stages: |
-        [
-          {
-            "name": "linux-ubuntu-ssh",
-            "file": "ubuntu/steps/ssh.walk",
-            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
-            "out": "linux-ubuntu-ssh.raw",
-            "publish": "linux-ubuntu-ssh",
-            "seed": "true",
-            "seed-family": "apt",
             "timeout": 60
           }
         ]

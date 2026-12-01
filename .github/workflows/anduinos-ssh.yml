@@ -17,9 +17,6 @@ name: anduinos-ssh
 # matrix leg is not one machine: every leg gets its own runner.
 #
 # AND THE MECHANISM IS NOT COPIED. The container options, the device probes, the pull, the daemon and
-# the follow loop live once in `stage.yml`, called with `workflow_call`. easydiskbake's 26 workflows
-# repeat the same container stanza 23 times; that is the duplication this avoids.
-
 on:
   # ONE STAGE, DISPATCHED BY HAND. This was a job inside `anduinos.yml`, where `needs:` decided the
   # order; each stage is its own workflow now.
@@ -32,10 +29,6 @@ on:
         description: >-
           the PUBLISHED disk this stage continues from (default linux-anduinos)
         default: "linux-anduinos"
-      python_stage:
-        description: "true runs the python walkthrough; false runs the old .walk"
-        type: boolean
-        default: true
 
 concurrency:
   group: anduinos-ssh
@@ -49,13 +42,7 @@ permissions:
 jobs:
   # = PYTHON ============================================================================
   #
-  # THE SAME STAGE AS COROUTINES: `anduinos/steps/ssh.py`, translated from `ssh.walk` and ending the
-  # cachyos way - ask the guest to power off, wait for the machine to stop, then save - because a
-  # `stop kill` publishes nothing and a qcow2 that was not closed cleanly is the worst input to
-  # compress. MEASURED: run 45772653186 reported success with `push the disk` SKIPPED, and the leg
-  # dispatched on its tag answered `404 (no linux-anduinos-ssh in the package)`.
   ssh-python:
-    if: inputs.python_stage
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
     secrets: inherit
     with:
@@ -76,43 +63,5 @@ jobs:
             "seed": "true",
             "seed-family": "apt",
             "timeout": 60
-          }
-        ]
-
-  ssh:
-    if: ${{ !inputs.python_stage }}
-    uses: easydev-org/easyvm/.github/workflows/stage.yml@v0.0.4
-    secrets: inherit
-    with:
-      image_repository: easydev-org/easyvm
-      image_tag: v0.0.4
-      disk_gb: "20"
-      group: anduinos-ssh
-      disks_repository: ${{ inputs.disks_repository }}
-      # THE WALK'S `password:` LINE IS A TEMPLATE VARIABLE, NOT A CREDENTIAL FOR THE DAEMON.
-      #
-      # MEASURED: `walk.File` has no password field - `password admin1` feeds `{{ password }}`
-      # substitution only - and `stage.yml` passes `--password` to `easyvm run` only when a CALLER
-      # provides one. So the daemon's ssh client dialed with an empty password and every `ssh:` step
-      # answered
-      #
-      #	ssh: handshake failed: unable to authenticate, attempted methods [none password],
-      #	no supported methods remain
-      #
-      # on machines whose sshd was active and whose account took that very password from sudo. The
-      # local runs passed because they were started by hand with `--password admin1`.
-      #
-      # IT IS SPELLED HERE RATHER THAN DERIVED, because the daemon needs the value and no part of the
-      # walk can hand it one. `install.walk` sets this same string on the disk.
-      password: "admin1"
-      stages: |
-        [
-          {
-            "name": "linux-anduinos-ssh",
-            "file": "anduinos/steps/ssh.walk",
-            "pull": "${{ inputs.from_tag }}",
-            "out": "linux-anduinos-ssh.qcow2",
-            "timeout": 60,
-            "publish": "linux-anduinos-ssh"
           }
         ]

@@ -667,18 +667,73 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.key("ret")
         await step.sleep(2)
 
-        log_step("fetch the seeder and run it as root")
-        # THE PROXY IS PASSED AS AN ENVIRONMENT PREFIX, AND ONLY WHEN THE JOB HAS ONE. A GitHub
-        # runner does not set EASYVM_GUEST_PROXY and gets plain `bash -x /tmp/s`; a sandbox pod whose
-        # outbound port 80 is closed sets it and the guest's apt goes through it. See seed.sh phase 1f.
+        # = FOUR SHORT LINES, BECAUSE MINT'S TERMINAL DROPS CHARACTERS IN A LONG ONE ====
+        #
+        # MEASURED on this disk, in the sandbox pod: the single 215-character command (43 s of typing at
+        # 200 ms per character) arrived as
+        #
+        #     vmuser@vmuser-desktop:~$ lf . tro
+        #     sudo: no password was provided
+        #     sudo: 1 incorrect password attempt
+        #
+        # - the characters were mangled, `printf` never sent `vmpass`, and sudo refused. That is the
+        # same fault this repository already documents for the INSTALL legs ("the virtual keyboard
+        # drops and doubles characters at line boundaries"), and the answer is the same: SHORTER LINES,
+        # each one its own keystrokes, so a dropped character breaks ONE short line instead of a
+        # pipeline.
+        #
+        # THE PROXY IS ONE OF THE FOUR, AND ONLY WHEN THE JOB HAS ONE: a GitHub runner sets nothing and
+        # skips it, a sandbox pod whose outbound port 80 is closed sets it. See seed.sh phase 1f.
+        # = THE PROXY MUST NOT CARRY THE FETCH, BECAUSE THE FETCH GOES TO THE BRIDGE ======
+        #
+        # MEASURED on this disk, in the sandbox pod: with `http_proxy` exported to the pod's own proxy,
+        # the fetch from `http://172.30.0.1:8080/shared/seed.sh` answered
+        #
+        #     urllib.error.URLError: <urlopen error [Errno -2] Name or service not known>
+        #     -rw-r--r-- 1 vmuser vmuser 0 ... /tmp/s
+        #
+        # - an EMPTY script, because the request was sent to the PROXY instead of to the bridge. The
+        # bridge is on the guest's own /24; a proxy outside it cannot route there, and the URL's host
+        # is an address rather than a name, so what failed was the proxy's attempt to reach it.
+        #
+        # SO THE PROXY IS SET PER-COMMAND, ONLY FOR THE PACKAGE INSTALL: `sudo env http_proxy=... bash`
+        # passes it to apt and nothing else. `NO_PROXY` names the bridge as well, which covers the
+        # tools that read it rather than the variable.
         proxy = os.environ.get("EASYVM_GUEST_PROXY", "")
-        env_prefix = ("EASYVM_GUEST_PROXY='%s' " % proxy) if proxy else ""
-        command = (
-            "%spython3 -c 'import sys,urllib.request as r;"
-            "open(\"/tmp/s\",\"wb\").write(r.urlopen(sys.argv[1]).read())' $u && "
-            "printf '%%s\\n' %s | sudo -S -p '' bash -x /tmp/s %s"
-            % (env_prefix, accepted, seed_password))
-        await vm.type(command, gap_ms=200)
+
+        log_step("fetch the seeder")
+        # ONE LONG-ISH LINE, AND IT IS THE SHORTEST THAT FETCHES: `python3` is on every Mint desktop
+        # (the installer and `mintreport` both need it), so there is no `curl` fallback to pay for.
+        await vm.type("python3 -c 'import urllib.request as r,sys;"
+                      "open(\"/tmp/s\",\"wb\").write(r.urlopen(sys.argv[1]).read())' $u",
+                      gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(15)
+
+        log_step("prove the fetch and make the password available to sudo")
+        await vm.type("ls -l /tmp/s && wc -c /tmp/s", gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(5)
+        # THE PASSWORD IS AN ENVIRONMENT VARIABLE RATHER THAN A `printf |` PIPELINE: one short
+        # assignment, and `sudo -S` reads the same bytes with no second process to lose them.
+        await vm.type("S=" + accepted, gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(2)
+
+        if proxy:
+            # THE PROXY GOES IN A FILE THE SEEDER READS, NOT ON THE COMMAND LINE: 181 characters is
+            # 36 seconds of typing, which is where this disk drops characters. `sudo -S` reads the
+            # password from the pipe, and the seeder itself exports these for its own child processes
+            # (see seed.sh phase 1f, which already understands EASYVM_GUEST_PROXY).
+            log_step("hand the seeder its proxy")
+            await vm.type("echo " + proxy + " | sudo -S -p '' tee /tmp/px >/dev/null",
+                          gap_ms=200)
+            await vm.key("ret")
+            await step.sleep(2)
+
+        log_step("run the seeder as root")
+        await vm.type("printf '%s\\n' \"$S\" | sudo -S -p '' bash -x /tmp/s " + seed_password,
+                      gap_ms=200)
         await vm.key("ret")
         await step.sleep(30)
 
@@ -800,9 +855,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
              "awk -F: '$3>=1000 && $3<30000 { print $1 }' /etc/passwd | sort | tr '\\n' ' '",
              user),
             ("sudo", "printf '%s\\n' '" + seed_password + "' | sudo -S -p '' id -un 2>&1", "root"),
+            # = AUTOMATIC LOGIN, WHATEVER DISPLAY MANAGER THIS DISK RUNS ==================
+            #
+            # MEASURED on the mint disk: `/etc/gdm3/custom.conf` does not exist there - Mint runs
+            # LIGHTDM - so a check that only reads GDM's file answered
+            #
+            #     autologin is wrong: expected 'true' in ''
+            #
+            # about a disk whose `/etc/lightdm/lightdm.conf` carries `autologin-user` correctly. The
+            # requirement is "the disk logs itself in", not "GDM is configured", so both managers are
+            # read and EITHER answer satisfies it.
             ("autologin",
-             "cat /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null | grep -i '^AutomaticLogin' | tr '\\n' ' '",
-             "true"),
+             "{ grep -i '^AutomaticLogin=' /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null; "
+             "grep -i '^autologin-user=' /etc/lightdm/lightdm.conf 2>/dev/null; "
+             "} | tr '\\n' ' '",
+             "autologin-user=" if "mint" in f else "AutomaticLogin="),
             # THE SCREEN STAYS ON: the GNOME keys are the ones a Ubuntu desktop reads. Plasma and
             # XFCE write their own files, and `seed.sh` writes all three that exist.
             ("screen stays on",

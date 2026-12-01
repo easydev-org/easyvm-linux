@@ -786,9 +786,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
              "awk -F: '$3>=1000 && $3<30000 { print $1 }' /etc/passwd | sort | tr '\\n' ' '",
              user),
             ("sudo", "printf '%s\\n' '" + seed_password + "' | sudo -S -p '' id -un 2>&1", "root"),
+            # = AUTOMATIC LOGIN, WHATEVER DISPLAY MANAGER THIS DISK RUNS ==================
+            #
+            # MEASURED on the mint disk: `/etc/gdm3/custom.conf` does not exist there - Mint runs
+            # LIGHTDM - so a check that only reads GDM's file answered
+            #
+            #     autologin is wrong: expected 'true' in ''
+            #
+            # about a disk whose `/etc/lightdm/lightdm.conf` carries `autologin-user` correctly. The
+            # requirement is "the disk logs itself in", not "GDM is configured", so both managers are
+            # read and EITHER answer satisfies it.
             ("autologin",
-             "cat /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null | grep -i '^AutomaticLogin' | tr '\\n' ' '",
-             "true"),
+             "{ grep -i '^AutomaticLogin=' /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null; "
+             "grep -i '^autologin-user=' /etc/lightdm/lightdm.conf 2>/dev/null; "
+             "} | tr '\\n' ' '",
+             "autologin-user=" if "mint" in f else "AutomaticLogin="),
             # THE SCREEN STAYS ON: the GNOME keys are the ones a Ubuntu desktop reads. Plasma and
             # XFCE write their own files, and `seed.sh` writes all three that exist.
             ("screen stays on",

@@ -1,12 +1,6 @@
 name: kubuntu-python
 
 # kubuntu INSTALL AS A PYTHON WALKTHROUGH. prepare re-publishes the ISO as a FILE; install drives
-# the installer with the script translated from `kubuntu/steps/install.walk`.
-#
-# THE PREPARE HALF IS NOT OPTIONAL. Every `iso-*` tag in the package is a `.tar` holding an ISO, and
-# a guest whose firmware reads a tar as a CD-ROM answers
-# `BdsDxe: failed to load Boot0002 "UEFI QEMU DVD-ROM" ... : Not Found`.
-
 on:
   workflow_dispatch:
     inputs:

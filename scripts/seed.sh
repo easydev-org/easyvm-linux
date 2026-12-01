@@ -242,6 +242,17 @@ apply_screen
 # the daemon's own environment is what knows. `EASYVM_GUEST_PROXY` is read from the script's argument
 # environment when the caller exports it, and written into apt's own configuration as well as the
 # environment, because `apt` is the one consumer that does not reliably inherit a shell variable.
+# AND IT ALSO COMES FROM A FILE, BECAUSE A LEG TYPES IT RATHER THAN EXPORTING IT.
+#
+# MEASURED on the mint disk: the leg cannot put `VAR=value command` in front of a `sudo -S` pipeline
+# without a 181-character line, which is 36 s of typing and drops characters on that terminal. So it
+# writes the proxy to /tmp/px as root and this script reads it. The environment variable still wins if
+# both are present, because a caller that exports it means it for the whole session.
+if [ -z "${EASYVM_GUEST_PROXY:-}" ] && [ -s /tmp/px ]; then
+    EASYVM_GUEST_PROXY=$(tr -d '\n' </tmp/px)
+    export EASYVM_GUEST_PROXY
+fi
+
 if [ -n "${EASYVM_GUEST_PROXY:-}" ]; then
     say "proxy: $EASYVM_GUEST_PROXY (from EASYVM_GUEST_PROXY)"
     export http_proxy="$EASYVM_GUEST_PROXY" https_proxy="$EASYVM_GUEST_PROXY" \
