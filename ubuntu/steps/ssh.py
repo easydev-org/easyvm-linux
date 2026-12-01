@@ -10,9 +10,9 @@ in both the CI container and the pod: `mount: permission denied`, `losetup: Oper
 
 The GUEST has no such limit: it is booted from that filesystem. So the configuration is done from
 inside the running machine, and the only thing the host has to provide is a script the guest can
-FETCH. `scripts/seed.sh` is that script, `vm.put_share()` puts it in the daemon's share, and the guest
-fetches it over the bridge. This works for every filesystem, because nothing here reads or writes the
-disk's bytes.
+FETCH. `scripts/seed.sh` is that script, `POST /shared/seed.sh` puts it in the daemon's share, and the
+guest fetches it over the bridge with `curl`. This works for every filesystem, because nothing here
+reads or writes the disk's bytes.
 
 = THE THREE PHASES =================================================================
 
@@ -134,6 +134,21 @@ SEED_SCRIPT = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "seed.sh
 # from a copy. It is a frame of THIS disk's first boot (smoke run 46597987873, `last-frame.png`).
 GDM_PICTURE = pathlib.Path(__file__).resolve().parent / "reference" / "gdm.png"
 
+# = THE SHARE AS PLAIN HTTP, BECAUSE IT IS ==============================================
+#
+# `POST /shared/<name>` puts a file in the daemon's share and `GET /shared/<name>` takes it out. The
+# guest fetches it over the bridge; THIS SIDE writes it over whatever address the daemon answers on.
+#
+# IT IS urllib AND NOT A CLIENT METHOD, on purpose. The leg runs inside a PUBLISHED image
+# (`ghcr.io/easydev-org/easyvm-client:v0.0.5-raw`), and a method added to the client's source is not in
+# that image until it is rebuilt. MEASURED (run 46645059460): `vm.put_share` answered
+# `AttributeError: 'AsyncEasyVM' object has no attribute 'put_share'` in zero seconds, on a leg whose
+# daemon had supported the endpoint for an hour. A REST call has nothing to rebuild.
+SHARE_PATH = "/shared/"
+# the guest reaches the daemon here: the tap's own bridge, the address the DHCP server hands leases on
+BRIDGE_IP = "172.30.0.1"
+BRIDGE_PORT = 8080
+
 
 def one_picture(frame, reference: str | pathlib.Path, rect=None) -> float:
     """The fraction of pixels that moved between this frame and one reference picture.
@@ -165,9 +180,83 @@ async def wait_for_picture(step, vm, reference: pathlib.Path, rect=None, thresho
         await step.sleep(poll)
 
 
+def put_share(daemon: str, name: str, body: bytes) -> str:
+    """PUT a file in the daemon's share; return the URL a GUEST fetches it from.
+
+    THE TWO ADDRESSES ARE DIFFERENT AND BOTH ARE NEEDED:
+
+      * `daemon` is where THIS process reaches the daemon - `http://daemon:8080` in CI, where the
+        service is named `daemon`;
+      * the RETURNED url is `http://172.30.0.1:8080/shared/<name>`, because the GUEST reaches the
+        daemon over the tap's bridge and has never heard of the name `daemon`. A URL built from the
+        first address would make every `curl` in the guest fail with a name-resolution error that
+        reads like a broken network.
+    """
+    import json
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    url = "%s%s%s" % (daemon.rstrip("/"), SHARE_PATH, urllib.parse.quote(name))
+    req = urllib.request.Request(url, data=body, method="POST",
+                                 headers={"Content-Type": "application/octet-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            doc = json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raise SystemExit("the daemon refused POST %s: %s %s"
+                         % (url, e.code, e.read()[:300].decode(errors="replace"))) from e
+    except urllib.error.URLError as e:
+        raise SystemExit("the daemon at %s is not answering: %s" % (daemon, e.reason)) from e
+    if not doc.get("ok"):
+        raise SystemExit("the daemon refused the share write of %r: %s" % (name, doc.get("error")))
+    return "http://%s:%d%s%s" % (BRIDGE_IP, BRIDGE_PORT, SHARE_PATH, urllib.parse.quote(name))
+
+
+async def qga_command(daemon: str, command: str, timeout: float = 120.0):
+    """Run one command through QEMU's guest agent, over the daemon's HTTP API.
+
+    THE UNIT'S `active` STATE IS NOT THIS TEST: a systemd unit that reports `active` is a process that
+    has not exited, which is not a guest agent QEMU can reach. The channel is a virtio serial port and
+    the honest question is to SEND IT SOMETHING and read the answer back - which is why this calls the
+    guest's own `uname -s` rather than asking systemd how it feels.
+
+    `POST /api/command {"command":"qga","text":...}` is the protocol the daemon has answered since
+    v0.0.5, so this needs no client method and nothing rebuilt.
+    """
+    import json
+    import urllib.error
+    import urllib.request
+    from dataclasses import dataclass
+
+    @dataclass
+    class Answer:
+        status: int
+        output: str
+
+        @property
+        def ok(self) -> bool:
+            return self.status == 0
+
+    body = json.dumps({"command": "qga", "text": command,
+                       "timeout_sec": int(timeout)}).encode()
+    req = urllib.request.Request(daemon.rstrip("/") + "/api/command", data=body, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout + 30) as r:
+            doc = json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raise SystemExit("the daemon refused `qga`: %s %s"
+                         % (e.code, e.read()[:300].decode(errors="replace"))) from e
+    except urllib.error.URLError as e:
+        raise SystemExit("the daemon at %s is not answering: %s" % (daemon, e.reason)) from e
+    if not doc.get("ok"):
+        raise SystemExit("the daemon refused `qga`: %s" % doc.get("error"))
+    return Answer(status=int(doc.get("status") or 0), output=doc.get("output") or "")
+
+
 async def _open_terminal(vm, step) -> None:
     """OPEN A TERMINAL FROM THE DESKTOP's OWN LAUNCHER.
-
     `ctrl+alt+t` IS NOT USED, AND THAT IS A MEASUREMENT: MEASURED on nixos, the chord left NO WINDOW
     and every later `run:` was typed into nothing. GNOME's own search is the control that exists on
     every GNOME and it is reached by the key that opens the overview.
@@ -236,7 +325,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # and the terminal will fetch it the moment it can.
     if not SEED_SCRIPT.exists():
         raise SystemExit("no seeder at %s" % SEED_SCRIPT)
-    fetch_url = vm.put_share("seed.sh", SEED_SCRIPT.read_bytes())
+    # THE DAEMON'S OWN ADDRESS, TAKEN FROM THE CLIENT THAT WAS GIVEN IT rather than from an environment
+    # variable: `AsyncEasyVM.base` is exactly where this process reaches the daemon (`http://daemon:8080`
+    # in CI), and the RETURNED url is the bridge address the GUEST needs. See `put_share`.
+    fetch_url = put_share(vm.base, "seed.sh", SEED_SCRIPT.read_bytes())
     say("seeder published at %s (%d bytes)" % (fetch_url, SEED_SCRIPT.stat().st_size))
 
     async with budget(BOOT_BUDGET, "boot the disk") as step:
@@ -362,7 +454,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             assert result.ok and expected in got, \
                 "%s is wrong: expected %r in %r" % (requirement, expected, got[:300])
 
-        qga = await vm.qga("uname -s")
+        # QGA IS ASKED OVER THE DAEMON'S OWN API, NOT VIA A CLIENT METHOD: `AsyncEasyVM.qga` was added
+        # after the published image was built, so calling it here would be an AttributeError at the
+        # last phase of the leg. `qga` is one `POST /api/command`, which the daemon has always answered.
+        qga = await qga_command(vm.base, "uname -s")
         step.note("qga -> %r" % qga.output.strip()[:80])
         assert qga.ok and "Linux" in qga.output, \
             "qemu-guest-agent does not answer over the virtio channel: %r" % qga.output
