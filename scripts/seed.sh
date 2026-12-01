@@ -90,6 +90,27 @@ say "distro=$DISTRO_ID like=${DISTRO_LIKE:-none} family=$FAMILY host=$TARGET_HOS
 
 export DEBIAN_FRONTEND=noninteractive
 
+# = 1b  THE CHANNEL BACK TO THE HOST, PROVED BY USING IT ===========================
+#
+# THIS SCRIPT ARRIVED HERE OVER THAT CHANNEL, so a successful run of it is already evidence the fetch
+# worked - but the channel is needed AGAIN later (nothing in this script, but the leg's own ssh phase
+# runs over the same tap), and "it worked once" is not "it is a network". This is a cheap second
+# question with a specific answer, so a failure below names the channel rather than a package.
+CHANNEL="http://172.30.0.1:8080/healthz"
+if command -v curl >/dev/null 2>&1; then
+    if curl -fsS --max-time 5 "$CHANNEL" >/tmp/easyvm-health 2>/dev/null; then
+        say "the host answers at $CHANNEL: $(tr -d '\n' </tmp/easyvm-health)"
+    else
+        say "WARNING: the host did not answer at $CHANNEL - continuing, because only the fetch was needed"
+    fi
+else
+    say "WARNING: no curl in this guest; the fetch that delivered this script used something else"
+fi
+# THE GUEST'S OWN ADDRESS, PRINTED SO THE LEG'S LOG SAYS WHICH SUBNET IT LANDED ON. A guest with a
+# 169.254.x.x address never got a DHCP lease, and every later ssh to it fails with `no route to host`
+# - which reads like a host problem and is a guest problem.
+say "addresses: $(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" { print $2 "=" $4 }' | tr '\n' ' ')"
+
 # = 2  PACKAGES ===================================================================
 #
 # ONE INSTALLER PER FAMILY, AND ITS OUTPUT IS KEPT. A package that is already present is not fetched
@@ -172,8 +193,23 @@ if [ -n "$OLD_USER" ]; then
     if getent group "$OLD_USER" >/dev/null 2>&1; then
         groupmod -n "$TARGET_USER" "$OLD_USER" || die "could not rename group $OLD_USER"
     fi
-    usermod -l "$TARGET_USER" -d "/home/$TARGET_USER" -m "$OLD_USER" \
+    # = NO `-m`: THIS ACCOUNT IS LOGGED IN, AND ITS HOME IS EMPTIED ANYWAY ================
+    #
+    # MEASURED need: this script runs in a terminal INSIDE the session the account owns, so
+    # `usermod -d ... -m` is a request to MOVE A DIRECTORY THAT IS IN USE - the shell's cwd, the
+    # session's dotfiles, the desktop's own cache. On a busy desktop that fails part-way and leaves
+    # the account pointing at a path half of which moved.
+    #
+    # IT DOES NOT NEED TO MOVE ANYTHING: phase 12 empties `$TARGET_HOME` completely, so the old
+    # contents are not wanted at all. `-M` says "change the path in /etc/passwd and do not move the
+    # directory", and the directory is then created fresh below.
+    usermod -l "$TARGET_USER" -d "/home/$TARGET_USER" -M "$OLD_USER" \
         || die "could not rename user $OLD_USER to $TARGET_USER"
+    # THE OLD HOME IS REMOVED, because phase 12 creates the new one and a leftover is a second copy
+    # of a live session's dotfiles on a published disk.
+    if [ -d "/home/$OLD_USER" ]; then
+        rm -rf "/home/$OLD_USER" || say "WARNING: could not remove /home/$OLD_USER"
+    fi
 fi
 
 if ! getent passwd "$TARGET_USER" >/dev/null 2>&1; then

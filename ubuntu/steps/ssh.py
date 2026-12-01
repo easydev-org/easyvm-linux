@@ -301,6 +301,24 @@ async def _login(vm, work: pathlib.Path, password: str, step) -> None:
     await vm.key("ret")
     await step.sleep(15)
 
+    # = THE FIRST-LOGIN WIZARD IS ON TOP OF THE DESKTOP AND IT EATS THE NEXT KEY ========
+    #
+    # MEASURED on anduinos (its ssh stage, same GNOME shape): a fresh Ubuntu install opens
+    # `Welcome to Ubuntu` on first login, and the `meta_l` that follows opens the WIZARD's search
+    # rather than the shell's - so `terminal` is typed into nothing and every later command goes
+    # nowhere. The wizard answers Escape, and it has been seen to leave a second pane behind, which is
+    # why Escape is sent twice with a pause: the second is a no-op on a desktop with no wizard.
+    #
+    # A WIZARD THAT IS NOT THERE TAKES THE ESCAPES AS NOTHING, so this is safe on a disk that boots
+    # straight to the desktop. What it is NOT is a wait for a picture - the wizard's own drawing
+    # differs between installs, and a wait on a picture that may not exist would spend its whole
+    # budget on a working machine.
+    log_step("dismiss the first-login wizard, if this disk shows one")
+    await vm.key("esc")
+    await step.sleep(3)
+    await vm.key("esc")
+    await step.sleep(3)
+
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     disk = work / "disk.raw"
