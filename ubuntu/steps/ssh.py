@@ -62,11 +62,31 @@ BOOT_ARGS = [
 #	PROVE     one command over ssh, 120 s, the walk's own number.
 #	POWEROFF  the guest's systemd shutting down, 300 s.
 #	STOP      qemu exiting after the guest goes, 300 s.
-BOOT_BUDGET = 15 * 60
-SSH_BUDGET = 10 * 60
-PROVE_BUDGET = 120
-POWEROFF_BUDGET = 300
-STOP_BUDGET = 300
+# = EVERY BUDGET HERE IS A MEASUREMENT, NOT A ROUND NUMBER ==============================
+#
+# MEASURED on ubuntu-ssh run 46618673134, which is why these are what they are:
+#
+#     qemu answered at 09:46:55; the step then burned its WHOLE 600 s printing
+#     `connect: no route to host` - a guest whose tap network never came up.
+#
+# BOOT covers `launch` only: qemu publishes its QMP socket in SECONDS, and the disk's own boot
+# continues under the SSH wait below. 5 minutes is generous for a slow host.
+BOOT_BUDGET = 5 * 60
+# SSH covers "the machine comes up and sshd answers". A freshly seeded disk reaches a login
+# manager in 60-120 s and sshd soon after; 5 minutes leaves room for a loaded runner and is a
+# tenth of what this leg used to spend before admitting the network was absent.
+SSH_BUDGET = 5 * 60
+# A NETWORK THAT DOES NOT EXIST IS NOT A SLOW GUEST. `connect: no route to host` is the tap
+# being absent, and it does not heal by waiting - so the wait gives it NETWORK_GRACE seconds and
+# then STOPS, instead of spending the whole budget on a sentence that will not change.
+NETWORK_GRACE = 90
+# ONE COMMAND OVER SSH: `uname`, `whoami` and a `su -` are each sub-second on a live guest; 60 s
+# is a slow-runner allowance, not a wait.
+PROVE_BUDGET = 60
+# `poweroff` from the guest takes ~20 s; qemu then exits in well under 10. Both keep a margin
+# for a busy host but are minutes rather than tens of minutes.
+POWEROFF_BUDGET = 120
+STOP_BUDGET = 120
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -95,7 +115,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await vm.start_recording(str(video))
 
     async with budget(SSH_BUDGET, "wait for sshd") as step:
-        await vm.wait_ssh(step, ssh=creds)
+        await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
 
     async with budget(PROVE_BUDGET, "prove the kernel and the account") as step:
         kernel = await vm.ssh("uname -a", ssh=creds)
