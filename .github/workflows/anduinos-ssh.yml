@@ -57,9 +57,10 @@ jobs:
           {
             "name": "linux-anduinos-ssh",
             "script": "anduinos/steps/ssh.py",
-            "pull": "${{ inputs.from_tag }}",
-            "out": "linux-anduinos-ssh.qcow2",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
+            "out": "linux-anduinos-ssh.raw",
             "publish": "linux-anduinos-ssh",
+            "seed_hostname": "easyvm-anduinos",
             "timeout": 60
           }
         ]

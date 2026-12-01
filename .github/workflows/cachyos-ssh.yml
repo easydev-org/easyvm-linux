@@ -40,9 +40,10 @@ jobs:
           {
             "name": "linux-cachyos-ssh",
             "script": "cachyos/steps/ssh.py",
-            "pull": "${{ inputs.from_tag }}",
-            "out": "linux-cachyos-ssh.qcow2",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
+            "out": "linux-cachyos-ssh.raw",
             "publish": "linux-cachyos-ssh",
+            "seed_hostname": "easyvm-cachyos",
             "timeout": 60
           }
         ]

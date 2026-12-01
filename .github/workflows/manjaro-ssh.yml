@@ -40,9 +40,10 @@ jobs:
           {
             "name": "linux-manjaro-ssh",
             "script": "manjaro/steps/ssh.py",
-            "pull": "${{ inputs.from_tag }}",
-            "out": "linux-manjaro-ssh.qcow2",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
+            "out": "linux-manjaro-ssh.raw",
             "publish": "linux-manjaro-ssh",
+            "seed_hostname": "easyvm-manjaro",
             "timeout": 60
           }
         ]
