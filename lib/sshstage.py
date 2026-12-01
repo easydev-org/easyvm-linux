@@ -256,9 +256,19 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # yet - and its retype put the name on a password prompt. The read-back is only useful AFTER
         # the console has caught up, so this waits for the echo first, and retypes only when the
         # frame clearly shows a WRONG name.
-        # 320 ms, NOT 200: MEASURED on nixos, 200 ms lost a `v` from `vmuser`. The gap is the pause
-        # between two keystrokes, and the console on this guest is slower to service the keyboard than
-        # the desktops where 200 ms was measured as safe.
+        # = THE FIRST KEYSTROKE OF A BURST IS THE ONE THAT GETS LOST ======================
+        #
+        # MEASURED on nixos, four times, at 320 ms AND at 500: the console showed `umuser` and `umpass`
+        # - the `v`, the FIRST character, dropped from both. A gap between keys does not help, because
+        # the loss is at the START: the console's line discipline has just been handed focus and the
+        # first event is consumed before it is watching.
+        #
+        # SO A HARMLESS CHARACTER GOES FIRST, and it is erased. `#` is a tty's own comment: `login`
+        # reads the whole line, and a line of `#` is not a user name - so if the erase does NOT arrive
+        # the login fails cleanly rather than trying to log in as `#vmuser`.
+        await vm.type("#", gap_ms=500)
+        await vm.key("backspace")
+        await step.sleep(1)
         await vm.type(user, gap_ms=500)
         await vm.key("ret")
         await step.sleep(3)
@@ -286,9 +296,12 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # A CONSOLE ECHOES LATE AND OCR READS LATE, so this is a race with no good answer. What IS
         # reliable is the outcome: a good login prints the MOTD and a prompt, and a bad one prints
         # `Login incorrect`. The marker test below is on the SIDE of the shell, not the name.
-        # THE SAME 320 ms AS THE USER NAME, for the same measured reason: a dropped character in a
-        # password is indistinguishable from a wrong one, and the console reports both as `Login
-        # incorrect`.
+        # THE SAME WARM-UP AS THE USER NAME, for the same measured reason: `umpass` lost its `v` at
+        # 320 ms AND at 500, so the loss is at the START of the burst rather than in the gaps. A
+        # password with a dropped character is indistinguishable from a wrong one.
+        await vm.type("#", gap_ms=500)
+        await vm.key("backspace")
+        await step.sleep(1)
         await vm.type(password, gap_ms=500)
         await vm.key("ret")
         await step.sleep(4)
