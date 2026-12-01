@@ -455,19 +455,28 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # format string (`%s`) travels through the same line discipline as everything else, and one
         # lost character there turns `printf '%s\\n' pw` into something that prints nothing. `echo pw`
         # has no format string and no quoting to lose.
-        # = THE WHOLE THING INSIDE ONE `sh -c`, SO IT CANNOT BE CUT BY A SHELL THAT EXITS =====
+        # = SUDO IS UNLOCKED FIRST, ALONE, THEN THE JOB RUNS WITH NO PIPE ===============
         #
-        # MEASURED on mint twice: the console showed a bare `login:` with NO output at all, so the
-        # line never ran - the login shell was gone before the Return arrived. A login shell exits
-        # when its stdin is a tty nobody drives, and no amount of `exec bash -i` before it fixes the
-        # NEXT command, because that `exec` never ran either.
+        # MEASURED on mint in CI (run 40015b6): the console showed
         #
-        # `sudo -S sh -c '<the whole job>'` RUNS THE JOB IN A CHILD OF SUDO: the password comes in on
-        # stdin, `sh` is started BY sudo and cannot exit before its own work is done, and nothing
-        # later depends on a session surviving. This is the shape that has no free variable.
-        job = ("curl -fsSL -o /tmp/s %s && bash -x /tmp/s %s"
-               % (fetch_url, seed_password))
-        one_line = ("echo '" + seed_password + "' | sudo -S -p '' sh -c \"%s\"" % job)
+        #     sudo -S sh -c "curl ... && bash -x /tmp/s vmpass" Password: _
+        #
+        # - the whole line arrived, sudo was asked for its password, and the `echo 'vmpass' |` in
+        # FRONT of it had not put anything on stdin. A pipe typed on a tty is the fragile part: the
+        # `|` is one character that the line discipline can swallow, and then `echo` prints to the
+        # CONSOLE instead of into sudo.
+        #
+        # SO THE PASSWORD IS SPENT ON `sudo -v`, WHICH ONLY UPDATES THE TIMESTAMP, and the job is a
+        # second command with no pipe at all. sudo's timestamp then authorises it (the default is 15
+        # minutes, far longer than this install).
+        log_step("unlock sudo")
+        await vm.type("echo '" + seed_password + "' | sudo -S -p '' -v", gap_ms=320)
+        await vm.key("ret")
+        await step.sleep(8)
+
+        log_step("fetch and run the seeder")
+        one_line = ("sudo sh -c 'curl -fsSL -o /tmp/s %s && bash -x /tmp/s %s'"
+                    % (fetch_url, seed_password))
         await vm.type(one_line, gap_ms=320)
         await vm.key("ret")
         await step.sleep(20)
