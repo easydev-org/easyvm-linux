@@ -693,23 +693,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # THE SCREEN IS READ OPPORTUNISTICALLY AND NEVER TRUSTED FOR SUCCESS. A locked screen shows
         # neither sentence, and that is fine: the port is the fact that matters.
         log_step("wait for the seeder, and for sshd it enables")
-        reported_ready = False
         while True:
-            # A LOCKED SCREEN IS NOT A FAILED SEEDER, so a screenshot that cannot be read is not an
-            # error here - it is the state this loop was written to survive.
+            # = THE SCREEN IS NOT READ ANY MORE, AND THAT REMOVES THE LAST OCR ==========
+            #
+            # This loop used to run `frame.read_text` on every poll to look for the seeder's own
+            # `READY`/`FAILED` line. MEASURED: those two calls were the ONLY OCR in this repository's
+            # walkthroughs, and they were a DIAGNOSTIC - the verdict is sshd plus the marker file, both
+            # of which are read over the connection and neither of which a locked screen can hide. So
+            # the OCR is gone and the images no longer need tesseract at all.
+            #
+            # THE POINTER IS STILL MOVED: a screen that blanks wastes nothing here, but a session that
+            # locks is one whose screenshots stop saying anything a person could use afterwards, and
+            # moving is free.
             for point in AWAKE_POINTS:
                 await vm.move(*point)
-            try:
-                frame = await vm.screenshot()
-                text = await asyncio.to_thread(frame.read_text)
-            except Exception:  # noqa: BLE001 - a screen that cannot be read says nothing about sshd
-                text = ""
-            if "easyvm-seed: FAILED" in text:
-                raise SystemExit("the seeder FAILED in the guest; its own words are on the screen:\n%s"
-                                 % text[-600:])
-            if "easyvm-seed: READY" in text and not reported_ready:
-                reported_ready = True
-                step.note("the guest's own seeder reported READY (waiting for sshd to confirm)")
 
             # THE PORT IS THE VERDICT: one command over ssh, with a SHORT timeout. A failed dial
             # raises, and "not up yet" is the normal case for this loop - so the exception is the
@@ -735,17 +732,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     marker = await vm.ssh("cat /run/easyvm-seed-done 2>/dev/null || echo MISSING",
                                           ssh=creds, timeout=20)
                     done = "READY" in marker.output
-                    if done or reported_ready:
-                        step.note("sshd answers as %r and the seeder finished (%s)"
-                                  % (probe.output.strip(),
-                                     "marker" if done else "screen"))
+                    if done:
+                        step.note("sshd answers as %r and the seeder finished (marker)"
+                                  % probe.output.strip())
                         break
                     step.note("sshd answers but the seeder is still running (marker: %r)"
                               % marker.output.strip()[:40])
             except Exception:  # noqa: BLE001 - not up yet is the normal case for this loop
                 pass
-            step.note("sshd not up yet; screen says: %r"
-                      % (text[-140:].replace("\n", " | ") if text else "(screen unreadable - locked?)"))
+            step.note("sshd has not answered yet and the seeder's marker is still absent")
             await step.sleep(15)
 
     async with budget(SSH_BUDGET, "wait for sshd") as step:
