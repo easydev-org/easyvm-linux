@@ -60,7 +60,12 @@ from easyvm.progress import say, step as log_step
 # EACH PHASE'S OWN ALLOWANCE. A budget is not a detection threshold: the phase ends as soon as its own
 # fact is true, and the number only decides how long a HUNG one is tolerated.
 BOOT_BUDGET = 6 * 60
-TTY_BUDGET = 4 * 60           # the kernel draws tty2 early; a loaded runner takes a minute or two
+# SEVEN MINUTES, NOT FOUR. The kernel usually draws tty2 in a minute or two, but MEASURED on pearos
+# (run d89af26): the bootloader handed off, the frame went BLACK, and it was still black when the old
+# four-minute budget ran out - the guest had not finished a slow boot, and nothing had gone wrong on
+# the console side. A budget is a tolerance for a HUNG guest, not a race with a slow one; seven minutes
+# still fails a guest that never draws, and gives pearos the time it needs.
+TTY_BUDGET = 7 * 60
 # FOUR MINUTES, NOT TWO: a login now RETRIES the whole attempt - name, prompt, password - up to three
 # times per candidate password and four candidates, because a dropped first keystroke is recovered by
 # starting over rather than by a warm-up. MEASURED shape: ~25 s per attempt, and the successful one is
@@ -756,6 +761,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
              "{ grep -i '^AutomaticLogin=' /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null; "
              "grep -i '^autologin-user=' /etc/lightdm/lightdm.conf 2>/dev/null; "
              "grep -i '^User=' /etc/sddm.conf.d/*.conf 2>/dev/null; "
+             # COSMIC/greetd: `user = "vmuser"` under `[initial_session]`. The more specific
+             "grep -i '^user *=' /etc/greetd/config.toml 2>/dev/null; "
              "} | tr '\\n' ' '", user),
             ("root has the same password as " + user,
              "sudo -n awk -F: '$1==\"root\"{r=$2} $1==\"" + user

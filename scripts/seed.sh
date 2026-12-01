@@ -831,6 +831,32 @@ set_kv() {
     mv "$_file.new" "$_file"
 }
 
+# = EVERY GREETER CONFIG THAT EXISTS IS WRITTEN, NOT ONLY THE ONE `$DM` NAMED ======
+#
+# MEASURED on popos (run d89af26): the seeder ran, ssh came up, TWELVE of thirteen facts passed - and
+# `autologin names vmuser` read '' because the greeter's config was not one `command -v "$DM"` found.
+# A distribution can rename its binary (`gdm` vs `gdm3`), ship a second config, or use COSMIC's
+# greetd. What the proof READS is the config FILE, so what the seeder WRITES is every config file
+# whose OWN DIRECTORY exists - the directory's presence is the fact that the greeter is installed, and
+# it does not depend on which name `$DM` happened to resolve to. The `case` below is kept for `$DM`
+# but this pre-pass covers the configs it might have missed.
+for conf in /etc/gdm3/custom.conf /etc/gdm/custom.conf; do
+    if [ -d "$(dirname "$conf")" ]; then
+        set_kv "$conf" daemon AutomaticLoginEnable true
+        set_kv "$conf" daemon AutomaticLogin "$TARGET_USER"
+        say "autologin: $conf"
+    fi
+done
+# COSMIC / greetd, which Pop!_OS 24+ uses: `[initial_session] command="..." user="..."`.
+if [ -d /etc/greetd ]; then
+    [ -f /etc/greetd/config.toml ] || : >/etc/greetd/config.toml
+    if ! grep -q '^\[initial_session\]' /etc/greetd/config.toml 2>/dev/null; then
+        printf '\n[initial_session]\ncommand = "cosmic-session"\nuser = "%s"\n' "$TARGET_USER" \
+            >>/etc/greetd/config.toml
+        say "autologin: /etc/greetd/config.toml"
+    fi
+fi
+
 case "$DM" in
     gdm3|gdm)
         for conf in /etc/gdm3/custom.conf /etc/gdm/custom.conf; do
