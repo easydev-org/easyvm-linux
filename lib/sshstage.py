@@ -607,10 +607,38 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # FILE ssh can read. The redirect is in the `bash -c` string, not typed on the console, so
             # its `>` is not a tty keystroke that can be lost - and `/tmp/l` keeps the typed line SHORT
             # (68 characters) where `/tmp/easyvm-seed.log` was 90.
+            # = SUDO'S PROMPT IS WAITED FOR, NOT ASSUMED AFTER SIX SECONDS ================
+            #
+            # MEASURED on nixos (run d89af26): the console showed
+            #
+            #     [sudo] password for vmuser:
+            #
+            # and stayed there - the password had been typed SIX SECONDS after Return, before `sudo`
+            # had finished its PAM lookups (nixos resolves the user through a slower stack than the
+            # Debian-family disks), so it landed on the shell as a command and sudo waited forever.
+            #
+            # So the prompt is WAITED FOR: `[sudo] password` (or a `...word` tail, since OCR clips the
+            # P) ends a line, and the password is typed ONLY then. If the prompt never appears within
+            # ten seconds the password is still typed blind - a wrong password is `Sorry, try again`
+            # and the retry recovers, whereas typing nothing hangs for the whole budget.
             seeding = ("sudo bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1'"
                        % (seed_password, user, hostname))
-            await say_line("run the seeder as root", seeding, 6)
-            await vm.type(pw, gap_ms=320)   # the answer to sudo's own `Password:` prompt
+            log_step("run the seeder as root")
+            await vm.type(seeding, gap_ms=320)
+            await vm.key("ret")
+            saw_sudo = False
+            for _ in range(10):
+                await step.sleep(2)
+                frame = await vm.screenshot()
+                seen = (await asyncio.to_thread(_text, frame)).lower()
+                lines = [ln.strip().rstrip(":_ ").rstrip() for ln in seen.splitlines()]
+                if any("sudo" in ln and ("password" in ln or ln.endswith(("word", "uord")))
+                       for ln in lines) or console_state(seen) == "password":
+                    saw_sudo = True
+                    break
+            if not saw_sudo:
+                step.note("no sudo prompt was read; typing the password anyway")
+            await vm.type(pw, gap_ms=320)
             await vm.key("ret")
             await step.sleep(20)
 
