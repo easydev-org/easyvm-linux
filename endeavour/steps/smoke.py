@@ -33,7 +33,7 @@ MACHINE = 'q35,accel=kvm,vmport=off'
 # `-machine` FIRST, THEN THE DEVICES. `-serial` IS NOT HERE: the engine adds
 # `-serial file:<work>/console.log` to a verbatim vector that has none, because `/api/state` promises
 # that file. A script naming the path would be a second copy of a fact the daemon owns.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd', '-drive', 'if=pflash,format=raw,file=OVMF_VARS.fd', '-m', '4096', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-device', 'virtio-vga,xres=1920,yres=1080', '-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0', '-device', 'usb-kbd,bus=xhci.0', '-drive', 'file=disk.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-pci,drive=target,bootindex=0', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450']
+ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd', '-drive', 'if=pflash,format=raw,file=OVMF_VARS.fd', '-m', '4096', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-device', 'virtio-vga,xres=1920,yres=1080', '-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0', '-device', 'usb-kbd,bus=xhci.0', '-drive', 'file=disk.raw,if=none,format=raw,discard=unmap,id=target', '-device', 'virtio-blk-pci,drive=target,bootindex=0', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450']
 
 # THE FIRMWARE'S OWN SENTENCE. A disk it cannot start answers
 # `BdsDxe: failed to load ... : Not Found` / `No bootable option or device was found`.
@@ -72,9 +72,11 @@ async def wait_console(step, console: pathlib.Path, wanted: str, poll: float = 1
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     console = work / "console.log"
-    disk = work / "disk.qcow2"
+    disk = work / "disk.raw"
     if not disk.exists():
-        raise SystemExit("no disk at %s - the assets pull step must run first" % disk)
+        raise SystemExit("no disk at %s - the pull step must have unpacked it from the "
+                         "tag (oci-pull unpacks a +zstd artifact to <name> without "
+                         "the .zst)" % disk)
 
     try:
         console.unlink()
@@ -86,12 +88,35 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.launch(disk=str(disk), args=_daemon_paths(ARGS, daemon_work),
                         overlay=False, timeout_sec=BOOT_TIMEOUT)
         step.note("qemu answered")
-
+    # NO RECORDING HERE, ON PURPOSE - THE EVIDENCE THIS LEG WANTS IS ONE PICTURE.
+    #
+    # MEASURED on run 46595312162: the disk booted (`BdsDxe: starting`) and the artifact was 393
+    # BYTES, an empty zip, because this file slept 180 s and recorded nothing. The first fix was to
+    # record - and that is the WRONG fix for this leg: a smoke's verdict is the console's
+    # `BdsDxe: starting`, not a picture, and what a person needs afterwards is THE LAST FRAME, which
+    # `screenshot` gives directly. Three minutes of 1 fps PNGs and an mp4 encode buy nothing here
+    # that one screenshot does not - and they cost minutes and a multi-MB artifact per leg.
+    #
+    # (The INSTALL legs do record: their reference pictures are re-cut from that mp4. That is a
+    # different need, and `install.py` keeps its `start_recording`.)
     async with budget(BOOT_TIMEOUT, "the firmware hands control to the disk") as step:
         await wait_console(step, console, BOOTED)
 
-    async with budget(RECORD_SECONDS + 30, "record the boot") as step:
+    async with budget(RECORD_SECONDS + 30, "let the boot run for %d seconds" % RECORD_SECONDS) as step:
         await step.sleep(RECORD_SECONDS)
+
+    # = THE LAST FRAME, WHICH IS THE WHOLE POINT OF THE THREE MINUTES =======================
+    #
+    # A console line says the firmware STARTED the disk; this picture is what the guest had drawn
+    # at the end of the window - a kernel panic, a login prompt or a blank screen are each visible
+    # in it, and none of them is visible in `BdsDxe: starting`. It is taken after the sleep, so it
+    # is the last frame the run had, without an mp4 to encode or store.
+    try:
+        frame = await vm.screenshot()
+        (work / "last-frame.png").write_bytes(frame.png)
+        log_step("last frame kept", "last-frame.png (%dx%d)" % (frame.width, frame.height))
+    except Exception as e:  # noqa: BLE001 - a missing picture must not fail a boot that worked
+        log_step("could not keep the last frame", str(e))
 
     await vm.stop()
     log_step("endeavour: the disk started, and the machine was stopped")

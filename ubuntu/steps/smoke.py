@@ -88,12 +88,35 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.launch(disk=str(disk), args=_daemon_paths(ARGS, daemon_work),
                         overlay=False, timeout_sec=BOOT_TIMEOUT)
         step.note("qemu answered")
-
+    # NO RECORDING HERE, ON PURPOSE - THE EVIDENCE THIS LEG WANTS IS ONE PICTURE.
+    #
+    # MEASURED on run 46595312162: the disk booted (`BdsDxe: starting`) and the artifact was 393
+    # BYTES, an empty zip, because this file slept 180 s and recorded nothing. The first fix was to
+    # record - and that is the WRONG fix for this leg: a smoke's verdict is the console's
+    # `BdsDxe: starting`, not a picture, and what a person needs afterwards is THE LAST FRAME, which
+    # `screenshot` gives directly. Three minutes of 1 fps PNGs and an mp4 encode buy nothing here
+    # that one screenshot does not - and they cost minutes and a multi-MB artifact per leg.
+    #
+    # (The INSTALL legs do record: their reference pictures are re-cut from that mp4. That is a
+    # different need, and `install.py` keeps its `start_recording`.)
     async with budget(BOOT_TIMEOUT, "the firmware hands control to the disk") as step:
         await wait_console(step, console, BOOTED)
 
-    async with budget(RECORD_SECONDS + 30, "record the boot") as step:
+    async with budget(RECORD_SECONDS + 30, "let the boot run for %d seconds" % RECORD_SECONDS) as step:
         await step.sleep(RECORD_SECONDS)
+
+    # = THE LAST FRAME, WHICH IS THE WHOLE POINT OF THE THREE MINUTES =======================
+    #
+    # A console line says the firmware STARTED the disk; this picture is what the guest had drawn
+    # at the end of the window - a kernel panic, a login prompt or a blank screen are each visible
+    # in it, and none of them is visible in `BdsDxe: starting`. It is taken after the sleep, so it
+    # is the last frame the run had, without an mp4 to encode or store.
+    try:
+        frame = await vm.screenshot()
+        (work / "last-frame.png").write_bytes(frame.png)
+        log_step("last frame kept", "last-frame.png (%dx%d)" % (frame.width, frame.height))
+    except Exception as e:  # noqa: BLE001 - a missing picture must not fail a boot that worked
+        log_step("could not keep the last frame", str(e))
 
     await vm.stop()
     log_step("ubuntu: the disk started, and the machine was stopped")

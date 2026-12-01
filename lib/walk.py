@@ -219,7 +219,22 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
         # of the twelve installers draws its wizard BELOW a title bar or starts at y>100, so a
         # pointer there is over the desktop's own top edge and hovers nothing; and it is still
         # inside the frame, so the coordinate is valid at 1920x1080 and at the firmware's 1280x800.
-        await vm.move(frame.width // 2, 8)
+        # A CLIENT THAT HAS NO `move` STILL GETS ITS PAGE WAITED FOR.
+        #
+        # MEASURED on the easyvm-client image `v0.0.5-raw`: its `AsyncEasyVM` has click, double,
+        # drag-less key/type, launch, screenshot, state, ssh, compress and the two recording
+        # commands - and NO `move`, because the image was built before easyvm-client added it. A
+        # hard call there raises AttributeError and the leg dies IN TWO SECONDS, which is what
+        # happened on the first local run of this repository's macOS leg.
+        #
+        # The pointer move is a KEEP-AWAKE, not part of the comparison, so losing it must not lose
+        # the wait: a client without `move` falls back to the mouse-only `double` at the same point
+        # only if that exists, and otherwise to doing nothing. Nothing is pressed on a page - that is
+        # the property this line has always had - so the fallback cannot click a control.
+        try:
+            await vm.move(frame.width // 2, 8)
+        except AttributeError:
+            pass
         # = A PAGE MATCH ONLY COUNTS AT 1920x1080 =========================================
         #
         # MEASURED on run 46437775628, pearos 26 seconds in: `language` matched at 0.0237 while
