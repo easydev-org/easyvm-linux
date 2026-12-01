@@ -62,8 +62,19 @@ trap 'rm -rf "$WORK"' EXIT
 
 log() { echo "[seed-ssh] $*"; }
 
-log "unpacking $DISK (sparse - only allocated bytes are written)"
-qemu-img convert -f qcow2 -O raw "$DISK" "$BASE"
+# = THE INPUT FORMAT IS DETECTED, NOT ASSUMED TO BE QCOW2 ==============================
+#
+# MEASURED on run of d76e5ba: the install legs publish a SPARSE RAW disk, and this script ran
+#
+#     qemu-img convert -f qcow2 -O raw disk.raw BASE
+#     qemu-img: Could not open 'disk.raw': Image is not in qcow2 format
+#
+# so the whole stage failed before it had touched the disk. `qemu-img info` names the format, and
+# the SAME format is restored at the end - a seed that turned a raw disk into qcow2 would publish
+# something the walkthrough's `format=raw` could not boot.
+IN_FMT=$(qemu-img info --output=json "$DISK" | python3 -c 'import json,sys; print(json.load(sys.stdin)["format"])')
+log "unpacking $DISK (format $IN_FMT, sparse - only allocated bytes are written)"
+qemu-img convert -f "$IN_FMT" -O raw "$DISK" "$BASE"
 
 # ------------------------------------------------------------------ the layout
 #
@@ -808,9 +819,14 @@ GOT=$(stat -c %s "$BASE")
     exit 1
 }
 
-# pack it back: -c compresses, and qcow2 keeps the virtual size
-qemu-img convert -f raw -O qcow2 -c "$BASE" "$DISK.new"
+# PACK IT BACK IN THE FORMAT IT CAME IN. A qcow2 input is re-compressed; a RAW input stays raw,
+# because the leg that boots it writes `format=raw` and a qcow2 header would make that unreadable.
+if [ "$IN_FMT" = "qcow2" ]; then
+    qemu-img convert -f raw -O qcow2 -c "$BASE" "$DISK.new"
+else
+    qemu-img convert -f raw -O raw -S 4k "$BASE" "$DISK.new"
+fi
 mv "$DISK.new" "$DISK"
 
-log "done"
-qemu-img info "$DISK" | grep -E 'virtual size|disk size' | sed 's/^/  /'
+log "done ($IN_FMT)"
+qemu-img info "$DISK" | grep -E 'virtual size|disk size|file format' | sed 's/^/  /'
