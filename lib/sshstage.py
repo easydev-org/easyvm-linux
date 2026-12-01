@@ -136,11 +136,29 @@ async def wait_console(step, vm) -> None:
         frame = await vm.screenshot()
         brightness = await asyncio.to_thread(frame.mean_brightness)
         ink = await asyncio.to_thread(_ink, frame)
+        text = await asyncio.to_thread(_text, frame)
+
+        # = THE PROMPT ITSELF IS THE TEST, AND A DARK FRAME IS NOT ENOUGH ==============
+        #
+        # MEASURED on the first CI run: `brightness 0.8, ink 0.0038` was accepted as "a console
+        # is drawn" - and it was a booting frame, because a kernel that has not drawn anything yet
+        # is exactly as dark as a console. The leg then typed the account into LIGHTDM's password
+        # box, which OCR read back as
+        #
+        #     vmuser-desktop   VM User   Invalid password, please try again   [Password
+        #
+        # A CONSOLE SAYS `login:` AND NOTHING ELSE DOES. The word is short, upper- and lower-case,
+        # and OCR over a kernel console - 16-pixel monospace on black - is the easiest read in this
+        # whole file. That is the line this waits for, with the dark-frame test kept as a
+        # pre-condition so a BRIGHT frame is rejected without spending an OCR pass on it.
         if brightness < CONSOLE_MAX_BRIGHTNESS and ink >= CONSOLE_MIN_INK:
-            step.note("a console is drawn (brightness %.1f, ink %.4f)" % (brightness, ink))
-            return
-        step.note("no console yet (brightness %.1f, ink %.4f); the desktop, a splash or a blank "
-                  "frame all fail this" % (brightness, ink))
+            if "login:" in text.lower():
+                step.note("a login prompt is on tty2 (brightness %.1f)" % brightness)
+                return
+            step.note("a console is drawn but it is not a login prompt yet: %r"
+                      % (text[-80:].replace("\n", " ") if text else "(nothing readable)"))
+        else:
+            step.note("no console yet (brightness %.1f, ink %.4f)" % (brightness, ink))
 
 
 async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
@@ -159,6 +177,21 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
     """
     for password in passwords:
         log_step("log in at the console as %s" % user)
+        # = THE SWITCH IS RE-ASSERTED BEFORE EVERY ATTEMPT ==============================
+        #
+        # MEASURED on the first CI run: the desktop's display manager kept the VT and answered the
+        # keystrokes itself (`Invalid password, please try again` is LIGHTDM's sentence, not a tty's).
+        # One `ctrl+alt+F2` is not enough on a guest whose X server is still starting, so the chord is
+        # sent again and the prompt is waited for - the same test `wait_console` uses.
+        for _ in range(8):
+            frame = await vm.screenshot()
+            if "login:" in (await asyncio.to_thread(_text, frame)).lower():
+                break
+            await vm.key("ctrl+alt+f2")
+            await step.sleep(3)
+        else:
+            raise SystemExit("the console never showed a `login:` prompt; the display manager kept "
+                             "the VT, so nothing typed here would reach a shell")
         # THE PROMPT MAY BE ANYWHERE, so the account is typed after a Return that cannot hurt: a
         # `login:` prompt ignores it, and a failed attempt's prompt gets a clean line.
         await vm.key("ret")
