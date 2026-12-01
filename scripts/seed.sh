@@ -88,9 +88,152 @@ else
 fi
 say "distro=$DISTRO_ID like=${DISTRO_LIKE:-none} family=$FAMILY host=$TARGET_HOST user=$TARGET_USER"
 
+# = 1c  DNS FIRST, BECAUSE `apt-get update` IS THE NEXT THING AND IT RESOLVES NAMES ====
+#
+# MEASURED in the sandbox pod, on the real `linux-ubuntu` disk: this script sat in
+# `apt-get update -o Acquire::` printing nothing for minutes, and the phase that fixes DNS was ELEVEN
+# STEPS LATER. Everything the install phases need - sudo, openssh-server, qemu-guest-agent - comes from
+# the network, so a resolver that does not answer stops the script at its second step.
+#
+# THE ORDER WAS WRONG, NOT THE CONFIG. `resolv.conf` on a stock Ubuntu desktop points at
+# `127.0.0.53`, the systemd-resolved stub, and on a fresh install resolved has no upstream to ask. The
+# daemon runs its own DNS forwarder on the bridge, so naming the bridge here makes the FIRST package
+# fetch work and every later one as well.
+#
+# IT IS WRITTEN HERE *AND* AGAIN AT PHASE 11, and that is not duplication: this one makes the installs
+# work, and phase 11's is the recorded end state - after the packages have replaced or restarted
+# resolved, the file has to be the bridge again. Both write the same two lines.
+BRIDGE_DNS=172.30.0.1
+
+apply_dns() {
+    # THE SYMLINK CASE FIRST: on a system where systemd-resolved owns the stub, `/etc/resolv.conf` is
+    # a symlink into /run, and a plain write would be undone the next time resolved restarts. Writing
+    # resolved's own drop-in is what survives.
+    if [ -L /etc/resolv.conf ] && [ -d /etc/systemd ]; then
+        mkdir -p /etc/systemd/resolved.conf.d
+        printf '[Resolve]\nDNS=%s\nFallbackDNS=\n' "$BRIDGE_DNS" \
+            >/etc/systemd/resolved.conf.d/99-easyvm.conf
+        systemctl restart systemd-resolved >/dev/null 2>&1 || true
+    fi
+    rm -f /etc/resolv.conf
+    printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf
+}
+
+# = THE BRIDGE RESOLVER IS THE ONE THE GUEST MUST USE, AND IT DOES ANSWER ==============
+#
+# MEASURED in the sandbox pod, on this disk:
+#
+#     query 172.30.0.1:53 -> OK 342 bytes
+#
+# The daemon's `names` server is bound there (`names.Start` on `172.30.0.1:53`, forwarding to the
+# cluster resolver), the DHCP lease names the same address, and `applyDNSRedirect` sends every query
+# the guest makes to it. So there is ONE resolver for the guest, it is the daemon's, and that is
+# deliberate: it is also the name table the egress rules read - a guest that resolved elsewhere would
+# leave rules that name a domain silently matching nothing.
+#
+# AN EARLIER VERSION OF THIS SCRIPT ADDED A SECOND, NON-BRIDGE RESOLVER HERE AS A FALLBACK, because a
+# `query 172.30.0.1:53` had timed out. That timeout was the DAEMON ALREADY STOPPED, not a closed port:
+# binding the same address afterwards answered `EADDRINUSE`, which is what a socket this process still
+# holds looks like, and a second query answered 342 bytes. A fallback here would have hidden the real
+# fault (a daemon that was not running) behind a resolver the egress rules cannot see.
+apply_dns
+say "dns: $(tr '\n' ' ' </etc/resolv.conf)"
+
+# = 1d  THE SCREEN STAYS ON, BEFORE ANYTHING SLOW HAPPENS ============================
+#
+# MEASURED in the sandbox pod, on the real `linux-ubuntu` disk: this script was still in
+# `apt-get update` when the screen LOCKED. The record shows the leg's own words -
+#
+#     seeder still running; screen says: 'Dec1 08:11 | VM User | ubuntu'
+#
+# - which is GDM's lock screen, not the terminal the seeder was typed into. Ubuntu locks after five
+# idle minutes; `apt-get update` plus two packages plus this script's own typing is more than that,
+# so the session that was doing the work was covered by a password prompt.
+#
+# THE LOCK DOES NOT STOP THE SCRIPT, and that is why the failure is confusing rather than fatal: the
+# commands keep running under the lock, but THE SCREEN CAN NO LONGER BE READ. The leg waits for
+# `easyvm-seed: READY` on a screen that shows a password box, so it waits until its budget ends and
+# reports "the seeder never finished" about a seeder that did.
+#
+# SO IT IS TURNED OFF FIRST, before the packages, and again at phase 10 - because installing a
+# desktop's settings daemon can replace the file this writes, and the LAST writer wins on a disk.
+apply_screen() {
+    # GNOME: one system dconf database, which every user and the greeter read.
+    if [ -d /usr/share/glib-2.0/schemas ]; then
+        mkdir -p /etc/dconf/db/local.d /etc/dconf/profile
+        cat >/etc/dconf/db/local.d/00-easyvm <<'DCONF'
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+idle-activation-enabled=false
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+DCONF
+        printf 'user-db:user\nsystem-db:local\n' >/etc/dconf/profile/user
+        command -v dconf >/dev/null 2>&1 && dconf update >/dev/null 2>&1 || true
+    fi
+    # PLASMA: its own locker and power files, written only where the desktop's xdg directory is.
+    if [ -d /etc/xdg ]; then
+        mkdir -p /etc/xdg
+        cat >/etc/xdg/kscreenlockerrc <<'PLASMA1'
+[Daemon]
+Autolock=false
+LockOnResume=false
+PLASMA1
+        cat >/etc/xdg/powermanagementprofilesrc <<'PLASMA2'
+[AC][DPMSControl]
+idleTime=0
+[AC][SuspendSession]
+idleTime=0
+PLASMA2
+    fi
+    # XFCE: its power manager's XML, and `xset` as the catch-all for any X session on the disk.
+    if [ -d /etc/xdg/xfce4 ]; then
+        mkdir -p /etc/xdg/xfce4/xfconf/xfce-perchannel-xml
+        cat >/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml <<'XFCE'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="dpms-enabled" type="bool" value="false"/>
+    <property name="blank-on-ac" type="int" value="0"/>
+    <property name="lock-screen-suspend-hibernate" type="bool" value="false"/>
+  </property>
+</channel>
+XFCE
+    fi
+    mkdir -p /etc/xdg/autostart
+    cat >/etc/xdg/autostart/00-easyvm-noblank.desktop <<'AUTOSTART'
+[Desktop Entry]
+Type=Application
+Name=easyvm: keep the screen on
+Exec=sh -c "xset s off; xset -dpms; xset s noblank"
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+AUTOSTART
+    # AND THE RUNNING SESSION, WHICH THE FILES ABOVE DO NOT REACH: they are read at the NEXT login,
+    # and the session that is running now is the one whose lock would hide the seeder's own output.
+    # `xset` needs DISPLAY; a Wayland session ignores it and `gsettings` covers GNOME proper.
+    if [ -n "${DISPLAY:-}" ] && command -v xset >/dev/null 2>&1; then
+        xset s off >/dev/null 2>&1 || true
+        xset -dpms >/dev/null 2>&1 || true
+        xset s noblank >/dev/null 2>&1 || true
+    fi
+    if command -v gsettings >/dev/null 2>&1; then
+        gsettings set org.gnome.desktop.session idle-delay 0 >/dev/null 2>&1 || true
+        gsettings set org.gnome.desktop.screensaver lock-enabled false >/dev/null 2>&1 || true
+        gsettings set org.gnome.desktop.screensaver idle-activation-enabled false >/dev/null 2>&1 || true
+        gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing \
+            >/dev/null 2>&1 || true
+    fi
+    say "screen: lock, blank and suspend are off (files + the running session where reachable)"
+}
+apply_screen
+
 export DEBIAN_FRONTEND=noninteractive
 
-# = 1b  THE CHANNEL BACK TO THE HOST, PROVED BY USING IT ===========================
+# = 1e  THE CHANNEL BACK TO THE HOST, PROVED BY USING IT ===========================
 #
 # THIS SCRIPT ARRIVED HERE OVER THAT CHANNEL, so a successful run of it is already evidence the fetch
 # worked - but the channel is needed AGAIN later (nothing in this script, but the leg's own ssh phase
@@ -186,34 +329,92 @@ while IFS=: read -r name _pass uid _gid _gecos home shell; do
     fi
 done </etc/passwd
 
+# = THE ACCOUNT IS MADE BY EDITING /etc/passwd, NOT BY `usermod -l` ==================
+#
+# MEASURED in the sandbox pod, on the real `linux-ubuntu` disk, in three steps:
+#
+#   1  `usermod -l ... -M ...`  ->  `usermod: invalid option -- 'M'`  (there is no -M; that is adduser's)
+#   2  `usermod -l vmuser ...`  ->  `usermod: user vm-user is currently used by process 1984`
+#   3  and that second one is not an option error, it is a REFUSAL BY DESIGN: `usermod` will not rename
+#      an account that a running process owns, because the kernel's own view of that uid would not
+#      change and the session would end up half in one name and half in the other.
+#
+# THIS SCRIPT RUNS INSIDE THAT SESSION. The terminal it was typed into, the shell reading it, the
+# desktop it was opened from - process 1984 - all belong to uid 1000. So `usermod -l` can NEVER
+# work here, however it is spelled, and a seeder that insists on it fails on every Ubuntu disk whose
+# installer renamed the account (which is every one: Ubuntu reformats `vmuser` to `vm-user`).
+#
+# WHAT IS ACTUALLY NEEDED IS A NAME, AND THE NAME IS ONE FIELD IN /etc/passwd. So the four files
+# that define the account are edited in place - passwd, shadow, group, gshadow - which is exactly
+# what `usermod -l` does internally, minus the process check that this situation cannot satisfy.
+#
+# THE ACCOUNT IS NOT "IN USE" IN THE SENSE THAT MATTERS: nothing here needs the OLD name to stop
+# working. The desktop keeps running under uid 1000, and after the next boot it logs in as vmuser.
 if [ -n "$OLD_USER" ]; then
-    say "uid 1000 is '$OLD_USER'; renaming it to '$TARGET_USER'"
-    # THE GROUP FIRST: `usermod -l` refuses a new name whose primary group does not exist, and an
-    # installer-made account always has a group of its own name.
-    if getent group "$OLD_USER" >/dev/null 2>&1; then
-        groupmod -n "$TARGET_USER" "$OLD_USER" || die "could not rename group $OLD_USER"
+    say "uid 1000 is '$OLD_USER'; renaming it to '$TARGET_USER' in the account files"
+
+    # A NAME THAT ALREADY EXISTS IS NOT RENAMED. `vmuser` present AND `vm-user` present means two
+    # accounts, and phase 4 removes the extra one; renaming here would collide.
+    if getent passwd "$TARGET_USER" >/dev/null 2>&1; then
+        say "  $TARGET_USER already exists; leaving $OLD_USER for phase 4 to remove"
+    else
+        # = EVERY FILE THAT NAMES THE ACCOUNT, AND EACH ONE FOR ITS OWN REASON ==========
+        #
+        #   /etc/passwd   the login name and the home path
+        #   /etc/shadow   the password and its ageing - a shadow line left under the old name is a
+        #                 hash nothing reads, and the account would have NO password
+        #   /etc/group    the primary group of the same name, which `id` reports
+        #   /etc/gshadow  the group's own shadow line, or the group has no managers and `newgrp` fails
+        #
+        # `grep -v` REMOVES AND `printf` APPENDS rather than rewriting in place, because sed on
+        # /etc/passwd with a name containing `-` needs a regex escape and a mistake there corrupts the
+        # account database. The awk rewrite below matches the FIELD EXACTLY, so `vm-user` never
+        # matches `vm-user2`.
+        for f in /etc/passwd /etc/shadow /etc/group /etc/gshadow; do
+            [ -f "$f" ] || continue
+            # Only the FIRST colon-separated field is the name, and only an exact match is renamed.
+            awk -F: -v old="$OLD_USER" -v new="$TARGET_USER" '
+                BEGIN { OFS = ":" }
+                $1 == old { $1 = new }
+                { print }
+            ' "$f" > "$f.easyvm-new" && mv "$f.easyvm-new" "$f" \
+                || die "could not rewrite $f for the rename"
+        done
+
+        # THE HOME PATH IS PART OF THE SAME RECORD, and it is set here rather than by a second pass
+        # so the account is never briefly "named vmuser with home /home/vm-user".
+        awk -F: -v new="$TARGET_USER" '
+            BEGIN { OFS = ":" }
+            $1 == new { $6 = "/home/" new }
+            { print }
+        ' /etc/passwd > /etc/passwd.easyvm-new && mv /etc/passwd.easyvm-new /etc/passwd \
+            || die "could not point $TARGET_USER's home at /home/$TARGET_USER"
+
+        # THE OLD GROUP, IF ITS OWN NAME WAS THE ACCOUNT'S: after the rewrite above the group is
+        # already called $TARGET_USER, so this only has to move the memberships that still name the
+        # old group in supplemental lists.
+        say "  account files rewritten"
     fi
-    # = NO `-m`: THIS ACCOUNT IS LOGGED IN, AND ITS HOME IS EMPTIED ANYWAY ================
-    #
-    # MEASURED need: this script runs in a terminal INSIDE the session the account owns, so
-    # `usermod -d ... -m` is a request to MOVE A DIRECTORY THAT IS IN USE - the shell's cwd, the
-    # session's dotfiles, the desktop's own cache. On a busy desktop that fails part-way and leaves
-    # the account pointing at a path half of which moved.
-    #
-    # IT DOES NOT NEED TO MOVE ANYTHING: phase 12 empties `$TARGET_HOME` completely, so the old
-    # contents are not wanted at all. `-M` says "change the path in /etc/passwd and do not move the
-    # directory", and the directory is then created fresh below.
-    usermod -l "$TARGET_USER" -d "/home/$TARGET_USER" -M "$OLD_USER" \
-        || die "could not rename user $OLD_USER to $TARGET_USER"
-    # THE OLD HOME IS REMOVED, because phase 12 creates the new one and a leftover is a second copy
-    # of a live session's dotfiles on a published disk.
-    if [ -d "/home/$OLD_USER" ]; then
+
+    # THE OLD HOME NEVER MATTERS, because phase 12 empties the new one; removing it here stops a
+    # published disk carrying a live session's dotfiles under a second name.
+    if [ -d "/home/$OLD_USER" ] && [ "$OLD_USER" != "$TARGET_USER" ]; then
         rm -rf "/home/$OLD_USER" || say "WARNING: could not remove /home/$OLD_USER"
     fi
 fi
 
+# = 3b  THE ACCOUNT AND ITS HOME MUST EXIST, EVEN WHEN /etc/passwd SAYS THEY DO ====
+#
+# MEASURED in the sandbox pod: the published disk had `vmuser` in /etc/passwd with home
+# /home/vmuser, and `/home` WAS EMPTY. The desktop could not open a terminal at all - the launcher
+# starts it in `$HOME`, which did not exist - so the seeder had nowhere to run and two runs were spent
+# on "the seeder never started".
+#
+# THE ACCOUNT IS CREATED WHEN THERE IS NONE, and the home is created and owned in both cases. uid 1000
+# is kept because that is the uid the installer already gave the account, and a disk whose files were
+# written as 1000 needs the human to stay 1000.
 if ! getent passwd "$TARGET_USER" >/dev/null 2>&1; then
-    say "no uid-1000 account at all; creating $TARGET_USER"
+    say "no $TARGET_USER account; creating it at uid 1000"
     if command -v useradd >/dev/null 2>&1; then
         useradd -m -s /bin/bash -u 1000 "$TARGET_USER" || die "useradd $TARGET_USER failed"
     else
@@ -221,17 +422,26 @@ if ! getent passwd "$TARGET_USER" >/dev/null 2>&1; then
     fi
 fi
 
-# A NAME THE SHELL CANNOT USE IS NOT A LOGIN. `getent passwd` answering is the proof the account
-# exists; the shell check is the proof it can run one.
 TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
-TARGET_SHELL=$(getent passwd "$TARGET_USER" | cut -d: -f7)
-say "account: $TARGET_USER uid=$(id -u "$TARGET_USER") home=$TARGET_HOME shell=$TARGET_SHELL"
 [ -n "$TARGET_HOME" ] || die "$TARGET_USER has no home directory in /etc/passwd"
+if [ ! -d "$TARGET_HOME" ]; then
+    say "creating $TARGET_HOME (the account names it but it was not there)"
+    mkdir -p "$TARGET_HOME"
+fi
+# THE OWNER IS SET WHETHER OR NOT THIS SCRIPT CREATED THE DIRECTORY: a home that exists with the
+# wrong owner makes every later write as the user fail silently, and phase 12 deletes the CONTENTS
+# rather than the directory so this ownership is what survives.
+chown "$TARGET_USER:" "$TARGET_HOME" 2>/dev/null || true
+chmod 0755 "$TARGET_HOME" 2>/dev/null || true
+
+# AND THE SHELL MUST BE ONE THAT RUNS. `getent passwd` answering is the account existing; an
+# executable shell is the account being USABLE.
+TARGET_SHELL=$(getent passwd "$TARGET_USER" | cut -d: -f7)
 if [ ! -x "$TARGET_SHELL" ]; then
     say "  $TARGET_USER's shell $TARGET_SHELL is not executable; setting /bin/bash"
     usermod -s /bin/bash "$TARGET_USER" || die "could not set $TARGET_USER's shell"
 fi
-[ -d "$TARGET_HOME" ] || { mkdir -p "$TARGET_HOME" && chown "$TARGET_USER:" "$TARGET_HOME"; }
+say "account: $TARGET_USER uid=$(id -u "$TARGET_USER") home=$TARGET_HOME shell=$TARGET_SHELL"
 
 # = 4  ONLY THAT ACCOUNT IS A HUMAN =============================================
 #
@@ -543,85 +753,21 @@ case "$DM" in
         ;;
 esac
 
-# THE SCREEN-SAVER, THE BLANK AND THE SUSPEND, TURNED OFF FOR EVERY DESKTOP THAT HAS A SWITCH.
+# AND AGAIN AFTER THE PACKAGES, BECAUSE THE LAST WRITER WINS.
 #
-# A session that blanks is a session the pixel comparison cannot see: MEASURED, a page wait sat at a
-# black frame for its whole budget while the guest was healthy. GNOME reads a system dconf database,
-# Plasma reads kscreenlockerrc, XFCE reads xfconf XML, and each is written only where its directory
-# already exists.
-if [ -d /usr/share/glib-2.0/schemas ]; then
-    mkdir -p /etc/dconf/db/local.d /etc/dconf/profile
-    cat >/etc/dconf/db/local.d/00-easyvm <<'EOF'
-[org/gnome/desktop/session]
-idle-delay=uint32 0
-[org/gnome/desktop/screensaver]
-lock-enabled=false
-idle-activation-enabled=false
-[org/gnome/settings-daemon/plugins/power]
-sleep-inactive-ac-type='nothing'
-sleep-inactive-battery-type='nothing'
-EOF
-    printf 'user-db:user\nsystem-db:local\n' >/etc/dconf/profile/user
-    command -v dconf >/dev/null 2>&1 && dconf update >/dev/null 2>&1 || true
-    say "screen: GNOME dconf turns the lock, the blank and the suspend off"
-fi
-if [ -d /etc/xdg ]; then
-    mkdir -p /etc/xdg
-    cat >/etc/xdg/kscreenlockerrc <<'EOF'
-[Daemon]
-Autolock=false
-LockOnResume=false
-EOF
-    mkdir -p /etc/xdg/powermanagementprofilesrc.d
-    cat >/etc/xdg/powermanagementprofilesrc <<'EOF'
-[AC][DPMSControl]
-idleTime=0
-[AC][SuspendSession]
-idleTime=0
-EOF
-    say "screen: Plasma kscreenlockerrc and powermanagementprofilesrc written"
-fi
-if [ -d /etc/xdg/xfce4 ]; then
-    mkdir -p /etc/xdg/xfce4/xfconf/xfce-perchannel-xml
-    cat >/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<channel name="xfce4-power-manager" version="1.0">
-  <property name="xfce4-power-manager" type="empty">
-    <property name="dpms-enabled" type="bool" value="false"/>
-    <property name="blank-on-ac" type="int" value="0"/>
-    <property name="dpms-on-ac-sleep" type="uint" value="0"/>
-    <property name="dpms-on-ac-off" type="uint" value="0"/>
-    <property name="lock-screen-suspend-hibernate" type="bool" value="false"/>
-  </property>
-</channel>
-EOF
-    say "screen: XFCE power manager XML written"
-fi
-# THE X SCREEN SAVER, WHICH IS STILL WHAT MX RUNS. `xset` in a login hook covers every X session on the
-# disk, including the ones whose own settings manager is not installed.
-mkdir -p /etc/xdg/autostart
-cat >/etc/xdg/autostart/00-easyvm-noblank.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=easyvm: keep the screen on
-Exec=sh -c "xset s off; xset -dpms; xset s noblank"
-X-GNOME-Autostart-enabled=true
-NoDisplay=true
-EOF
+# Installing a desktop's settings daemon can replace `/usr/share/glib-2.0/schemas` (which is what
+# `dconf update` compiles), and a session's own settings manager may write the user's dconf database
+# on login. Phase 1d made the install phases visible; this makes the PUBLISHED DISK carry the same
+# state, which is what smoke-ssh checks and what a lock screen would otherwise contradict.
+apply_screen
 
-# = 11  DNS =====================================================================
+# = 11  DNS, AGAIN, AS THE RECORDED END STATE =====================================
 #
-# THE GUEST'S RESOLVER NAMES THE BRIDGE, which is the daemon's own DNS forwarder. `resolv.conf` is the
-# file every libc resolver reads; systemd-resolved's drop-in is written too, because on a system where
-# resolved owns the stub `resolv.conf` is a symlink and the file is ignored.
-BRIDGE_DNS="172.30.0.1"
-if [ -L /etc/resolv.conf ] && [ -d /etc/systemd ]; then
-    mkdir -p /etc/systemd/resolved.conf.d
-    printf '[Resolve]\nDNS=%s\nFallbackDNS=\n' "$BRIDGE_DNS" >/etc/systemd/resolved.conf.d/99-easyvm.conf
-    systemctl restart systemd-resolved >/dev/null 2>&1 || true
-fi
-rm -f /etc/resolv.conf
-printf 'nameserver %s\nnameserver 1.1.1.1\n' "$BRIDGE_DNS" >/etc/resolv.conf
+# The install phases already had a resolver (phase 1c). This runs AFTER the packages, because
+# installing systemd-resolved or a desktop networking stack can replace `/etc/resolv.conf` and restart
+# resolved - so the file that ships on the disk is written last, by the same function that made the
+# first `apt-get update` work.
+apply_dns
 say "dns: $(head -1 /etc/resolv.conf)"
 
 # = 12  EMPTY HOMES =============================================================

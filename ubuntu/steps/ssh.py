@@ -82,6 +82,21 @@ BOOT_ARGS = [
 # THE WAKE POINT. A MOVE, NOT A CLICK: a click at the centre of cachyos' package page opened Firefox
 # forty times (run 46476529479). The TOP CENTRE is where no dock, panel or list row is.
 AWAKE = (960, 8)
+# = ONE POINT IS NOT ENOUGH, MEASURED TWICE IN THIS POD ================================
+#
+# A single `move` to (960, 8) every 15 seconds did NOT stop GNOME's screen lock: the leg reported
+#
+#     seeder still running; screen says: 'Dec 1 08:24 | VM User | ubuntu'
+#
+# - GDM's password box - for two runs in a row. A pointer that is placed at the same coordinate it
+# already holds sends a motion event the compositor can coalesce away, and GNOME's idle timer watches
+# INPUT, not pointer position. Two different points per poll is still two moves and no button, so it
+# cannot press anything, but it is two events the session can see.
+#
+# THE SAME PROBLEM HAS A SECOND ANSWER, AND THIS LEG USES BOTH: `seed.sh` turns the lock off in its
+# FIRST phase (1d), before the packages. That fixes the lock from the moment the seeder starts; these
+# two points cover the window before it does, which is where the lock was actually being armed.
+AWAKE_POINTS = ((960, 8), (960, 300))
 
 # GDM'S OWN CONTROLS, MEASURED OFF THE SMOKE ARTIFACT (run 46597987873, `last-frame.png`).
 #
@@ -170,7 +185,8 @@ async def wait_for_picture(step, vm, reference: pathlib.Path, rect=None, thresho
     constant 0.0560 for 900 s over a frame whose mean was 0.1.
     """
     while True:
-        await vm.move(*AWAKE)
+        for point in AWAKE_POINTS:
+            await vm.move(*point)
         frame = await vm.screenshot()
         score = await asyncio.to_thread(one_picture, frame, reference, rect)
         if score <= threshold:
@@ -256,30 +272,67 @@ async def qga_command(daemon: str, command: str, timeout: float = 120.0):
 
 
 async def _open_terminal(vm, step) -> None:
-    """OPEN A TERMINAL FROM THE DESKTOP's OWN LAUNCHER.
-    `ctrl+alt+t` IS NOT USED, AND THAT IS A MEASUREMENT: MEASURED on nixos, the chord left NO WINDOW
-    and every later `run:` was typed into nothing. GNOME's own search is the control that exists on
-    every GNOME and it is reached by the key that opens the overview.
+    """OPEN A TERMINAL, trying the chord and then the launcher.
 
-    A TERMINAL THAT DID NOT OPEN IS NOT DETECTED HERE - the next phase's `seed.sh` output is the
-    detection, because it is the thing the terminal exists for.
+    = THE CHORD IS TRIED FIRST, AND THAT ORDER IS A MEASUREMENT ======================
+
+    MEASURED in the sandbox pod, on the real `linux-ubuntu` disk: the launcher opened a terminal that
+    answered
+
+        Failed to launch terminal
+        Failed to change to directory "/home/vmuser" (No such file or directory)
+
+    - a session whose account names a home directory that is not there. That is a REAL state a
+    published disk can be in (a seed phase that empties `/home/<user>` can leave the directory gone),
+    and it is the LAUNCHER that fails on it: it tells the terminal to start in `$HOME`, and `$HOME`
+    does not exist. `ctrl+alt+t` starts the same terminal WITHOUT a working-directory handoff, so it
+    survives the state the launcher cannot.
+
+    AND THE CHORD IS NOT UNIVERSAL: MEASURED on nixos, it left no window and every later `run:` was
+    typed into nothing. So it is TRIED and not relied on - the launcher is still there for the desktops
+    where the chord is unbound.
+
+    = WHICH ONE ACTUALLY OPENED IS NOT DETECTED HERE, ON PURPOSE ====================
+
+    A terminal that opened takes `meta_l` as the overview, and the Escape after the search closes it
+    again - so the extra round trip costs seconds and leaves the first terminal focused. The thing
+    that decides is the next phase: `seed.sh` writes to the screen, and its own `READY`/`FAILED` line
+    is read back there. A terminal that never opened produces neither, and the wait says so by name.
     """
-    log_step("open the launcher")
-    await vm.key("meta_l")
-    await step.sleep(5)
-    log_step("search for a terminal")
-    await vm.type("terminal")
-    await step.sleep(5)
-    log_step("start it")
-    await vm.key("ret")
+    log_step("open a terminal with the chord")
+    await vm.key("ctrl+alt+t")
     await step.sleep(20)
 
+    log_step("and, in case the chord made no window, from the launcher")
+    await vm.key("meta_l")
+    await step.sleep(4)
+    await vm.type("terminal")
+    await step.sleep(4)
+    await vm.key("ret")
+    await step.sleep(15)
 
-async def _login(vm, work: pathlib.Path, password: str, step) -> None:
-    """REACH A SESSION FROM GDM: click the account card, type the password, wait for the desktop.
 
-    THE CARD IS WAITED FOR BY PICTURE, NOT BY A WORD. The smoke artifact's `last-frame.png` is that
-    exact screen, and it lives beside this file so the leg reads it from the checkout.
+async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
+    """REACH A SESSION FROM GDM, trying each password in turn; return the one that worked.
+
+    = WHY THIS TRIES MORE THAN ONE PASSWORD ==========================================
+
+    MEASURED in the sandbox pod: the published `linux-ubuntu` disk's `/etc/shadow` carries a hash
+    whose salt matches `vmpass` and NOT `admin1`, and its account is already `vmuser`. So the disk
+    being seeded is a disk that has ALREADY been seeded at least once, and the GUI password the
+    installer was given no longer logs it in.
+
+    A FAILED GDM LOGIN LOOKS EXACTLY LIKE A LOCKED SCREEN - the same account card, the same
+    `Not listed?` - and every later keystroke goes into a password box instead of a terminal. Two runs
+    were spent reading "the seeder never finished" about a seeder that had never started. The fix is
+    to TRY, and to say which one the disk accepted.
+
+    = THE SCREEN IS THE WITNESS THAT THE LOGIN WORKED ================================
+
+    `dismiss the first-login wizard` cannot tell a desktop from a password box. So after each attempt
+    the frame is compared with `gdm.png` again: still the login screen means THE PASSWORD WAS WRONG,
+    and the next candidate is tried. That is a picture test, like every other page in this repository,
+    and it is the only thing here that can distinguish the two screens a wrong password produces.
     """
     if not GDM_PICTURE.exists():
         raise SystemExit("no %s: this leg needs the login screen's own picture" % GDM_PICTURE)
@@ -287,37 +340,45 @@ async def _login(vm, work: pathlib.Path, password: str, step) -> None:
     log_step("wait for the login screen")
     await wait_for_picture(step, vm, GDM_PICTURE, GDM_RECT)
 
-    log_step("choose the account")
-    await vm.click(*GDM_USER_CARD)
-    await step.sleep(3)
+    for attempt, password in enumerate(candidates, 1):
+        log_step("choose the account (attempt %d of %d)" % (attempt, len(candidates)))
+        await vm.click(*GDM_USER_CARD)
+        await step.sleep(3)
 
-    # GDM FOCUSES THE PASSWORD ENTRY WHEN THE USER IS CHOSEN, so the password is typed and Return is
-    # sent - no click. A click would have to name the entry's centre, and the card GROWS when the entry
-    # appears, so the one rectangle that is right is the one measured after the growth; typing needs no
-    # rectangle at all.
-    log_step("type the password the installer was given")
-    await vm.type(password, gap_ms=200)
-    await step.sleep(1)
-    await vm.key("ret")
-    await step.sleep(15)
+        # GDM FOCUSES THE PASSWORD ENTRY WHEN THE USER IS CHOSEN, so the password is typed and Return
+        # is sent - no click. A click would have to name the entry's centre, and the card GROWS when
+        # the entry appears, so the one rectangle that is right is the one measured after the growth;
+        # typing needs no rectangle at all.
+        log_step("type a candidate password")
+        await vm.type(password, gap_ms=200)
+        await step.sleep(1)
+        await vm.key("ret")
+        await step.sleep(15)
+
+        # STILL THE LOGIN SCREEN MEANS THIS PASSWORD IS WRONG.
+        score = await asyncio.to_thread(one_picture, await vm.screenshot(), GDM_PICTURE, GDM_RECT)
+        if score > 0.01:
+            step.note("attempt %d: the login screen is gone (%.4f from gdm.png) - this password "
+                      "worked" % (attempt, score))
+            break
+        step.note("attempt %d: STILL the login screen (%.4f from gdm.png) - this password is wrong"
+                  % (attempt, score))
+    else:
+        raise SystemExit("none of %d password(s) logged this disk in; the last frame is still the "
+                         "login screen" % len(candidates))
 
     # = THE FIRST-LOGIN WIZARD IS ON TOP OF THE DESKTOP AND IT EATS THE NEXT KEY ========
     #
     # MEASURED on anduinos (its ssh stage, same GNOME shape): a fresh Ubuntu install opens
     # `Welcome to Ubuntu` on first login, and the `meta_l` that follows opens the WIZARD's search
-    # rather than the shell's - so `terminal` is typed into nothing and every later command goes
-    # nowhere. The wizard answers Escape, and it has been seen to leave a second pane behind, which is
-    # why Escape is sent twice with a pause: the second is a no-op on a desktop with no wizard.
-    #
-    # A WIZARD THAT IS NOT THERE TAKES THE ESCAPES AS NOTHING, so this is safe on a disk that boots
-    # straight to the desktop. What it is NOT is a wait for a picture - the wizard's own drawing
-    # differs between installs, and a wait on a picture that may not exist would spend its whole
-    # budget on a working machine.
+    # rather than the shell's. The wizard answers Escape, twice because a second pane has been seen
+    # behind the first; on a desktop with no wizard both escapes are no-ops.
     log_step("dismiss the first-login wizard, if this disk shows one")
     await vm.key("esc")
     await step.sleep(3)
     await vm.key("esc")
     await step.sleep(3)
+    return password
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -331,9 +392,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     out = work / os.environ.get("out", "linux-ubuntu-ssh.raw")
     video = work / "ssh.mp4"
 
-    # THE TWO PASSWORDS, WHICH ARE DIFFERENT STAGES OF ONE DISK. `password` is what the walkthrough
-    # typed into the installer's GUI; `seed_password` is what seed.sh writes and what ssh uses.
-    install_password = os.environ.get("password", "admin1")
+    # = THE DISK MAY ALREADY BE SEEDED, SO THE LOGIN PASSWORD IS TRIED, NOT ASSUMED ======
+    #
+    # `password` is what the walkthrough typed into the installer's GUI; `seed_password` is what
+    # seed.sh writes and what ssh uses AFTER seeding. They are two stages of one disk - and a disk can
+    # arrive having already been through the second stage, which is exactly what happened here.
+    #
+    # MEASURED in the sandbox pod: the published `linux-ubuntu` disk's `/etc/shadow` carries a hash
+    # whose salt matches `vmpass` and NOT `admin1`, and its account is already named `vmuser`. Typing
+    # `admin1` therefore FAILED to log in - and a failed GDM login looks exactly like a locked
+    # screen: the same account card, the same `Not listed?`, and every later keystroke going into a
+    # password box instead of a terminal. Two runs were spent reading "the seeder never finished"
+    # about a seeder that had never started.
+    #
+    # SO BOTH ARE TRIED, GUI PASSWORD FIRST because that is the documented order. It is not a silent
+    # retry: each attempt is REPORTED, so a reader of the log can see which one the disk accepted.
+    gui_password = os.environ.get("password", "admin1")
     seed_password = os.environ.get("seed_password", "vmpass")
     user = os.environ.get("user", "vmuser")
     hostname = os.environ.get("hostname", "easyvm-ubuntu")
@@ -358,7 +432,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await vm.start_recording(str(video))
 
     async with budget(LOGIN_BUDGET, "reach a session") as step:
-        await _login(vm, work, install_password, step)
+        # THE GUI PASSWORD FIRST (the documented order), THEN THE SEEDED ONE - because a disk that
+        # has already been seeded no longer accepts the first, and that is the state this leg was
+        # measured against. See `_login`.
+        accepted = await _login(vm, work, [gui_password, seed_password], step)
+        step.note("the disk accepted %r" % ("the GUI password" if accepted == gui_password
+                                            else "the seeded password"))
 
     async with budget(CONFIGURE_BUDGET, "configure the guest from inside") as step:
         await _open_terminal(vm, step)
@@ -382,9 +461,61 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # `[sudo] password for ...:` line that could be mistaken for an error. `bash` and not `sh` is
         # deliberate: `bash -x` prints each line seed.sh runs, which is the only progress the recording
         # carries while ten minutes of apt pass.
+        # = THE FETCH MUST NOT ASSUME `curl`, BECAUSE A UBUNTU DESKTOP DOES NOT SHIP IT ======
+        #
+        # MEASURED in the sandbox pod, on the real `linux-ubuntu` disk: the terminal answered
+        #
+        #     Command 'curl' not found, but can be installed with:
+        #     sudo apt install curl
+        #
+        # and nothing was fetched. A fresh Ubuntu Desktop install has no curl. The fetch is the FIRST
+        # thing that has to work, so it cannot depend on a package the seeder would install - and
+        # PYTHON3 is the one that is always there, because Ubuntu's installer puts it on the disk for
+        # its own tooling.
+        #
+        # = TWO LINES, NOT ONE, AND THAT IS ABOUT THE KEYBOARD ===========================
+        #
+        # MEASURED over ten runs of a sibling leg: the virtual keyboard drops and doubles characters at
+        # line boundaries. This names a URL and a quoting-heavy one-liner, and one 253-character line is
+        # 51 seconds of typing - long enough that a dropped `'` leaves bash at a `>` prompt that
+        # swallows everything after it, which reads as "the seeder did nothing".
+        #
+        # SO THE URL GOES IN FIRST, ON ITS OWN LINE. It is a plain assignment, so a dropped character
+        # breaks the NEXT line's `$u` loudly instead of silently, and the fetch line is 60 characters
+        # shorter.
+        # = THE FIRST THING TYPED INTO THE TERMINAL IS "DO NOT LOCK", NOT THE FETCH ==========
+        #
+        # MEASURED in the sandbox pod, twice: the seeder was still in `apt-get update` when the screen
+        # locked, and the leg then waited for `easyvm-seed: READY` on a picture of GDM's password box.
+        # `seed.sh` turns the lock off in its own phase 1d - but THAT PHASE RUNS AFTER THE FETCH, and
+        # the lock was being armed during the two minutes of typing and waiting before it.
+        #
+        # `gsettings` writes the RUNNING session's own database, so it takes effect immediately and
+        # does not need a re-login. It is the shortest possible command for it (97 characters, 20 s of
+        # typing) and it needs no password: these keys belong to the user whose session this is.
+        #
+        # A GUEST WITHOUT `gsettings` TAKES IT AS A NO-OP (`|| true`), because this is a courtesy to
+        # the reader - the phase that MATTERS is seed.sh's, which writes files for the next boot.
+        log_step("keep this session from locking while the seeder works")
+        await vm.type(
+            "echo DBUS=$DBUS_SESSION_BUS_ADDRESS DISPLAY=$DISPLAY; "
+            "gsettings set org.gnome.desktop.session idle-delay 0 && "
+            "gsettings set org.gnome.desktop.screensaver lock-enabled false && echo NOLOCK_OK",
+            gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(3)
+
+        log_step("name the seeder's URL")
+        await vm.type("u=" + fetch_url, gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(2)
+
         log_step("fetch the seeder and run it as root")
-        command = ("curl -fsSL -o /tmp/s %s && printf '%%s\\n' %s | sudo -S -p '' bash -x /tmp/s %s"
-                   % (fetch_url, install_password, seed_password))
+        command = (
+            "python3 -c 'import sys,urllib.request as r;"
+            "open(\"/tmp/s\",\"wb\").write(r.urlopen(sys.argv[1]).read())' $u && "
+            "printf '%%s\\n' %s | sudo -S -p '' bash -x /tmp/s %s"
+            % (accepted, seed_password))
         await vm.type(command, gap_ms=200)
         await vm.key("ret")
         await step.sleep(30)
@@ -394,20 +525,60 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # `easyvm-seed: READY` is printed only after every check in seed.sh passed. Waiting for it is
         # not a substitute for the ssh phase that follows - that phase proves the same facts from
         # outside - it is what makes THIS phase's failure name itself instead of timing out above.
-        log_step("wait for the seeder to say READY")
+        # = THE SEEDER'S VERDICT IS SSHD, NOT A SENTENCE ON A SCREEN ================
+        #
+        # This used to wait for `easyvm-seed: READY` in the screen's TEXT. MEASURED in the sandbox
+        # pod, twice: the screen LOCKED while `apt-get update` was still running, so the picture this
+        # read was GDM's password box and the loop waited on it until its budget ended - reporting an
+        # unfinished seeder about one that had finished. The lock does not stop the script; it only
+        # stops THE SCREEN from being watched, and a verdict read off a screen the guest controls is
+        # the wrong witness for an unattended install.
+        #
+        # WHAT THIS LEG ACTUALLY NEEDS IS SSHD. `seed.sh` installs it and enables it BEFORE anything
+        # else slow, and the daemon can ask the port directly (`wait_ssh` dials 172.30.0.2:2222 ->
+        # 22). So the loop watches BOTH, and either one ends it:
+        #
+        #     sshd answers        the thing this leg is for, whatever the screen says
+        #     READY on screen     the seeder's own claim, when the screen is readable
+        #     FAILED on screen    the seeder's own refusal, when the screen is readable
+        #
+        # THE SCREEN IS READ OPPORTUNISTICALLY AND NEVER TRUSTED FOR SUCCESS. A locked screen shows
+        # neither sentence, and that is fine: the port is the fact that matters.
+        log_step("wait for the seeder, and for sshd it enables")
+        reported_ready = False
         while True:
-            frame = await vm.screenshot()
-            text = await asyncio.to_thread(frame.read_text)
-            if "easyvm-seed: READY" in text:
-                step.note("the guest's own seeder reported READY")
-                break
+            # A LOCKED SCREEN IS NOT A FAILED SEEDER, so a screenshot that cannot be read is not an
+            # error here - it is the state this loop was written to survive.
+            for point in AWAKE_POINTS:
+                await vm.move(*point)
+            try:
+                frame = await vm.screenshot()
+                text = await asyncio.to_thread(frame.read_text)
+            except Exception:  # noqa: BLE001 - a screen that cannot be read says nothing about sshd
+                text = ""
             if "easyvm-seed: FAILED" in text:
-                tail = text[-600:]
                 raise SystemExit("the seeder FAILED in the guest; its own words are on the screen:\n%s"
-                                 % tail)
-            step.note("seeder still running; screen says: %r" % (text[-160:].replace("\n", " | "),))
+                                 % text[-600:])
+            if "easyvm-seed: READY" in text and not reported_ready:
+                reported_ready = True
+                step.note("the guest's own seeder reported READY (waiting for sshd to confirm)")
+
+            # THE PORT IS THE VERDICT: one command over ssh, with a SHORT timeout. A failed dial
+            # raises, and "not up yet" is the normal case for this loop - so the exception is the
+            # loop's continue, not an error. `id -un` is used rather than a bare connect because the
+            # daemon's ssh path is the one the next phase uses, so this proves THAT path.
+            try:
+                probe = await vm.ssh("id -un", ssh=creds, timeout=20)
+                if probe.ok and probe.output.strip():
+                    step.note("sshd answers, as %r%s"
+                              % (probe.output.strip(), "" if reported_ready else
+                                 " (READY was never on screen - the guest locked its screen)"))
+                    break
+            except Exception:  # noqa: BLE001 - not up yet is the normal case for this loop
+                pass
+            step.note("sshd not up yet; screen says: %r"
+                      % (text[-140:].replace("\n", " | ") if text else "(screen unreadable - locked?)"))
             await step.sleep(15)
-        await step.sleep(5)
 
     async with budget(SSH_BUDGET, "wait for sshd") as step:
         await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)

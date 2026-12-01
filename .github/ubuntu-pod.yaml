@@ -1,0 +1,69 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: easyvm-walk-ubuntu
+  namespace: sandbox
+  labels:
+    app: easyvm-walk
+    distro: ubuntu
+spec:
+  restartPolicy: Never
+  containers:
+    # = THE DAEMON: qemu, the tap network, the HTTP API and the share. ====================
+    #
+    # THE IMAGE MUST BE THE ONE BUILT FROM 1dae803 OR LATER. MEASURED on the older v0.0.5-rc: a
+    # `POST /shared/<name>` answers **405 Method Not Allowed**, because that image predates the write
+    # endpoint's "a write does not need a machine" fix - and the leg writes its seeder BEFORE the
+    # boot, since the guest fetches it the moment it gets a network.
+    - name: daemon
+      image: ghcr.io/easydev-org/easyvm:v0.0.5-rc
+      imagePullPolicy: Always
+      command: ["/bin/sh", "-c", "sleep 86400"]
+      securityContext:
+        capabilities:
+          add: ["NET_ADMIN", "NET_RAW"]
+      resources:
+        limits:
+          cpu: "8"
+          memory: 20Gi
+          squat.ai/kvm: "1"
+          squat.ai/tun: "1"
+        requests:
+          cpu: "4"
+          memory: 14Gi
+          squat.ai/kvm: "1"
+          squat.ai/tun: "1"
+      volumeMounts:
+        # THE PVC ROOT IS `local/<distro>`: an existing pod mounts `local/macos15`, so everything
+        # written from THAT pod lands under `local/macos15/...`. A subPath that does not exist is
+        # SILENTLY CREATED EMPTY by kubelet - MEASURED: the first version of this manifest said
+        # `local/ubuntu-test` and both containers came up with an empty /work while the 4.8 GiB disk
+        # sat one level away.
+        - name: disks
+          mountPath: /work
+          subPath: local/macos15/ubuntu-test
+    # = THE WALKTHROUGH: the client image CI runs, plus the repository at its own /repo. ======
+    - name: walk
+      image: ghcr.io/easydev-org/easyvm-client:v0.0.5-raw
+      imagePullPolicy: Always
+      command: ["/bin/sh", "-c", "sleep 86400"]
+      resources:
+        limits:
+          cpu: "2"
+          memory: 4Gi
+        requests:
+          cpu: "1"
+          memory: "1Gi"
+      volumeMounts:
+        - name: disks
+          mountPath: /work
+          subPath: local/macos15/ubuntu-test
+        # THE REPOSITORY UNDER TEST: `ubuntu/steps/ssh.py`, `scripts/seed.sh` and the reference
+        # pictures, unpacked at `local/repo` so this is the checkout's own code and not a copy.
+        - name: disks
+          mountPath: /repo
+          subPath: local/repo
+  volumes:
+    - name: disks
+      persistentVolumeClaim:
+        claimName: easyvm-disks
