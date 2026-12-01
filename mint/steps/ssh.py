@@ -104,7 +104,17 @@ AWAKE_POINTS = ((960, 8), (960, 300))
 # at (960, 482) with its highlight ring from x 780 to x 1140, `Not listed?` beneath it, and the Ubuntu
 # logo at the bottom. The card is the ONLY control on the screen, so clicking it is not a guess about
 # which of several things is a button.
-GDM_USER_CARD = (880, 482)
+# = LIGHTDM PUTS ITS PANEL AT THE LEFT EDGE, MEASURED OFF `lightdm.png` =================
+#
+# The greeter is a full-bleed wallpaper with a small login panel at (96..423, 498..587): the account
+# name `VM User` at the top, the password field below it, and NOTHING ELSE on the screen. That is a
+# different shape from GDM's centred card, so the two pictures cannot be compared with the same
+# rectangle.
+#
+# THE ACCOUNT IS ALREADY SELECTED, so there is no card to click: LightDM shows one user by default and
+# focuses the password field. The click below is a click ON THE FIELD to be sure of focus, and it is
+# inside the panel rather than on the wallpaper.
+LIGHTDM_PASSWORD_FIELD = (150, 545)
 # THE PASSWORD ENTRY IS FOCUSED BY GDM ITSELF once the user is chosen, so it is TYPED INTO rather than
 # clicked: a click needs a rectangle that only exists after the card grows, and clicking the wrong half
 # of a growing card puts the caret in the username. Typing goes to whatever has focus, and after
@@ -129,10 +139,9 @@ GDM_USER_CARD = (880, 482)
 # rectangle (784..1134 by 449..556, measured off `lightdm.png`). A login screen still matches at 0.0000
 # whatever the account is called, and a DESKTOP still differs by the whole wallpaper.
 LOGIN_RECTS = (
-    (0, 100, 1920, 449),        # the band above the card
-    (0, 556, 1920, 1080),       # everything below it
-    (0, 449, 784, 556),         # left of the card
-    (1134, 449, 1920, 556),     # right of the card
+    (0, 0, 1920, 490),          # everything above the panel
+    (0, 595, 1920, 1080),       # everything below it
+    (430, 490, 1920, 595),      # the wallpaper band to the RIGHT of the panel
 )
 
 
@@ -480,8 +489,13 @@ async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
 
     for attempt, password in enumerate(candidates, 1):
         log_step("choose the account (attempt %d of %d)" % (attempt, len(candidates)))
-        await vm.click(*GDM_USER_CARD)
-        await step.sleep(3)
+        # = LIGHTDM HAS ONE ACCOUNT AND FOCUSES ITS PASSWORD FIELD ==================
+        #
+        # There is no card to choose: the panel already names `VM User` and the cursor is in the
+        # password box. The click is on the FIELD, so a session that somehow lost focus still gets it
+        # back - and it is inside the panel, where a stray click cannot pick a wallpaper menu.
+        await vm.click(*LIGHTDM_PASSWORD_FIELD)
+        await step.sleep(2)
 
         # GDM FOCUSES THE PASSWORD ENTRY WHEN THE USER IS CHOSEN, so the password is typed and Return
         # is sent - no click. A click would have to name the entry's centre, and the card GROWS when
