@@ -631,14 +631,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             log_step("run the seeder as root")
             await vm.type(seeding, gap_ms=320)
             await vm.key("ret")
+            # = THE OCR MISREAD IS NORMALISED HERE TOO: `[sudo] passuord for vmuser:` ===========
+            #
+            # MEASURED on nixos (run cff1245): the prompt was on screen as
+            #
+            #     [sudo] passuord for umuser:
+            #
+            # - `password` read as `passuord` and `vmuser` as `umuser` - and a test for the literal
+            # `password` missed it, so the password was typed BLIND and landed while sudo was still
+            # resolving the user, exactly the race this wait was meant to end. So the frame is
+            # normalised the way `console_state` normalises it, and the test asks whether the line is
+            # sudo's password prompt in ANY of its measured spellings.
             saw_sudo = False
-            for _ in range(10):
+            # UP TO THIRTY SECONDS: nixos resolves the user through a slow PAM stack.
+            for _ in range(15):
                 await step.sleep(2)
                 frame = await vm.screenshot()
-                seen = (await asyncio.to_thread(_text, frame)).lower()
-                lines = [ln.strip().rstrip(":_ ").rstrip() for ln in seen.splitlines()]
-                if any("sudo" in ln and ("password" in ln or ln.endswith(("word", "uord")))
-                       for ln in lines) or console_state(seen) == "password":
+                seen = ((await asyncio.to_thread(_text, frame)).lower()
+                        .replace("passuord", "password").replace("assuord", "password"))
+                if any("sudo" in ln and "password" in ln for ln in seen.splitlines()) \
+                        or console_state(seen) == "password":
                     saw_sudo = True
                     break
             if not saw_sudo:
