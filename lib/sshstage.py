@@ -390,7 +390,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
     # seeder with `curl`, which is a command line and nothing more.
     if not SEED_SCRIPT.exists():
         raise SystemExit("no seeder at %s" % SEED_SCRIPT)
-    fetch_url = put_share(vm.base, "seed.sh", SEED_SCRIPT.read_bytes())
+    fetch_url = put_share(vm.base, "s", SEED_SCRIPT.read_bytes())
     say("seeder published at %s (%d bytes)" % (fetch_url, SEED_SCRIPT.stat().st_size))
 
     async with budget(BOOT_BUDGET, "boot the disk") as step:
@@ -455,8 +455,19 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # format string (`%s`) travels through the same line discipline as everything else, and one
         # lost character there turns `printf '%s\\n' pw` into something that prints nothing. `echo pw`
         # has no format string and no quoting to lose.
-        one_line = ("curl -fsSL -o /tmp/s " + fetch_url + " && echo '" + seed_password
-                    + "' | sudo -S -p '' bash -x /tmp/s " + seed_password)
+        # = THE WHOLE THING INSIDE ONE `sh -c`, SO IT CANNOT BE CUT BY A SHELL THAT EXITS =====
+        #
+        # MEASURED on mint twice: the console showed a bare `login:` with NO output at all, so the
+        # line never ran - the login shell was gone before the Return arrived. A login shell exits
+        # when its stdin is a tty nobody drives, and no amount of `exec bash -i` before it fixes the
+        # NEXT command, because that `exec` never ran either.
+        #
+        # `sudo -S sh -c '<the whole job>'` RUNS THE JOB IN A CHILD OF SUDO: the password comes in on
+        # stdin, `sh` is started BY sudo and cannot exit before its own work is done, and nothing
+        # later depends on a session surviving. This is the shape that has no free variable.
+        job = ("curl -fsSL -o /tmp/s %s && bash -x /tmp/s %s"
+               % (fetch_url, seed_password))
+        one_line = ("echo '" + seed_password + "' | sudo -S -p '' sh -c \"%s\"" % job)
         await vm.type(one_line, gap_ms=320)
         await vm.key("ret")
         await step.sleep(20)
