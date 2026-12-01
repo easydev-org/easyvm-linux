@@ -61,7 +61,11 @@ from easyvm.progress import say, step as log_step
 # fact is true, and the number only decides how long a HUNG one is tolerated.
 BOOT_BUDGET = 6 * 60
 TTY_BUDGET = 4 * 60           # the kernel draws tty2 early; a loaded runner takes a minute or two
-LOGIN_BUDGET = 2 * 60
+# FOUR MINUTES, NOT TWO: a login now RETRIES the whole attempt - name, prompt, password - up to three
+# times per candidate password and four candidates, because a dropped first keystroke is recovered by
+# starting over rather than by a warm-up. MEASURED shape: ~25 s per attempt, and the successful one is
+# usually the first or second - the budget has to tolerate a few misses without cutting a good try.
+LOGIN_BUDGET = 4 * 60
 CONFIGURE_BUDGET = 25 * 60    # a package install through a mirror: 20 measured, plus margin
 SSH_BUDGET = 5 * 60
 PROVE_BUDGET = 2 * 60
@@ -193,154 +197,176 @@ async def wait_console(step, vm, hostname: str = "") -> None:
 async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
     """TYPE THE ACCOUNT AND A PASSWORD AT THE `login:` PROMPT; return the password that worked.
 
-    THE PASSWORD IS TRIED BECAUSE A DISK'S PASSWORD IS NOT ONE VALUE. A disk fresh from an installer
-    has the one its GUI was given; a disk that has been through this stage before has the one the
-    seeder wrote. MEASURED on the mint disk: `vmpass` and not `admin1`, and typing the wrong one
-    leaves a `Login incorrect` and a fresh prompt - so the NEXT attempt types over it, and the loop
-    reports which one the disk took.
+    = THE PROMPT IS THE STATE, AND NO KEY IS EVER SENT BLIND =============================
 
-    NOTHING IS READ TO DECIDE SUCCESS. A tty login that works prints the MOTD and a shell prompt; one
-    that fails prints `Login incorrect`. Both are text, and OCR over a 1920x1080 console that the
-    kernel is still drawing is the least reliable thing in this file - so the shell is ASKED instead,
-    with `echo` and a marker, and its answer is read the same way a person would: by looking.
+    EVERY FAILURE IN THIS FILE UP TO HERE CAME FROM GUESSING WHAT THE CONSOLE WAS SHOWING. Two
+    facts, both MEASURED in CI (run 7cff7d2) and both in the same frame:
+
+        mx:         mx login: vmuser   password   Login incorrect   mx login: echo EASYVM_SHELL_OK
+        endeavour:  unuser-desktop login: umpass Passuord : Login incorrect
+
+    The FIRST says the console received `vmuser` EXACTLY RIGHT and then put up `password` - and the
+    login still failed, because six `#` warm-up keys and six backspaces had been typed BEFORE the
+    name and the erase was not symmetric, so a stray `#` or a surviving backspace ended up inside
+    the password. The SECOND is OCR, not the console: `vmuser` read as `umuser` and `Password` as
+    `Passuord` - the glyph `v` and the glyph `w` both read as `u` at this console's font. So the
+    read-back in the old version saw `umuser` for a name that had arrived PERFECTLY, retyped it, and
+    typed the retry into the password prompt.
+
+    SO THERE IS NO WARM-UP AND NO READ-BACK OF THE NAME. The login prompt is line-buffered and the
+    password prompt is a separate state; the console ITSELF says which one it is in, and `password`
+    survives OCR because its glyphs are unambiguous. The sequence is:
+
+        wait for `login` on screen      -> type the name, Return
+        wait for `password` on screen   -> type the password, Return
+        the `echo` marker decides       -> a shell, or `Login incorrect` and try again
+
+    A DROPPED FIRST KEYSTROKE IS HANDLED BY THE RETRY, NOT BY A WARM-UP: a name that arrived wrong
+    makes `login` fail, `Login incorrect` puts the prompt back, and the whole attempt - name, prompt,
+    password - is repeated. The name is NEVER retyped at a `password` prompt, because the state is
+    read from the console rather than assumed.
     """
-    for password in passwords:
-        log_step("log in at the console as %s" % user)
-        # = THE SWITCH IS RE-ASSERTED BEFORE EVERY ATTEMPT ==============================
-        #
-        # MEASURED on the first CI run: the desktop's display manager kept the VT and answered the
-        # keystrokes itself (`Invalid password, please try again` is LIGHTDM's sentence, not a tty's).
-        # One `ctrl+alt+F2` is not enough on a guest whose X server is still starting, so the chord is
-        # sent again and the prompt is waited for - the same test `wait_console` uses.
-        for _ in range(8):
-            frame = await vm.screenshot()
-            low = (await asyncio.to_thread(_text, frame)).lower()
-            if any(ln.rstrip().endswith("login") or ln.rstrip().endswith("login:")
-                   for ln in low.splitlines()):
-                break
-            # = A `Password:` PROMPT IS NOT A DEAD END, AND THIS IS HOW IT IS LEFT ==========
-            #
-            # MEASURED on ubuntu: the FIRST attempt had reached the console (the log says `a login
-            # prompt is on tty2`), the password did not take, and the console was then sitting at
-            # `Password:` - a prompt this loop does not accept. Pressing Ctrl-C and then Return is
-            # what a person does: `login` abandons the pending password and offers a fresh line, and
-            # the Return after it draws the prompt.
-            await vm.key("ctrl+c")
-            await step.sleep(1)
-            await vm.key("ret")
-            await step.sleep(2)
-            await vm.key("ctrl+alt+f2")
-            await step.sleep(3)
-        else:
-            raise SystemExit("the console never showed a `login:` prompt; the display manager kept "
-                             "the VT, so nothing typed here would reach a shell")
-        # = NO `ret` BEFORE THE USERNAME =================================================
-        #
-        # MEASURED on mx: this sent a Return first "to get a clean line", and on a prompt reading
-        # `Password:` that Return is an EMPTY PASSWORD SUBMITTED - which spends one of the account's
-        # attempts and leaves the console at a fresh `login:` while the code below then types the
-        # user name into it. The console showed exactly that:
-        #
-        #     mx login: echo EASYVH_SHELL_OK password| Login incorrect mx login: admin1 password
-        #
-        # So the username goes FIRST, with nothing before it. A stray line already on the prompt is
-        # harmless: the `login:` field is line-buffered and reads the whole line, and if it is wrong
-        # the answer is `Login incorrect` and the next attempt starts clean.
-        # = THE USER NAME IS TYPED, WAITED FOR, AND READ BACK - AND THE WAIT IS THE FIX ======
-        #
-        # MEASURED on nixos, twice: the console showed `nixos login: umuser`. The `v` was dropped
-        # between the keystrokes and the console, so the login was refused for an account that does
-        # not exist and the password was never the question.
-        #
-        # AN EARLIER VERSION READ THE FRAME IMMEDIATELY and got `''` - the echo had not been drawn
-        # yet - and its retype put the name on a password prompt. The read-back is only useful AFTER
-        # the console has caught up, so this waits for the echo first, and retypes only when the
-        # frame clearly shows a WRONG name.
-        # = THE FIRST KEYSTROKE OF A BURST IS THE ONE THAT GETS LOST ======================
-        #
-        # MEASURED on nixos, four times, at 320 ms AND at 500: the console showed `umuser` and `umpass`
-        # - the `v`, the FIRST character, dropped from both. A gap between keys does not help, because
-        # the loss is at the START: the console's line discipline has just been handed focus and the
-        # first event is consumed before it is watching.
-        #
-        # SO A HARMLESS CHARACTER GOES FIRST, and it is erased. `#` is a tty's own comment: `login`
-        # reads the whole line, and a line of `#` is not a user name - so if the erase does NOT arrive
-        # the login fails cleanly rather than trying to log in as `#vmuser`.
-        # = THE WARM-UP IS NOW WIDER THAN THE LOSS =====================================
-        #
-        # MEASURED at nixos three times: `##` plus two backspaces still produced `umuser` - so the
-        # console swallowed the two `#` AND the `v`. The loss is at least three events after focus.
-        # So SIX `#` are typed and six backspaces erase them; whatever the console eats comes out of
-        # the warm-up rather than out of the account name, and `login` reads a line of `#` as an
-        # unknown user rather than as a shell command, so a short erase fails cleanly.
-        await vm.type("######", gap_ms=500)
-        for _ in range(6):
-            await vm.key("backspace")
-        await step.sleep(1)
-        await vm.type(user, gap_ms=500)
-        await vm.key("ret")
-        await step.sleep(3)
-        echo_text = await asyncio.to_thread(_text, await vm.screenshot())
-        shown = echo_text.lower().rsplit("login", 1)[-1] if "login" in echo_text.lower() else ""
-        if user.lower() not in shown and shown.strip():
-            # UP TO THREE RETRIES: MEASURED on nixos, the console swallowed the warm-up `#` AND the
-            # `v` of `vmuser` in the same attempt, so one retry is not a guarantee. Each retry gets
-            # its own warm-up, and a name that still arrives wrong falls through to the password -
-            # the marker test after the password is what decides, not this echo.
-            for _ in range(3):
-                step.note("the console received %r instead of %r; typing it again"
-                          % (shown.strip()[:30], user))
-                await vm.type("##", gap_ms=500)
-                await vm.key("backspace")
-                await vm.key("backspace")
-                await step.sleep(1)
-                await vm.type(user, gap_ms=500)
-                await vm.key("ret")
-                await step.sleep(3)
-                echo2 = await asyncio.to_thread(_text, await vm.screenshot())
-                shown2 = echo2.lower().rsplit("login", 1)[-1] if "login" in echo2.lower() else ""
-                if user.lower() in shown2:
-                    break
-                shown = shown2
-        # THE PROMPT NEEDS A MOMENT BEFORE IT READS THE PASSWORD: a Return followed 2 s later by
-        # keystrokes can arrive while `login` is still hashing, and those characters then land on
-        # the NEXT prompt. 4 s is the round trip measured on this disk.
-        await step.sleep(4)
-        # = NO READ-BACK HERE: THE SCREEN IS THE WRONG PLACE TO VERIFY A KEYSTROKE =========
-        #
-        # MEASURED on mint: reading the frame between the user name and the password answered
-        # `the console did not receive the user name ('')` - the `login:` line was still the OLD
-        # text, the echo had not been drawn yet - and the retype then put `vmuser` on top of a
-        # password prompt, so the attempt was lost:
-        #
-        #     easyvm-linuxmint login: pass Password: vmuser Login incorrect
-        #
-        # A CONSOLE ECHOES LATE AND OCR READS LATE, so this is a race with no good answer. What IS
-        # reliable is the outcome: a good login prints the MOTD and a prompt, and a bad one prints
-        # `Login incorrect`. The marker test below is on the SIDE of the shell, not the name.
-        # THE SAME WARM-UP AS THE USER NAME, for the same measured reason: `umpass` lost its `v` at
-        # 320 ms AND at 500, so the loss is at the START of the burst rather than in the gaps. A
-        # password with a dropped character is indistinguishable from a wrong one.
-        await vm.type("######", gap_ms=500)
-        for _ in range(6):
-            await vm.key("backspace")
-        await step.sleep(1)
-        await vm.type(password, gap_ms=500)
-        await vm.key("ret")
-        await step.sleep(4)
+    def state(text: str) -> str:
+        """WHAT THE CONSOLE IS ASKING FOR, and a SHELL PROMPT answers `shell`.
 
-        # THE MARKER IS THE TEST: a shell runs `echo`, and the console shows the word.
-        await vm.type("echo EASYVM_SHELL_OK", gap_ms=200)
-        await vm.key("ret")
-        await step.sleep(3)
-        frame = await vm.screenshot()
-        text = await asyncio.to_thread(_text, frame)
-        if "EASYVM_SHELL_OK" in text.upper():
-            step.note("a shell answered on the console")
-            return password
-        step.note("no shell yet (console says %r); trying the next password"
-                  % (text[-100:].replace("\n", " ") if text else "(nothing readable)"))
+        = `login` MUST END A LINE, OR THE MOTD ANSWERS FOR IT ========================
+        A console that has just logged in prints `Last login: ... on tty2`, and a test for the WORD
+        `login` reads that as the prompt - then types the account into a live shell, which runs it as
+        a (missing) command. A prompt puts `login:` at the END of its line; the MOTD does not.
+        """
+        low = text.lower().replace("passuord", "password")
+        # `PASSWORD :` WITH A SPACE BEFORE THE COLON is how this console's OCR renders the prompt,
+        # so the trailing colon is stripped and the remaining word tested.
+        lines = [ln.rstrip().rstrip(":").rstrip() for ln in low.splitlines()]
+        # = `login` IS TESTED FIRST, AND THAT ORDER IS THE PROMPT'S OWN GRAMMAR ==========
+        # MEASURED on endeavour, one OCR frame held BOTH: the login prompt with a half-typed name
+        # (`unuser-desktop login: umpass`) and the words `Passuord : Login incorrect` from the
+        # attempt before it. That frame is at the LOGIN prompt - the password has been rejected and
+        # its prompt is gone - so `login` wins the tie.
+        # A `login:` PROMPT ANYWHERE ON A LINE, BECAUSE OCR JOINS LINES: the measured frame was
+        #     unuser-desktop login: umpass Passuord : Login incorrect
+        # - one OCR line holding the prompt, a stale name, and the previous attempt's verdict. The
+        # console there is at the LOGIN prompt (the password was refused), so `login:` wins. `Last
+        # login:` is the one false friend and is excluded by name.
+        if any("login:" in ln and not ln.strip().startswith("last") for ln in lines) or \
+                any(ln.endswith("login") for ln in lines):
+            return "login"
+        # `sudo`'s prompt is `[sudo] password for <user>:` and NOT `password:` at the end.
+        if any(ln.endswith("password") or "password for" in ln for ln in lines):
+            return "password"
+        # A SHELL PROMPT IS `user@host:~$`, and it is tested for the `:~$` / `~#` / `$` / `#` TAIL
+        # rather than a whole line, because the line this reads may also carry the command typed
+        # after it (`vmuser@mint:~$ expr 40 + 2`). A `$` in `Last login:` is not a prompt tail.
+        if any(":~$" in ln or "~$" in ln or "~#" in ln for ln in lines):
+            return "shell"
+        if any(ln.endswith(("$", "#")) and "@" in ln for ln in lines):
+            return "shell"
+        return ""
+
+    async def read() -> str:
+        return await asyncio.to_thread(_text, await vm.screenshot())
+
+    for password in passwords:
+        for attempt in range(1, 4):
+            log_step("log in at the console as %s (try %d)" % (user, attempt))
+            # THE SWITCH IS RE-ASSERTED BEFORE EVERY ATTEMPT: the desktop's display manager can keep
+            # the VT and answer the keystrokes itself (`Invalid password` is LIGHTDM's sentence).
+            for _ in range(8):
+                if state(await read()) == "login":
+                    break
+                # A `Password:` OR A `Login incorrect` LINE IS NOT A DEAD END: Ctrl-C abandons a
+                # pending password, Return redraws the prompt.
+                await vm.key("ctrl+c")
+                await step.sleep(1)
+                await vm.key("ret")
+                await step.sleep(2)
+                await vm.key("ctrl+alt+f2")
+                await step.sleep(3)
+            else:
+                raise SystemExit("the console never showed a `login:` prompt; the display manager "
+                                 "kept the VT, so nothing typed here would reach a shell")
+
+            # THE NAME, WITH NOTHING TYPED BEFORE IT. A line already on the prompt is harmless:
+            # `login` reads the whole line and refuses it as an unknown user.
+            await vm.type(user, gap_ms=400)
+            await vm.key("ret")
+            await step.sleep(3)
+
+            # = THE PASSWORD IS TYPED ONLY WHEN THE CONSOLE ASKS FOR IT ==================
+            # If the name was refused outright (a dropped key) the console is back at `login:` and
+            # this attempt types NO password - it starts over. That is the whole point of reading
+            # the state: a password typed at `login:` becomes the NEXT user name.
+            for _ in range(6):
+                if state(await read()) == "password":
+                    break
+                await step.sleep(2)
+            else:
+                step.note("the console did not ask for a password; the name did not take")
+                continue
+
+            await vm.type(password, gap_ms=400)
+            await vm.key("ret")
+            await step.sleep(4)
+
+            # = THE MARKER MUST PROVE A SHELL RAN IT, NOT THAT A KEYBOARD TYPED IT ==========
+            #
+            # MEASURED on mx in CI (run 7cff7d2), the whole reason for this rewrite:
+            #
+            #     mx login: echo EASYVM_SHELL_OK password
+            #
+            # `echo EASYVM_SHELL_OK` had been typed at the `login:` PROMPT, become the USER NAME, and
+            # the OCR then found its own keystrokes - a FALSE POSITIVE that sent the stage on to a
+            # `sudo` that could not exist. So the marker is a command whose OUTPUT is not a substring
+            # of its own text: `expr 40 + 2` prints `42`, and the string `42` never appears in the
+            # characters `expr 40 + 2` because `40` and `2` are not adjacent. At a `login:` prompt
+            # `42` is never printed, so the test can only pass under a real shell.
+            await vm.type("expr 40 + 2", gap_ms=200)
+            await vm.key("ret")
+            await step.sleep(3)
+            text = await read()
+            if any(ln.strip() == "42" for ln in text.splitlines()):
+                step.note("a shell answered on the console")
+                return password
+            step.note("no shell yet (console says %r)"
+                      % (text[-100:].replace("\n", " ") if text else "(nothing readable)"))
+            if state(text) == "login" and password == passwords[-1]:
+                break
     raise SystemExit("no password in %r logged in at the console" % (passwords,))
+
+
+def _at_login(text: str) -> bool:
+    """IS THE CONSOLE BACK AT A LOGIN PROMPT? A login shell can exit; `login` at a line's end says so."""
+    low = text.lower()
+    return any(ln.rstrip().endswith(("login", "login:")) for ln in low.splitlines())
+
+
+def _at_password(text: str) -> bool:
+    low = text.lower().replace("passuord", "password")
+    return "password" in low.rsplit("login", 1)[-1] if "login" in low else "password" in low
+
+
+async def ensure_shell(step, vm, user: str, passwords: list[str], password: str) -> str:
+    """MAKE SURE A SHELL IS AT THE CONSOLE, and return the password that got one if it had to log in.
+
+    = EVERY COMMAND IS TYPED ONLY WHEN THE CONSOLE IS ASKING FOR ONE =================
+
+    MEASURED across this run (7cff7d2): `a shell answered on the console` was followed, twenty seconds
+    later, by a `login:` - a login shell whose stdin is a tty is free to exit once its foreground job
+    is done. Typing the next command into `login:` makes it the USER NAME (mx showed exactly that:
+    `mx login: echo EASYVM_SHELL_OK password`).
+
+    So this reads the console before each command. At `login:`, it logs in again with the password
+    that is known to work; at `password:`, it answers; otherwise it returns and the caller types.
+    """
+    text = await asyncio.to_thread(_text, await vm.screenshot())
+    low = text.lower().replace("passuord", "password")
+    lines = [ln.rstrip() for ln in low.splitlines()]
+    at_login = any(ln.endswith(("login", "login:")) for ln in lines)
+    at_password = any(ln.endswith(("password", "password:")) for ln in lines)
+    if at_password or at_login:
+        step.note("the console left the shell; logging in again")
+        return await login_tty(step, vm, user, [password] + [p for p in passwords if p != password])
+    return password
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostname: str,
@@ -492,20 +518,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         #     u=http://.../shared/s        31 chars  - the URL, on its own
         #     curl -fsSL -o /tmp/s $u      24 chars  - the fetch, no pipe and no quoting
         #     sudo -v (password first)     then the job, both short
-        log_step("name the seeder's URL")
-        await vm.type("u=" + fetch_url, gap_ms=320)
-        await vm.key("ret")
-        await step.sleep(3)
+        async def run_line(label: str, line: str, settle: int) -> None:
+            """TYPE ONE SHORT LINE, AFTER PROVING A SHELL IS THERE TO READ IT."""
+            log_step(label)
+            await ensure_shell(step, vm, user, [seed_password, gui_password, seed_password,
+                                                gui_password], seed_password)
+            await vm.type(line, gap_ms=320)
+            await vm.key("ret")
+            await step.sleep(settle)
 
-        log_step("fetch it")
-        await vm.type("curl -fsSL -o /tmp/s $u", gap_ms=320)
-        await vm.key("ret")
-        await step.sleep(10)
-
-        log_step("check the fetch")
-        await vm.type("wc -c /tmp/s", gap_ms=320)
-        await vm.key("ret")
-        await step.sleep(4)
+        await run_line("name the seeder's URL", "u=" + fetch_url, 3)
+        await run_line("fetch it", "curl -fsSL -o /tmp/s $u", 10)
+        await run_line("check the fetch", "wc -c /tmp/s", 4)
 
         # = NO PIPE AT ALL: THE PASSWORD IS TYPED INTO SUDO'S OWN PROMPT ================
         #
@@ -522,6 +546,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         #     sudo bash -x /tmp/s <pw>          <- typed first
         #     <pw>                              <- typed at sudo's `Password:` prompt
         log_step("run the seeder as root")
+        await ensure_shell(step, vm, user, [seed_password, gui_password, seed_password,
+                                            gui_password], seed_password)
         one_line = "sudo bash -x /tmp/s " + seed_password
         await vm.type(one_line, gap_ms=320)
         await vm.key("ret")
@@ -552,29 +578,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             await step.sleep(30)
 
         log_step("read the seeder's marker")
-        while True:
-            # = THE PROMPT SAYS WHETHER A SHELL IS THERE ======================
+        for _ in range(20):
+            # = A SHELL IS PROVED BEFORE THE `cat`, AND THE PROOF IS `ensure_shell` =========
             #
-            # MEASURED: typing `echo` at a `login:` prompt makes `echo` the USER NAME and the login
-            # fails, which is a worse state than the one being tested for. So the SCREEN is read
-            # first: a console line ending in `login` means no shell, and nothing is typed.
-            frame = await vm.screenshot()
-            low = (await asyncio.to_thread(_text, frame)).lower()
-            if any(ln.rstrip().endswith("login") or ln.rstrip().endswith("login:")
-                   for ln in low.splitlines()):
-                step.note("the login shell is gone; logging in again")
-                await login_tty(step, vm, user,
-                        [seed_password, seed_password, gui_password, gui_password])
-            await vm.type("cat /run/easyvm-seed-done 2>/dev/null; echo MARK_END", gap_ms=200)
+            # MEASURED: `a shell answered on the console` is followed, within a minute, by a
+            # `login:` - the login shell exits when its foreground job ends. The old code noticed
+            # that and logged in again, then typed `cat` IMMEDIATELY, into a console that was still
+            # drawing the MOTD - which is how `cat` became a user name on mx.
+            #
+            # `ensure_shell` returns only when the console is NOT asking for a login or a password,
+            # so the `cat` is typed into a prompt that exists.
+            await ensure_shell(step, vm, user, [seed_password, gui_password, seed_password,
+                                                gui_password], seed_password)
+            await vm.type("cat /run/easyvm-seed-done", gap_ms=200)
             await vm.key("ret")
             await step.sleep(8)
             frame = await vm.screenshot()
             text = await asyncio.to_thread(_text, frame)
-            # THE MARKER'S OWN FIRST WORD IS `READY`, and the seeder prints `easyvm-seed: READY` on
-            # its last line too - so either spelling of that word in this frame is the conclusion.
-            # (`READY_CHK` is not used any more, so there is nothing else that could match it.)
-            if "READY" in text.upper():
-                step.note("the seeder reported READY")
+            # = THE MARKER FILE SAYS `READY <user> <host>`, AND THAT IS WHAT IS MATCHED ======
+            #
+            # A bare `READY` ALSO MATCHES THE SEEDER'S OWN BANNER (`easyvm-seed: READY`), which is
+            # still on the scrollback when this frame is read - so a seeder that CRASHED after
+            # printing its banner would be reported as done. The file's first two fields are
+            # `READY` and the account, and the seeder's banner has no account after `READY:`, so the
+            # pair is what proves the FILE exists rather than the LOG having been printed.
+            if any(ln.strip().split()[:2] == ["READY", user] for ln in text.splitlines()):
+                step.note("the seeder's marker file reads READY %s" % user)
                 break
             if "FAILED" in text:
                 await vm.type("tail -30 /tmp/easyvm-seed.log", gap_ms=320)
