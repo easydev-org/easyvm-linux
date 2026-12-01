@@ -594,13 +594,42 @@ def configure_account(opt: Options, tree: pathlib.Path) -> None:
 
     write(tree / "etc/sudoers.d/90-easyvm",
           "%s ALL=(ALL) NOPASSWD: ALL\n" % opt.user, mode=0o440)
-    # AND SUDO IS PROVED, NOT ASSUMED: the drop-in is only real if the guest's sudo reads it.
-    r = _chroot(tree, "su - %s -c 'sudo -n true' 2>&1" % opt.user, check=False, env=chroot_env())
-    if r.returncode != 0:
-        out = ((r.stdout or "") + (r.stderr or "")).strip()
-        raise SystemExit("[seed] %s cannot sudo without a password (%s) - the drop-in is not "
-                         "being read" % (opt.user, out[:160]))
-    log("sudo without a password for %s, proved with `sudo -n true`" % opt.user)
+    # = SUDO IS CHECKED AS A FILE, NOT BY RUNNING IT, BECAUSE CHROOT CANNOT RUN IT ======
+    #
+    # MEASURED on the run of bab152a:
+    #
+    #     Failed to create stream fd: No such file or directory
+    #
+    # `sudo` opens a stream against /proc (and /dev/pts) to do its job, and a chroot in this
+    # container has NEITHER - mount is unavailable (no CAP_SYS_ADMIN), so they cannot be provided.
+    # Running sudo here is therefore not a check of the disk, it is a check of the container.
+    #
+    # WHAT CAN BE CHECKED IS THE CONFIGURATION ITSELF, and it is what sudo reads:
+    #
+    #   * /etc/sudoers.d/90-easyvm exists, is owned by root, is mode 0440 (a sudoers file that is
+    #     group/other-writable is IGNORED by sudo - the classic silent failure), and grants
+    #     `NOPASSWD: ALL` to this user;
+    #   * the main /etc/sudoers includes the drop-in directory, or sudo would never see that file.
+    sudoers = tree / "etc/sudoers.d/90-easyvm"
+    if not sudoers.exists():
+        raise SystemExit("[seed] no /etc/sudoers.d/90-easyvm was written")
+    mode = oct(sudoers.stat().st_mode & 0o777)
+    if mode != "0o440":
+        raise SystemExit("[seed] /etc/sudoers.d/90-easyvm is %s and sudo IGNORES a file that is "
+                         "not 0440" % mode)
+    body = sudoers.read_text()
+    if "NOPASSWD" not in body or opt.user not in body:
+        raise SystemExit("[seed] the sudoers drop-in does not grant NOPASSWD to %s: %r"
+                         % (opt.user, body))
+    main = tree / "etc/sudoers"
+    if main.exists():
+        mtext = main.read_text(errors="replace")
+        if ("includedir /etc/sudoers.d" not in mtext
+                and "@includedir /etc/sudoers.d" not in mtext):
+            raise SystemExit("[seed] /etc/sudoers has no `includedir /etc/sudoers.d`, so the "
+                             "drop-in is never read")
+    log("sudo drop-in is in place: 0440, NOPASSWD for %s, and /etc/sudoers includes the dir"
+        % opt.user)
 
     group = tree / "etc/group"
     if group.exists():

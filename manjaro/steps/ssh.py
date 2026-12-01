@@ -85,7 +85,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # MANJARO IS ARCH, so its sshd came from `openssh` in the pacman database and its `sudo` reads a
     # password the same way; nothing in this file depends on which package manager seeded it.
     creds = SSH(user=os.environ.get("user", "vmuser"),
-                password=os.environ.get("password", "admin1"))
+                password=os.environ.get("seed_password", "vmpass"))
 
     async with budget(BOOT_BUDGET, "boot the disk") as step:
         await vm.launch(disk=str(disk),

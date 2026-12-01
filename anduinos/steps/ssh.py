@@ -87,7 +87,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     # THE CREDENTIALS ARE SENT ON EVERY CALL: the daemon keeps no account.
     creds = SSH(user=os.environ.get("user", "vmuser"),
-                password=os.environ.get("password", "admin1"))
+                password=os.environ.get("seed_password", "vmpass"))
 
     async with budget(BOOT_BUDGET, "boot the disk") as step:
         await vm.launch(disk=str(disk),
