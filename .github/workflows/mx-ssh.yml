@@ -43,8 +43,6 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-mx-ssh.raw",
             "publish": "linux-mx-ssh",
-            "seed": "true",
-            "seed-family": "apt",
             "timeout": 60
           }
         ]

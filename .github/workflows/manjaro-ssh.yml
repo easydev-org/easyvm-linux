@@ -43,8 +43,6 @@ jobs:
             "pull": "${{ inputs.from_tag }}",
             "out": "linux-manjaro-ssh.qcow2",
             "publish": "linux-manjaro-ssh",
-            "seed": "true",
-            "seed-family": "pacman",
             "timeout": 60
           }
         ]

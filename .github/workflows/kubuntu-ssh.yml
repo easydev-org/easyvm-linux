@@ -43,8 +43,6 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-kubuntu-ssh.raw",
             "publish": "linux-kubuntu-ssh",
-            "seed": "true",
-            "seed-family": "apt",
             "timeout": 60
           }
         ]

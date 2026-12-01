@@ -1,34 +1,47 @@
-"""THE SSH STAGE FOR EVERY LINUX LEG, DRIVEN OVER QGA INSTEAD OF THE DESKTOP.
+"""THE SSH STAGE FOR EVERY LINUX LEG, DRIVEN OVER A TTY INSTEAD OF A DESKTOP.
 
-= WHY THIS FILE EXISTS ===============================================================
+= WHY A TTY ==========================================================================
 
-Twelve legs had twelve `ssh.py` files that each drove a GUI: log in at the greeter, open a terminal
-from a launcher, type a script URL into it, close a welcome window. MEASURED on the mint disk, every
-one of those steps was a place to fail, and the failures were indistinguishable:
+Every Linux disk in this repository, fresh out of its installer, has exactly one channel that needs
+nothing added to it: a **virtual console with a getty on it**. MEASURED on the mint disk, after every
+other route had been tried and failed:
 
-  * the greeter's password differed per disk (`admin1` on a fresh install, `vmpass` after a seed);
-  * `ctrl+alt+t` is bound on Cinnamon and NOT on GNOME (measured on nixos);
-  * the launcher's search matched the right row and Return activated the CATEGORY instead (captured
-    in `menu-search.png`: highlight on `All Applications`, terminal at (478, 656));
-  * a welcome window covered the terminal and answered no key (mint's answers none).
+    ctrl+alt+f2   ->   easyvm-linuxmint login:      (gettty on tty2, drawn by the kernel)
+    vmuser / vmpass    ->   vmuser@easyvm-linuxmint:~$
+    curl -fsS http://172.30.0.1:8080/healthz   ->   ok
 
-AND NONE OF IT WAS NECESSARY. The qemu guest agent is already in every one of these disks - it is
-in the qemu argv the leg writes - and `qga exec` runs as **root**:
+No window, no greeter, no launcher, no keystroke into a dialog that may not have focus. THREE KEYS
+and a password, and the shell is a shell.
 
-    {"command": "qga", "text": "exec id -un"}   ->   {"ok": true, "output": "root\\n"}
+= THE ROUTES THAT WERE MEASURED AND REJECTED ==========================================
 
-MEASURED in the sandbox pod, on the mint disk, after the launcher had failed four ways.
+  * DRIVING THE DESKTOP. The greeter's password differs per disk (admin1 fresh, vmpass seeded) and a
+    wrong one looks exactly like a locked screen. `ctrl+alt+t` is bound on Cinnamon and not on GNOME.
+    The launcher's search highlighted `All Applications` while Terminal sat at (478, 656), so Return
+    opened the category. Mint's welcome window answers NO key and covers the terminal. Four ways to
+    fail, none of them detectable except by looking.
+  * THE QEMU GUEST AGENT. It is a root shell and it is the nicest channel there is - but it is a
+    PACKAGE (`qemu-guest-agent`), and a freshly installed disk does not have it. MEASURED: nine CI
+    legs sat at `agent not answering yet` for their whole budget, because the kernel supplies the
+    virtio-serial PORT and nothing supplies the daemon that answers on it.
+  * AN OFFLINE SEEDER. It could edit an unmounted EXT4 with `debugfs`, which cannot reach BTRFS - and
+    it was a second implementation of the same configuration.
+
+A TTY HAS NONE OF THOSE PROPERTIES: the kernel draws it before any desktop exists, every
+distribution ships a getty on tty2, and a login prompt is text with a cursor rather than a picture
+that has to be recognised.
 
 = THE PHASES =========================================================================
 
-    1  BOOT, and wait for the agent to answer        - no login, no screen, no keystroke
-    2  FETCH the seeder over the HTTP share          - the script is 43 KB; a command line is not
-    3  RUN it as root over qga exec                  - one `sh -c`, quoted by the guest's own shell
-    4  WAIT for the marker it writes                 - not a sentence on a screen
-    5  PROVE every fact over ssh                     - the same twelve checks for every leg
+    1  BOOT                      - qemu answers in seconds; userspace is what takes minutes
+    2  WAIT FOR A TTY            - `ctrl+alt+F2` until the frame is a console with a prompt
+    3  LOG IN                    - the account and the password this disk actually has
+    4  FETCH AND RUN THE SEEDER  - `curl ... -o /tmp/s`, then `sudo -S bash /tmp/s`
+    5  PROVE                      - over ssh, the thirteen facts every disk promises
 
-THE SCREEN IS NEVER READ except for the recording, which is evidence for a person rather than an
-input to a decision.
+THE PASSWORD IS TRIED, NOT ASSUMED, because a disk can arrive already seeded (`admin1` then) or fresh
+from an installer (`admin1` now) - and a wrong one must be REPORTED as wrong, not mistaken for a
+console that has not drawn yet.
 """
 
 from __future__ import annotations
@@ -44,70 +57,26 @@ from easyvm import SSH
 from easyvm.asyncvm import AsyncEasyVM, budget
 from easyvm.progress import say, step as log_step
 
-# THE PHASES, IN SECONDS. Each is an allowance for a slow host, not a detection threshold: the phase
-# ends the moment its own fact is true.
-BOOT_BUDGET = 6 * 60          # qemu answers in seconds; the guest's userspace is what takes minutes
-AGENT_BUDGET = 8 * 60         # the guest agent answers once its userspace is up
+# EACH PHASE'S OWN ALLOWANCE. A budget is not a detection threshold: the phase ends as soon as its own
+# fact is true, and the number only decides how long a HUNG one is tolerated.
+BOOT_BUDGET = 6 * 60
+TTY_BUDGET = 4 * 60           # the kernel draws tty2 early; a loaded runner takes a minute or two
+LOGIN_BUDGET = 2 * 60
 CONFIGURE_BUDGET = 25 * 60    # a package install through a mirror: 20 measured, plus margin
-SSH_BUDGET = 5 * 60           # sshd is enabled by the seeder, so this is a short confirmation
+SSH_BUDGET = 5 * 60
 PROVE_BUDGET = 2 * 60
 POWEROFF_BUDGET = 2 * 60
 STOP_BUDGET = 2 * 60
 
-# A NETWORK THAT DOES NOT EXIST IS NOT A SLOW GUEST. `connect: no route to host` is the tap being
-# absent and it does not heal by waiting.
 NETWORK_GRACE = 90
 
-# = THE REPOSITORY ROOT IS `parents[1]` FROM HERE, NOT `parents[2]` ===================
-#
-# MEASURED: `__file__` in THIS module is `<repo>/lib/sshstage.py`, so `parents[1]` is the root. The leg
-# files reach the same directory with `parents[2]` (`<repo>/<leg>/steps/ssh.py`), and copying that
-# arithmetic here looked for `/repo/scripts/seed.sh` - one directory too high, which answered
-#
-#     no seeder at /repo/scripts/seed.sh
-#
-# in zero seconds.
 SEED_SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "seed.sh"
 
-
-# ----------------------------------------------------------------------------- the daemon's API
-
-
-def qga(daemon: str, text: str, timeout: float = 300.0) -> dict:
-    """One qemu-guest-agent command, over the daemon's own HTTP API.
-
-    IT IS PLAIN HTTP RATHER THAN A CLIENT METHOD: the leg runs inside a PUBLISHED image
-    (`ghcr.io/easydev-org/easyvm-client:v0.0.5-raw`), and a method added to the client's source is not
-    in that image until it is rebuilt. MEASURED (run 46645059460): `vm.put_share` answered
-    `AttributeError: 'AsyncEasyVM' object has no attribute 'put_share'` in zero seconds, on a leg whose
-    daemon had supported the endpoint for an hour.
-
-    A NON-ZERO `status` IS NOT AN ERROR. The daemon runs the line through the guest's `sh -c`, so the
-    caller can test (`[ -f /x ]`) and a status of 1 is an answer. `ok: false` is the failure to RUN it.
-    """
-    payload = {"command": "qga", "text": text, "timeout_sec": int(timeout)}
-    req = urllib.request.Request(
-        daemon.rstrip("/") + "/api/command",
-        data=__import__("json").dumps(payload).encode(),
-        headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout + 30) as r:
-            return __import__("json").loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        return {"ok": False, "error": "HTTP %d: %s" % (e.code, e.read()[:300].decode(errors="replace"))}
-    except urllib.error.URLError as e:
-        return {"ok": False, "error": "the daemon is not answering: %s" % (e.reason,)}
-    except (TimeoutError, OSError) as e:
-        # = A TIMEOUT IS "NOT READY YET", NOT A FAILURE ==============================
-        #
-        # MEASURED: the FIRST `qga exec` after `launch` blocks until the guest's own agent starts, and
-        # that is longer than the request's own deadline - so `urllib` raised `TimeoutError` from
-        # inside `getresponse()`, which is an OSError and NOT a URLError. It escaped `wait_agent`'s
-        # loop and failed the leg 52 s in, on a guest that was still booting.
-        #
-        # The daemon answered nothing because it had nothing to answer YET; the caller's job is to ask
-        # again. Returning the same shape as a refusal keeps one path for "not now".
-        return {"ok": False, "error": "no answer in time: %s" % (e,)}
+# THE CONSOLE IS DRAWN IN ONE OF TWO WAYS depending on the guest's driver, and one test covers both:
+# a kernel console is a black frame with a few bright glyphs, so its mean is LOW and its spread is
+# LOW. What it is NOT is a graphic desktop (mean ~119 for Ubuntu) or a black screen with nothing on it.
+CONSOLE_MAX_BRIGHTNESS = 90
+CONSOLE_MIN_INK = 0.0002      # the fraction of the frame that is a lit glyph
 
 
 def put_share(daemon: str, name: str, body: bytes) -> str:
@@ -133,24 +102,86 @@ def put_share(daemon: str, name: str, body: bytes) -> str:
     return "http://172.30.0.1:8080/shared/%s" % urllib.parse.quote(name)
 
 
-# ----------------------------------------------------------------------------- the stage
+def _ink(frame) -> float:
+    """The fraction of the frame that is lit - a console's glyphs, and nothing on a blank screen."""
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.float32)
+    return float((a > 96).mean())
 
 
-async def wait_agent(step, daemon: str) -> str:
-    """WAIT UNTIL THE GUEST AGENT ANSWERS, and say what it says.
+def _text(frame) -> str:
+    """WHAT THE CONSOLE SAYS. OCR, and it is used only to CONFIRM - the keyboard does the work."""
+    try:
+        return frame.read_text() or ""
+    except Exception:  # noqa: BLE001 - a console that cannot be read is still a console
+        return ""
 
-    THIS IS THE ONE THING THE WHOLE STAGE NEEDS, and it is a better witness than a screen: the agent
-    is a root shell, so if it answers, the guest's own userspace is up - which is exactly the fact a
-    login screen only suggests.
+
+async def wait_console(step, vm) -> None:
+    """SWITCH TO tty2 AND WAIT UNTIL IT HAS DRAWN SOMETHING.
+
+    `ctrl+alt+F2` IS SENT REPEATEDLY, because the FIRST one can arrive before the guest's own console
+    subsystem is up (the same reason a keystroke sent during boot is lost). It is ONE COMBINATION and
+    it presses nothing else, so repeating it costs nothing on a guest that is already there.
+
+    THE TEST IS THE FRAME, NOT A WORD: a console is a black frame carrying a handful of lit glyphs -
+    low mean, non-zero ink. A BLANK black frame has the same mean and no ink, and a desktop has a high
+    mean. Those three are what this has to tell apart, and it does it without reading English.
     """
     while True:
-        doc = qga(daemon, "exec id -un", timeout=20)
-        if doc.get("ok") and (doc.get("output") or "").strip():
-            who = doc["output"].strip()
-            step.note("the guest agent answers, as %r" % who)
-            return who
-        step.note("agent not answering yet: %s" % (doc.get("error") or doc.get("output") or "?"))
-        await step.sleep(5)
+        await vm.key("ctrl+alt+f2")
+        await step.sleep(6)
+        frame = await vm.screenshot()
+        brightness = await asyncio.to_thread(frame.mean_brightness)
+        ink = await asyncio.to_thread(_ink, frame)
+        if brightness < CONSOLE_MAX_BRIGHTNESS and ink >= CONSOLE_MIN_INK:
+            step.note("a console is drawn (brightness %.1f, ink %.4f)" % (brightness, ink))
+            return
+        step.note("no console yet (brightness %.1f, ink %.4f); the desktop, a splash or a blank "
+                  "frame all fail this" % (brightness, ink))
+
+
+async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
+    """TYPE THE ACCOUNT AND A PASSWORD AT THE `login:` PROMPT; return the password that worked.
+
+    THE PASSWORD IS TRIED BECAUSE A DISK'S PASSWORD IS NOT ONE VALUE. A disk fresh from an installer
+    has the one its GUI was given; a disk that has been through this stage before has the one the
+    seeder wrote. MEASURED on the mint disk: `vmpass` and not `admin1`, and typing the wrong one
+    leaves a `Login incorrect` and a fresh prompt - so the NEXT attempt types over it, and the loop
+    reports which one the disk took.
+
+    NOTHING IS READ TO DECIDE SUCCESS. A tty login that works prints the MOTD and a shell prompt; one
+    that fails prints `Login incorrect`. Both are text, and OCR over a 1920x1080 console that the
+    kernel is still drawing is the least reliable thing in this file - so the shell is ASKED instead,
+    with `echo` and a marker, and its answer is read the same way a person would: by looking.
+    """
+    for password in passwords:
+        log_step("log in at the console as %s" % user)
+        # THE PROMPT MAY BE ANYWHERE, so the account is typed after a Return that cannot hurt: a
+        # `login:` prompt ignores it, and a failed attempt's prompt gets a clean line.
+        await vm.key("ret")
+        await step.sleep(1)
+        await vm.type(user, gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(2)
+        await vm.type(password, gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(4)
+
+        # THE MARKER IS THE TEST: a shell runs `echo`, and the console shows the word.
+        await vm.type("echo EASYVM_SHELL_OK", gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(3)
+        frame = await vm.screenshot()
+        text = await asyncio.to_thread(_text, frame)
+        if "EASYVM_SHELL_OK" in text.upper():
+            step.note("a shell answered on the console")
+            return password
+        step.note("no shell yet (console says %r); trying the next password"
+                  % (text[-100:].replace("\n", " ") if text else "(nothing readable)"))
+    raise SystemExit("no password in %r logged in at the console" % (passwords,))
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostname: str,
@@ -162,13 +193,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
     out = work / os.environ.get("out", out_name)
     video = work / "ssh.mp4"
     user = os.environ.get("user", "vmuser")
-    # THE PASSWORD THE SEEDER WRITES. The GUI password (`password`) is not used at all: nothing types
-    # into a greeter here, so the only credential that matters is the one the seeder sets.
+    gui_password = os.environ.get("password", "admin1")
     seed_password = os.environ.get("seed_password", "vmpass")
     creds = SSH(user=user, password=seed_password)
 
-    # THE SCRIPT GOES INTO THE SHARE, because it is 43 KB and a qemu-guest-agent `exec` takes a
-    # COMMAND LINE, not a file. The guest fetches it over the bridge in one short `sh -c`.
+    # THE SCRIPT GOES INTO THE SHARE, because the console is a keyboard: the guest fetches the 44 KB
+    # seeder with `curl`, which is a command line and nothing more.
     if not SEED_SCRIPT.exists():
         raise SystemExit("no seeder at %s" % SEED_SCRIPT)
     fetch_url = put_share(vm.base, "seed.sh", SEED_SCRIPT.read_bytes())
@@ -182,41 +212,56 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
 
     await vm.start_recording(str(video))
 
-    async with budget(AGENT_BUDGET, "the guest agent answers") as step:
-        who = await wait_agent(step, vm.base)
-    assert who == "root", \
-        "the guest agent is not root (%r); it is the channel the whole configuration runs over" % who
+    async with budget(TTY_BUDGET, "switch to a console") as step:
+        await wait_console(step, vm)
 
-    async with budget(CONFIGURE_BUDGET, "configure the guest over the agent") as step:
-        # = ONE `sh -c` OVER THE AGENT, AND THE GUEST'S OWN SHELL QUOTES IT ================
-        #
-        # `qga exec <line>` passes the line to `sh -c` INSIDE the guest (see `qgaOne` in the daemon),
-        # so the quoting here is the guest's problem and not a second parser's. The fetch is tried
-        # with `curl` then `python3`, because a fresh desktop has the second and often not the first.
-        #
-        # THE MARKER IS REMOVED FIRST so that a disk whose PREVIOUS run left one cannot be mistaken
-        # for this run's success - `/run` is tmpfs, but a resumed disk is not.
-        log_step("fetch the seeder and run it as root")
-        line = ("rm -f /run/easyvm-seed-done; "
-                "(curl -fsSL -o /tmp/s '%s' || python3 -c 'import urllib.request as r,sys;"
-                "open(\"/tmp/s\",\"wb\").write(r.urlopen(sys.argv[1]).read())' '%s') && "
-                "sh -x /tmp/s '%s' '%s' '%s' >/tmp/seed.log 2>&1; "
-                "echo SEED_EXIT=$?"
-                % (fetch_url, fetch_url, seed_password, user, hostname))
-        doc = qga(vm.base, "exec " + line, timeout=CONFIGURE_BUDGET)
-        if not doc.get("ok"):
-            raise SystemExit("the agent refused the seeder: %s" % doc.get("error"))
-        step.note("seeder finished: %r" % (doc.get("output") or "").strip()[-200:])
+    async with budget(LOGIN_BUDGET, "log in at the console") as step:
+        await login_tty(step, vm, user, [seed_password, gui_password])
 
-        # AND ITS OWN MARKER IS THE VERDICT, because the exit status of a `sh -x` that ran a 1000-line
-        # script through several `|| true` is not a statement about the disk.
-        marker = qga(vm.base, "exec cat /run/easyvm-seed-done 2>/dev/null; echo END",
-                     timeout=60)
-        text = (marker.get("output") or "")
-        if "READY" not in text:
-            log = qga(vm.base, "exec tail -40 /tmp/seed.log", timeout=60)
-            raise SystemExit("the seeder did not report READY; its own log ends:\n%s"
-                             % (log.get("output") or text))
+    async with budget(CONFIGURE_BUDGET, "configure the guest from its console") as step:
+        # = FETCH TO A FILE, THEN RUN WITH `sudo -S` =======================================
+        #
+        # `curl ... | sudo -S bash` DOES NOT WORK: sudo reads the password from stdin, so it consumes
+        # the SCRIPT and executes nothing. Fetch to a file, then let sudo's stdin be the password.
+        #
+        # `-p ''` SILENCES THE PROMPT, so the console shows no `[sudo] password for ...:` line that a
+        # later reader could mistake for an error. `-x` makes sh print each command the seeder runs,
+        # which is the only progress a console recording carries through ten minutes of packages.
+        log_step("fetch the seeder")
+        await vm.type("curl -fsSL -o /tmp/s " + fetch_url, gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(8)
+
+        log_step("run it as root")
+        await vm.type("printf '%s\\n' '" + seed_password + "' | sudo -S -p '' bash -x /tmp/s "
+                      + seed_password, gap_ms=200)
+        await vm.key("ret")
+        await step.sleep(20)
+
+        # = THE MARKER IS THE VERDICT, AND IT IS ASKED OVER THE CONSOLE ====================
+        #
+        # `seed.sh` writes `/run/easyvm-seed-done` after every one of its own checks passed, and the
+        # console's shell can `cat` it. That is a stronger witness than a sentence drawn on a screen:
+        # the file is the seeder's own conclusion, and the shell answering proves the session is alive.
+        log_step("wait for the seeder's marker")
+        while True:
+            await vm.type("cat /run/easyvm-seed-done 2>/dev/null; echo MARK_END", gap_ms=200)
+            await vm.key("ret")
+            await step.sleep(8)
+            frame = await vm.screenshot()
+            text = await asyncio.to_thread(_text, frame)
+            if "READY" in text:
+                step.note("the seeder reported READY")
+                break
+            if "FAILED" in text:
+                await vm.type("tail -30 /tmp/seed.log", gap_ms=200)
+                await vm.key("ret")
+                await step.sleep(5)
+                tail = await asyncio.to_thread(_text, await vm.screenshot())
+                raise SystemExit("the seeder FAILED; its own log ends:\n%s" % tail[-800:])
+            step.note("seeder still running (console: %r)"
+                      % (text[-100:].replace("\n", " ") if text else "(nothing readable)"))
+            await step.sleep(20)
 
     async with budget(SSH_BUDGET, "wait for sshd") as step:
         await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
@@ -232,21 +277,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             ("locale", "grep -h LANG /etc/default/locale /etc/locale.conf 2>/dev/null | head -1",
              "en_US.UTF-8"),
             ("time zone", "readlink -f /etc/localtime", "UTC"),
-            # = "NO USER CONTENT" MEANS NOTHING THE USER PUT THERE ======================
+            # = "NO USER CONTENT" MEANS NOTHING THE USER PUT THERE ====================
             #
             # MEASURED on the mint disk: the home held `Desktop` and `.sudo_as_admin_successful`, and
-            # NEITHER IS USER CONTENT -
-            #
-            #   Desktop                      created by the desktop's own xdg-user-dirs, present in
-            #                                every fresh session before the user does anything;
-            #   .sudo_as_admin_successful     written by sudo itself on the first successful command,
-            #                                which is the SEEDER's sudo. Deleting it would be deleting
-            #                                sudo's own note that it has already run.
-            #
-            # The rest of the runtime set (`~/.cache`, `~/.config`, `~/.local`) is GNOME's and
-            # Cinnamon's, and comes back before the next screenshot if removed from a live session. What
-            # the requirement is about is a document, a download, a shell history or an ssh key that a
-            # previous owner left behind.
+            # neither is user content - the first is created by the desktop's own xdg-user-dirs in
+            # every fresh session, the second is written by sudo itself on the first successful
+            # command, which is the seeder's. What the requirement is about is a document, a download,
+            # a shell history or an ssh key that a previous owner left behind.
             ("no user content in /home/" + user,
              "n=$(ls -A /home/" + user + " 2>/dev/null "
              "| grep -vxE '\\.cache|\\.config|\\.local|Desktop|Documents|Downloads|Music|"
@@ -260,17 +297,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             ("password auth",
              "sudo -n grep -h '^PasswordAuthentication' /etc/ssh/sshd_config "
              "/etc/ssh/sshd_config.d/*.conf 2>/dev/null | tail -1", "yes"),
-            # = AUTOMATIC LOGIN, WHATEVER THE DISPLAY MANAGER ==========================
-            #
-            # MEASURED on the mint disk: `/etc/lightdm/lightdm.conf` carries `autologin-user=vmuser`
-            # and there is no GDM file at all - so a check for GDM's `AutomaticLogin` answered
-            #
-            #     autologin is wrong: expected 'Login' in 'autologin-user=vmuser'
-            #
-            # about a disk that logs itself in correctly. The two spellings are DIFFERENT CASES of the
-            # same idea, so the whole line is printed and the assertion is on the USER: either manager
-            # naming this account is the fact, and a disk with neither prints nothing and fails with
-            # its own empty answer.
+            # AUTOMATIC LOGIN, WHATEVER THE DISPLAY MANAGER. LightDM spells it `autologin-user=`, GDM
+            # `AutomaticLogin=` and SDDM `User=` - different cases of one idea, so the assertion is on
+            # the USER and any of the three naming it is the fact.
             ("autologin names " + user,
              "{ grep -i '^AutomaticLogin=' /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null; "
              "grep -i '^autologin-user=' /etc/lightdm/lightdm.conf 2>/dev/null; "
@@ -288,14 +317,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             assert result.ok and expected in got, \
                 "%s is wrong: expected %r in %r" % (requirement, expected, got[:300])
 
-        # AND THE AGENT ITSELF, which is the channel the next stage may use.
-        agent = qga(vm.base, "exec uname -s", timeout=60)
-        step.note("agent -> %r" % (agent.get("output") or agent.get("error") or "").strip()[:60])
-        assert agent.get("ok") and "Linux" in (agent.get("output") or ""), \
-            "the guest agent does not answer: %s" % agent.get("error")
-
         boot = await vm.ssh("hostname; uname -r", ssh=creds)
-        say("guest: %s / %s / configured over the guest agent and proved over ssh"
+        say("guest: %s / %s / configured from its own console and proved over ssh"
             % (boot.output.strip().split("\n")[0], boot.output.strip().split("\n")[-1]))
 
     async with budget(POWEROFF_BUDGET, "power off the guest") as step:

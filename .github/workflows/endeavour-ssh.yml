@@ -43,8 +43,6 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-endeavour-ssh.raw",
             "publish": "linux-endeavour-ssh",
-            "seed": "true",
-            "seed-family": "pacman",
             "timeout": 60
           }
         ]

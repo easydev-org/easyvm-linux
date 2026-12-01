@@ -43,8 +43,6 @@ jobs:
             "pull": "${{ inputs.from_tag }}",
             "out": "linux-cachyos-ssh.qcow2",
             "publish": "linux-cachyos-ssh",
-            "seed": "true",
-            "seed-family": "pacman",
             "timeout": 60
           }
         ]
