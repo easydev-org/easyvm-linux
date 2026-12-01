@@ -118,7 +118,9 @@ PAGE_BUDGET = 90
 # reach an archive, so a run without it must NOT wait ninety seconds on a page that will never come.
 # But it must still be CAUGHT when it does - the page arrives in about 5 s - so the budget is a real
 # wait, not a skip.
-OPTIONAL_PAGE_BUDGET = 15
+# THE `update` PAGE'S OWN `Skip`. MEASURED in this leg's CI recording (frame f0210):
+# the grey pill spans x 1292..1419, y 836..875, centre (1355,855).
+SKIP = (1355, 855)
 # MEASURED TWICE, AND THE SECOND TIME IS WHY THIS IS 40 MINUTES.
 #
 #     run 46231189859 (CI)     16 minutes from the Install click to the complete page
@@ -313,32 +315,41 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # available" when it can reach the archive and goes straight from internet to "Try or install
         # Ubuntu" when it cannot. A leg that insists on it waits ninety seconds on a run where it is
         # never offered. Every other page must appear.
-        pages = (("language", False), ("accessibility", False), ("keyboard", False),
-                 ("internet", False), ("update", True),
-                 ("welcome", False), ("type", False), ("apps", False), ("software", False),
-                 ("disk", False), ("encryption", False), ("account", False))
-        for n, (page, optional) in enumerate(pages, 1):
-            log_step("%d - %s%s" % (n, page, " (optional)" if optional else ""))
-            # AN OPTIONAL PAGE GETS A SHORT BUDGET AND A TIMEOUT MEANS `NOT OFFERED`, WHICH IS THE ONE
-            # PLACE IN THIS FILE WHERE A TIMEOUT IS NOT A FAILURE. MEASURED: the previous version
-            # peeked at the next page's picture *immediately* after the click that leads here, and the
-            # transition animation made that peek differ by ~0.05, so it fell through to a 90 s wait
-            # for a page the installer was never going to show. Fifteen seconds is three page arrivals
-            # (~5 s each), so a page that IS offered is still caught, and one that is not costs a
-            # quarter of a page budget instead of a whole one.
-            seconds = OPTIONAL_PAGE_BUDGET if optional else PAGE_BUDGET
-            try:
-                async with budget(seconds, "the %s page" % page) as step:
-                    # AWAITED. Without it this "wait" returned at once and the click that followed
-                    # went to a page that had not been drawn yet - the RuntimeWarning
-                    # `coroutine 'wait_for_page' was never awaited` in run 46487361263 is the proof,
-                    # and it is why `summary` was compared to whatever was on screen.
-                    await walk.wait_for_page(step, vm, page, lambda f: diff_from(f, page), work)
-            except StepTimeout:
-                if not optional:
-                    raise
-                log_step("  %s was not offered - carrying on" % page)
-                continue
+        # = NO PAGE IS OPTIONAL ======================================================
+        #
+        # `update` USED TO BE `optional=True`: a timeout meant "not offered" and the leg carried
+        # on. MEASURED against this leg's own CI recording (b5c3ff3), the page IS OFFERED, and it
+        # is offered in the same place every time:
+        #
+        #     internet  f0206      update  f0210      welcome  f0214
+        #
+        # and f0210 is "An update is available for the installer", with `Update now` and `Skip`.
+        # A page that is always there is not optional, and a timeout on it is a FAILURE, not a
+        # branch: carrying on past it would press `Next` at whatever was on screen.
+        #
+        # It is SKIPPED, not updated: this repository installs from the medium, and an installer
+        # that updates itself first would be testing a build nobody pinned. `SKIP` is the pill at
+        # (1355,855), MEASURED in that frame (grey block x 1292..1419, y 836..875).
+        pages = ("language", "accessibility", "keyboard", "internet", "update",
+                 "welcome", "type", "apps", "software", "disk", "encryption", "account")
+        for n, page in enumerate(pages, 1):
+            log_step("%d - %s" % (n, page))
+            # EVERY PAGE IS REQUIRED, AND A TIMEOUT IS THE END OF THE LEG.
+            #
+            # There is no `except StepTimeout` here on purpose. A wait that did not see its page
+            # must stop the run - the runner encodes the recording and reports - because carrying
+            # on presses the next button at whatever is on screen, which is how a leg walks past
+            # the page that mattered and then fails ninety minutes later somewhere unrelated.
+            async with budget(PAGE_BUDGET, "the %s page" % page) as step:
+                # AWAITED. Without it this "wait" returned at once and the click that followed
+                # went to a page that had not been drawn yet - the RuntimeWarning
+                # `coroutine 'wait_for_page' was never awaited` in run 46487361263 is the proof,
+                # and it is why `summary` was compared to whatever was on screen.
+                await walk.wait_for_page(step, vm, page, lambda f: diff_from(f, page), work)
+            if page == "update":
+                # THE INSTALLER'S OWN `Skip`: install from the medium, not from an update server.
+                log_step("  update - press its own `Skip`")
+                await vm.click(*SKIP)
             if page == "account":
                 break                      # the account page is filled in below, not clicked past
             if page == "disk":

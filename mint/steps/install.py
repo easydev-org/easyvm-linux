@@ -412,22 +412,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # raised through to the run - the leg died on the RECORDING of the failure rather than
             # on the failure. A handler for a cancelled scope must not await.
             log_step("  the modal did not appear on attempt %d" % attempt)
-    if modal_up:
-        # THE MODAL HAS ITS OWN CONTINUE INSIDE ITS OWN, SMALLER BOX.
-        await click_continue(vm, MODAL_CONTINUE)
-    else:
-        # IT STILL MIGHT BE UP, and a leg that walked past it would click Continue on a page whose
-        # modal is swallowing the click. So the frame is checked one last time and the modal's own
-        # Continue is pressed if it is there - and if the modal is genuinely absent, the next page's
-        # wait is what decides, because a machine that had already answered the question is not a
-        # failure.
-        frame = await vm.screenshot()
-        off = await asyncio.to_thread(diff_from, frame, "write-changes")
-        if off <= PAGE_THRESHOLD:
-            log_step("  the modal IS up after all; pressing its Continue")
-            await click_continue(vm, MODAL_CONTINUE)
-        else:
-            log_step("  no modal (%.4f away from its picture); carrying on" % off)
+    if not modal_up:
+        # = A WAIT THAT TIMED OUT IS THE END OF THE LEG, NOT A BRANCH =====================
+        #
+        # THIS USED TO CARRY ON: three clicks, then a last look, and "no modal; carrying on" into
+        # the location page. That is the shape that walks a leg past the page that mattered - the
+        # click that opens this modal is `Install Now`, and a leg that leaves without answering it
+        # is no longer on the path the pictures describe, so every later wait compares against a
+        # screen it should never have reached.
+        #
+        # The modal is required, so three failed attempts stop the run here. The runner encodes the
+        # recording and reports, which is what makes the failure diagnosable at all.
+        raise SystemExit("the `Write the changes to disks?` modal did not appear after three "
+                         "clicks on `Install Now`; the leg stops rather than walking past it")
+    # THE MODAL HAS ITS OWN CONTINUE INSIDE ITS OWN, SMALLER BOX.
+    await click_continue(vm, MODAL_CONTINUE)
 
     log_step("5 - location (the installer's own zone; NO map click)")
     async with budget(PAGE_BUDGET, "the location page") as step:

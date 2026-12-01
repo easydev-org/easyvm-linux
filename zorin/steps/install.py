@@ -90,6 +90,28 @@ TIMEZONE_RECT = (500, 240, 1440, 380)
 # the finish differs from every other page by 0.0247 or more, its own picture by 0.0000, and
 # from a black screen by 0.96 - so a blanked display cannot be mistaken for it.
 COMPLETE_RECT = (690, 495, 1230, 650)
+
+# THE `Download updates while installing Zorin OS` BOX. MEASURED in this leg's recording (frame
+# f0115): the ticked blue square spans x 514..529, y 374..389, so its centre is (521,381).
+DOWNLOAD_UPDATES_BOX = (521, 381)
+
+
+def _download_updates_ticked(frame) -> bool:
+    """True when the `Download updates` box is drawn TICKED (its own blue fill).
+
+    MEASURED in this leg's recording: ticked 0.76 blue in the box, clear 0.00. The box is
+    16x16 at x 514..529, y 374..389, so the test is on those pixels and nothing else.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("RGB"), dtype=np.int16)
+    box = a[374:390, 514:530]
+    if box.size == 0:
+        return False
+    blue = ((box[:, :, 2] > 170) & (box[:, :, 0] < 110)
+            & (box[:, :, 1] > 120) & (box[:, :, 1] < 200))
+    return bool(blue.mean() > 0.30)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -190,37 +212,42 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await walk.wait_for_page(step, vm, "keyboard", lambda f: diff_from(f, "keyboard"), work)
         await vm.click(*CONTINUE)
 
-        # = THE UPDATES PAGE: NOTHING IS PRESSED, BECAUSE THE PICTURE IS THE STATE TO KEEP ==
+        # = THE UPDATES PAGE: `Download updates` ARRIVES TICKED AND MUST BE CLEARED =========
         #
-        # THIS LEG USED TO PRESS `Download updates while installing Zorin OS` UNCONDITIONALLY,
-        # AND THAT IS WHAT MADE IT FETCH LANGUAGE PACKS FOR THREE HOURS. MEASURED on two runs
-        # whose code was identical (`git diff 9b76f6c -- zorin/steps/install.py` is empty):
+        # MEASURED, from THIS leg's CI recording (b5c3ff3) - frames f0115..f0132 are the page,
+        # and in every one of them the box is BLUE WITH A TICK:
         #
-        #     rev 9b76f6c GREEN     language packs never mentioned; COMPLETE at 13.3 minutes
-        #     run 46490255177 RED   `Downloading language packs (203:48 remaining)` for 47 minutes
+        #     f0115..f0132   blue-fraction in the box = 0.76   TICKED
+        #     f0133          install-type page (the box's area is white)
         #
-        # The picture this leg compares against - `page-updates.png` - shows the box ALREADY
-        # CLEARED. Its own pixels, at the box:
+        # and this leg's own reference picture, `page-updates.png`, shows the box EMPTY. That is
+        # the state AFTER a press - so the picture and the screen disagree, and the wait did not
+        # notice: over `PAGE_RECT` (500,240)-(1440,960) the box is ~200 pixels of a 940x720
+        # comparison, so the page still scored 0.0003 and the wait "passed".
         #
-        #      378  .........######..................
-        #      379  .........#+..+##.................
-        #      380  .........#+....#+...####..+#..+#+     <- EMPTY square, (536..551, 378..386)
-        #      382  .........#+....+#..#....#..#+.#+#
-        #      385  .........#+..+##...##..##...##+.+
-        #      386  .........######.....####....+#...
+        # THE CONSEQUENCE, two runs whose code was identical:
         #
-        # So the press TOGGLED IT ON: the page arrives clear, the click ticks it, and the installer
-        # then downloads everything it can reach. The picture is of the state AFTER the press, and
-        # pressing AGAIN is what turns a clear box into a ticked one.
+        #     rev 9b76f6c   pressed the box, which turned a CLEAR box ON  -> 3-hour download
+        #     b5c3ff3       pressed NOTHING, so a TICKED box stayed ON     -> 161-minute download
         #
-        # THEREFORE NOTHING IS PRESSED HERE. The page arrives in the state this leg wants, and
-        # `Continue` is the only control it touches. (An attempt to read whether the box was
-        # ticked was abandoned rather than guessed at: the square is drawn with its own fill, and
-        # a threshold that separated ticked from clear could not be found that was not also
-        # satisfied by the empty one. NOT PRESSING needs no threshold.)
-        log_step("4 - updates: leave both boxes as they arrive (the picture shows them wanted)")
+        # The box arrives TICKED, so it is pressed once here. The MEASUREMENT that decides it is
+        # the box's own blue fill at (514..529, 374..389), not a threshold over the whole page.
+        log_step("4 - updates: clear `Download updates while installing Zorin OS`")
         async with budget(PAGE_BUDGET, "the updates page") as step:
             await walk.wait_for_page(step, vm, "updates", lambda f: diff_from(f, "updates"), work)
+        # = THE BOX IS MEASURED, NOT ASSUMED =========================================
+        #
+        # Over the page rectangle the ticked box is 0.0013 of the difference - far under the
+        # threshold - so "is this the updates page" says nothing about the box's state. It is
+        # measured directly instead, in its own 16x16 pixels: MEASURED on this leg's recording,
+        # a TICKED box is 0.76 blue and a CLEAR one is 0.00, so the box's own fill is the answer
+        # and no page-wide threshold can hide it.
+        frame = await vm.screenshot()
+        if await asyncio.to_thread(_download_updates_ticked, frame):
+            log_step("  the box arrives TICKED - clearing it")
+            await vm.click(*DOWNLOAD_UPDATES_BOX)
+        else:
+            log_step("  the box arrives CLEAR - leaving it")
         await vm.click(*CONTINUE)
 
         # = THE INSTALLATION TYPE PAGE ARRIVES WITH `Erase disk` ALREADY SELECTED ========

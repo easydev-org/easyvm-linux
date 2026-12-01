@@ -763,6 +763,37 @@ def test_no_two_pages_of_a_leg_are_indistinguishable() -> None:
     assert not problems, "\n    ".join(["a page cannot be told from another:"] + problems)
 
 
+def test_zorin_reads_the_download_box_instead_of_assuming_it() -> None:
+    """THE `Download updates` BOX IS A MEASUREMENT, AND BOTH STATES ARE FIXTURES.
+
+    = MEASURED, TWICE, IN OPPOSITE DIRECTIONS ==========================================
+
+        rev 9b76f6c  pressed the box -> it turned a CLEAR box ON   -> 3-hour language download
+        b5c3ff3      pressed nothing -> a TICKED box stayed ON     -> 161-minute download
+
+    and over the page rectangle the difference between ticked and clear is 0.0013 - far under the
+    0.01 threshold - so the page test cannot see the box at all. It is read from its own 16x16
+    pixels instead: MEASURED ticked 0.76 blue, clear 0.00.
+
+    Both frames are crops of this leg's own CI recording, checked in beside this test.
+    """
+    import importlib.util
+    path = HERE / "zorin/steps/install.py"
+    spec = importlib.util.spec_from_file_location("_zorin_box", str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    from easyvm import Frame
+
+    ticked = HERE / "tests/fixtures/zorin-updates-ticked.png"
+    clear = HERE / "tests/fixtures/zorin-updates-clear.png"
+    for p in (ticked, clear):
+        assert p.exists(), "missing fixture %s" % p
+    t = Frame(png=ticked.read_bytes(), width=1920, height=1080)
+    c = Frame(png=clear.read_bytes(), width=1920, height=1080)
+    assert mod._download_updates_ticked(t) is True, "a ticked box must read as ticked"
+    assert mod._download_updates_ticked(c) is False, "a clear box must read as clear"
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
