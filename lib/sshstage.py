@@ -70,7 +70,9 @@ TTY_BUDGET = 7 * 60
 # times per candidate password and four candidates, because a dropped first keystroke is recovered by
 # starting over rather than by a warm-up. MEASURED shape: ~25 s per attempt, and the successful one is
 # usually the first or second - the budget has to tolerate a few misses without cutting a good try.
-LOGIN_BUDGET = 4 * 60
+# SIX MINUTES: two candidate passwords x four attempts x ~30 s is the worst case, and the budget must
+# tolerate it without cutting a good last try.
+LOGIN_BUDGET = 6 * 60
 CONFIGURE_BUDGET = 25 * 60    # a package install through a mirror: 20 measured, plus margin
 SSH_BUDGET = 5 * 60
 PROVE_BUDGET = 2 * 60
@@ -235,7 +237,7 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         return await asyncio.to_thread(_text, await vm.screenshot())
 
     for password in passwords:
-        for attempt in range(1, 4):
+        for attempt in range(1, 5):
             log_step("log in at the console as %s (try %d)" % (user, attempt))
             # THE SWITCH IS RE-ASSERTED BEFORE EVERY ATTEMPT: the desktop's display manager can keep
             # the VT and answer the keystrokes itself (`Invalid password` is LIGHTDM's sentence).
@@ -280,7 +282,15 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
                 step.note("no `password` prompt was read (console: %r); typing the password anyway"
                           % (seen[-90:].replace("\n", " ") if seen else "(nothing readable)"))
 
-            await vm.type(password, gap_ms=400)
+            # = THE PASSWORD IS TYPED SLOWLY, BECAUSE A DROPPED CHARACTER IS INVISIBLE ======
+            #
+            # MEASURED on ubuntu (run cff1245): the name landed, `Password:` appeared, and `admin1`
+            # was refused - six times. The password is not echoed, so a dropped character is
+            # INDISTINGUISHABLE from a wrong one, and the loss has been measured at the START of a
+            # burst on these consoles. A password has no warm-up that is safe (a leading key becomes
+            # part of it), so the only lever is SPEED: 600 ms per character is slower than any gap
+            # measured to drop one, and a six-character password is still under four seconds.
+            await vm.type(password, gap_ms=600)
             await vm.key("ret")
             await step.sleep(4)
 
