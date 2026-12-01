@@ -350,8 +350,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # `-p ''` SILENCES THE PROMPT, so the console shows no `[sudo] password for ...:` line that a
         # later reader could mistake for an error. `-x` makes sh print each command the seeder runs,
         # which is the only progress a console recording carries through ten minutes of packages.
+        # = A LOGIN SHELL CAN EXIT WHEN ITS JOB ENDS, SO ONE IS STARTED EXPLICITLY ========
+        #
+        # MEASURED on mint in CI, third time: login succeeded (`a shell answered on the console`),
+        # then `fetch the seeder` ran, and the console was back at
+        #
+        #     vmuser-desktop login: _
+        #
+        # before the seeder ever started. A login shell whose stdin is a echoed tty and whose job has
+        # finished is free to exit, and nothing says it will stay. `exec bash -i` REPLACES the login
+        # shell with an INTERACTIVE one, so the session outlives every command typed into it.
+        log_step("start an interactive shell")
+        await vm.type("exec bash -i", gap_ms=320)
+        await vm.key("ret")
+        await step.sleep(4)
+
         log_step("fetch the seeder")
-        await vm.type("curl -fsSL -o /tmp/s " + fetch_url, gap_ms=200)
+        await vm.type("curl -fsSL -o /tmp/s " + fetch_url, gap_ms=320)
         await vm.key("ret")
         await step.sleep(8)
 
