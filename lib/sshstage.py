@@ -601,60 +601,48 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         await vm.key("ret")
         await step.sleep(20)
 
-        # = THE SHELL PROMPT COMING BACK IS WHAT SAYS THE FOREGROUND JOB ENDED ============
+        # = THE MARKER IS READ OVER SSH, BECAUSE OCR IS NOT A WITNESS =================
         #
-        # The seeder runs in the foreground, so typing anything while it works would be typed INTO
-        # its stdin. This waits for the console to show a prompt again - `$` or `#` at the end of a
-        # line - and only then asks for the marker. `seed.sh` prints its own last line
-        # (`easyvm-seed: READY`), so a frame carrying that word ends the wait directly.
-        log_step("wait for the seeder to finish")
+        # MEASURED on mx (run 8b6e69e): the login had WORKED - `id` printed and the shell prompt was
+        # on screen - and OCR read `uid=1000(vmuser)` as `188Cusers)` and the prompt `vmuser mx:~$`
+        # as `ymuser mx: :`. Nothing on that screen could be trusted to say the seeder had finished.
+        #
+        # THE SEEDER ENABLES SSHD ITSELF, before it does anything else, so ssh is available WHILE it
+        # runs and is the honest channel: `cat /run/easyvm-seed-done` over ssh answers `READY <user>
+        # <host>` only once the script reached its last line, and the script's own log says `FAILED`
+        # and why when it did not. The console is still read, but only to RECOGNISE a `FAILED` line
+        # early and to put something in the log while ssh is not yet up.
+        log_step("wait for the seeder to finish (asked over ssh)")
         while True:
+            # A SHORT per-attempt timeout: sshd comes up DURING the seeder, so a refusal is expected
+            # for the first minute or two and must not be reported as an error.
+            try:
+                res = await vm.ssh("cat /run/easyvm-seed-done 2>/dev/null", ssh=creds, timeout=20)
+                marker = (res.output or "").strip()
+            except Exception:  # noqa: BLE001 - ssh not up yet is the normal state here
+                marker = ""
+            if marker.split()[:2] == ["READY", user]:
+                step.note("the seeder's marker says %r (over ssh)" % marker)
+                break
+            # THE FAILURE IS READ FROM THE SEEDER'S OWN LOG, NOT FROM THE CONSOLE: `die` writes
+            # `easyvm-seed: FAILED: <reason>` to the log and exits, and the log is a file ssh can read.
+            try:
+                fail = await vm.ssh(
+                    "test -s /tmp/easyvm-seed.log && grep -a 'easyvm-seed: FAILED' "
+                    "/tmp/easyvm-seed.log | tail -1", ssh=creds, timeout=20)
+            except Exception:  # noqa: BLE001 - ssh not up yet is the normal state here
+                fail = None
+            if fail is not None and "FAILED" in (fail.output or ""):
+                tail = await vm.ssh("tail -40 /tmp/easyvm-seed.log 2>/dev/null",
+                                    ssh=creds, timeout=20)
+                raise SystemExit("the seeder FAILED; its own log ends:\n%s"
+                                 % (tail.output or "")[-1200:])
+            # A CONSOLE CHECK AS A LAST RESORT, because `sudo` may reject the password and then the
+            # seeder never starts - and that is visible on the console as `Sorry, try again`.
             frame = await vm.screenshot()
             text = await asyncio.to_thread(_text, frame)
-            low = text.lower()
-            done = ("easyvm-seed: ready" in low or "easyvm-seed: failed" in low
-                    or any(ln.rstrip().endswith(("$", "#")) for ln in text.splitlines()[-3:]))
-            if done:
-                break
             step.note("seeder working (console: %r)"
                       % (text[-90:].replace("\n", " ") if text else "(nothing readable)"))
-            await step.sleep(30)
-
-        log_step("read the seeder's marker")
-        for _ in range(20):
-            # = A SHELL IS PROVED BEFORE THE `cat`, AND THE PROOF IS `ensure_shell` =========
-            #
-            # MEASURED: `a shell answered on the console` is followed, within a minute, by a
-            # `login:` - the login shell exits when its foreground job ends. The old code noticed
-            # that and logged in again, then typed `cat` IMMEDIATELY, into a console that was still
-            # drawing the MOTD - which is how `cat` became a user name on mx.
-            #
-            # `ensure_shell` returns only when the console is NOT asking for a login or a password,
-            # so the `cat` is typed into a prompt that exists.
-            await ensure_shell(step, vm, user, [gui_password, seed_password], console_password)
-            await vm.type("cat /run/easyvm-seed-done", gap_ms=200)
-            await vm.key("ret")
-            await step.sleep(8)
-            frame = await vm.screenshot()
-            text = await asyncio.to_thread(_text, frame)
-            # = THE MARKER FILE SAYS `READY <user> <host>`, AND THAT IS WHAT IS MATCHED ======
-            #
-            # A bare `READY` ALSO MATCHES THE SEEDER'S OWN BANNER (`easyvm-seed: READY`), which is
-            # still on the scrollback when this frame is read - so a seeder that CRASHED after
-            # printing its banner would be reported as done. The file's first two fields are
-            # `READY` and the account, and the seeder's banner has no account after `READY:`, so the
-            # pair is what proves the FILE exists rather than the LOG having been printed.
-            if any(ln.strip().split()[:2] == ["READY", user] for ln in text.splitlines()):
-                step.note("the seeder's marker file reads READY %s" % user)
-                break
-            if "FAILED" in text:
-                await vm.type("tail -30 /tmp/easyvm-seed.log", gap_ms=320)
-                await vm.key("ret")
-                await step.sleep(5)
-                tail = await asyncio.to_thread(_text, await vm.screenshot())
-                raise SystemExit("the seeder FAILED; its own log ends:\n%s" % tail[-800:])
-            step.note("seeder still running (console: %r)"
-                      % (text[-100:].replace("\n", " ") if text else "(nothing readable)"))
             await step.sleep(20)
 
     async with budget(SSH_BUDGET, "wait for sshd") as step:

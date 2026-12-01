@@ -622,10 +622,30 @@ ssh-keygen -A >/dev/null 2>&1 || die "ssh-keygen -A failed; sshd would refuse ev
 # It prints the EFFECTIVE settings after every Include and Match, so `passwordauthentication yes` here
 # means the daemon that will serve the connection agrees. MEASURED: a leg reported the drop-in in place
 # and sshd answered `unable to authenticate, attempted methods [none password]`.
-eff=$("$SSHD" -T 2>/dev/null | grep -E '^(passwordauthentication|usepam|permitrootlogin) ' || true)
+#
+# = `/run/sshd` MUST EXIST FIRST, AND ITS ABSENCE IS WHY THIS CHECK ANSWERED NOTHING =====
+#
+# MEASURED on ubuntu, kubuntu, zorin, endeavour and nixos (run 8b6e69e), all five identically: the
+# seeder reached this line and died with an EMPTY answer -
+#
+#     sshd will NOT accept a password (sshd -T said: )
+#
+# - `sshd -T said:` with nothing after it, because `2>/dev/null` had thrown the reason away. `sshd -T`
+# PARSES the configuration and then checks its privilege-separation directory `/run/sshd`; on a fresh
+# disk that directory does not exist (it is a tmpfs path that sshd's own unit creates at boot, and
+# nothing had started sshd yet), so `sshd -T` exits 255 with
+#
+#     Missing privilege separation directory: /run/sshd
+#
+# and prints NO settings at all. So the directory is created first, and the real stderr is KEPT so a
+# future failure names its cause instead of printing an empty pair of parentheses.
+mkdir -p /run/sshd && chmod 0755 /run/sshd
+eff=$("$SSHD" -T 2>/tmp/easyvm-sshd-T.err | grep -E '^(passwordauthentication|usepam|permitrootlogin) ' || true)
+efferr=$(cat /tmp/easyvm-sshd-T.err 2>/dev/null)
 say "sshd -T: $(printf '%s' "$eff" | tr '\n' ' ')"
+[ -z "$efferr" ] || say "sshd -T stderr: $(printf '%s' "$efferr" | tr '\n' ' ')"
 printf '%s\n' "$eff" | grep -q '^passwordauthentication yes$' \
-    || die "sshd will NOT accept a password (sshd -T said: $(printf '%s' "$eff" | tr '\n' ' '))"
+    || die "sshd will NOT accept a password (sshd -T said: '$(printf '%s' "$eff" | tr '\n' ' ')'; stderr: '$(printf '%s' "$efferr" | tr '\n' ' ')')"
 
 # ENABLE AND START. The socket unit is preferred where it exists because it starts on the first
 # connection, before the desktop is ready; the service unit is the fallback.
