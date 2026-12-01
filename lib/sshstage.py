@@ -507,14 +507,28 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         await vm.key("ret")
         await step.sleep(4)
 
-        log_step("unlock sudo")
-        await vm.type("echo '" + seed_password + "' | sudo -S -p '' -v", gap_ms=320)
-        await vm.key("ret")
-        await step.sleep(8)
-
+        # = NO PIPE AT ALL: THE PASSWORD IS TYPED INTO SUDO'S OWN PROMPT ================
+        #
+        # MEASURED on mint, ubuntu and kubuntu in CI (run 59f3f8c), all three: the console showed
+        #
+        #     p/s Password:  Login incorrect   vmuser-desktop login: sudo bash -x /tmp/s vmpass Password:
+        #
+        # The `echo '<pw>' | sudo -S -v` line answered `Login incorrect` - the `|` was lost, so `echo`
+        # wrote to the console and `sudo` waited, and the shell then exited back to `login:`.
+        #
+        # A PIPE IS THE ONE THING A CONSOLE LINE DISCIPLINE KEEPS LOSING. So sudo prompts and the
+        # password is typed AS THE ANSWER TO ITS PROMPT - no pipe, no `-S`, no stdin redirection:
+        #
+        #     sudo bash -x /tmp/s <pw>          <- typed first
+        #     <pw>                              <- typed at sudo's `Password:` prompt
         log_step("run the seeder as root")
         one_line = "sudo bash -x /tmp/s " + seed_password
         await vm.type(one_line, gap_ms=320)
+        await vm.key("ret")
+        # SUDO ASKS FOR THE PASSWORD ON ITS OWN PROMPT, and it is typed there: no pipe, no `-S`, no
+        # stdin redirection - the three things the console has been measured to lose.
+        await step.sleep(6)
+        await vm.type(seed_password, gap_ms=320)
         await vm.key("ret")
         await step.sleep(20)
 
