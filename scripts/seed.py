@@ -431,6 +431,58 @@ def _set_kv(text: str, key: str, value: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def ensure_login_entry(opt: Options, tree: pathlib.Path) -> None:
+    """Make `<user>` a REAL login account: a home, and a shell that can run `su - user -c ...`.
+
+    = MEASURED ON THE RUN OF 61b50f1 ====================================================
+
+        su: user vmuser does not exist or the user entry does not contain all the required fields
+
+    `su -` refuses an entry whose shell is `/usr/sbin/nologin` (or missing), and `su - user` also
+    wants a home. An installer can create `vmuser` for its own desktop session with either
+    condition true, and then the account is present in /etc/passwd and still cannot log in.
+
+    SO THE FIELDS `su` CHECKS ARE MADE TRUE BEFORE THE PASSWORD IS TESTED: a shell that exists, and
+    a home that exists. That is what "the account is usable" means, and it must hold for the disk
+    regardless of which installer produced it.
+    """
+    passwd = tree / "etc/passwd"
+    if not passwd.exists():
+        return
+    # the shell: pick the first that exists in this tree
+    shell = "/bin/bash"
+    for cand in ("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh"):
+        if (tree / cand.lstrip("/")).exists():
+            shell = cand
+            break
+    home = "/home/%s" % opt.user
+
+    lines = passwd.read_text(errors="replace").splitlines()
+    out, found = [], False
+    for ln in lines:
+        f = ln.split(":")
+        if len(f) >= 7 and f[0] == opt.user:
+            found = True
+            f[2] = f[2] or "1000"
+            f[3] = f[3] or "1000"
+            f[5] = home
+            f[6] = shell
+            ln = ":".join(f)
+        out.append(ln)
+    if not found:
+        out.append("%s:x:1000:1000:%s:%s:%s" % (opt.user, opt.user, home, shell))
+    write(passwd, "\n".join(out) + "\n")
+
+    (tree / home.lstrip("/")).mkdir(parents=True, exist_ok=True)
+    for grp in ("etc/group",):
+        gp = tree / grp
+        if gp.exists() and not any(ln.startswith(opt.user + ":") for ln in
+                                   gp.read_text(errors="replace").splitlines()):
+            with gp.open("a") as fh:
+                fh.write("%s:x:1000:\n" % opt.user)
+    log("login entry for %s: home=%s shell=%s" % (opt.user, home, shell))
+
+
 def _verify_password(tree: pathlib.Path, user: str, password: str) -> bool:
     """Prove the password AUTHENTICATES, inside the chroot, with the guest's own tools.
 
@@ -470,15 +522,44 @@ def configure_account(opt: Options, tree: pathlib.Path) -> None:
     # guest's own crypt method. MEASURED on ubuntu-ssh run 46626221572 that hand-writing a
     # `openssl passwd -6` line into /etc/shadow reported success and produced an account sshd
     # refused - so the write is not the evidence, the LOGIN is.
+    # = THE PASSWORD MUST SURVIVE PAM'S OWN RULES =====================================
+    #
+    # MEASURED on the run of 61b50f1:
+    #
+    #     chpasswd root:   BAD PASSWORD: The password is shorter than 8 characters
+    #     chpasswd vmuser: pam_chauthtok() failed
+    #
+    # `chpasswd` runs pam_cracklib/pam_pwquality, which REFUSES a short password - and the password
+    # this repository uses is shorter than its minimum. The refusal is a real fact about the disk,
+    # not a fault in the check, so it is REPORTED and the account is set another way: `chpasswd -e`
+    # with the hash, which writes the field WITHOUT asking pam to approve the plaintext. That is
+    # what a system image does, and it is what makes a chosen password possible at all.
+    import subprocess as _sub
+    hashed = _sub.run(["openssl", "passwd", "-6", opt.password],
+                      capture_output=True, text=True, check=False).stdout.strip()
+    if not hashed:
+        raise SystemExit("[seed] could not hash the password with `openssl passwd -6`")
+
     for user in ("root", opt.user):
-        r = _chroot(tree, "printf '%%s:%%s\\n' '%s' '%s' | chpasswd 2>&1"
-                   % (user, opt.password), check=False, env=chroot_env())
+        # `chpasswd -e` takes `user:<hash>` and writes it as-is, so pam_pwquality does not veto a
+        # password this repository has chosen on purpose.
+        r = _chroot(tree, "printf '%%s:%%s\\n' '%s' '%s' | chpasswd -e 2>&1"
+                   % (user, hashed), check=False, env=chroot_env())
         out = (r.stdout or "").strip() + (r.stderr or "").strip()
         if out:
-            log("  chpasswd %s: %s" % (user, out[:120]))
+            log("  chpasswd -e %s: %s" % (user, out[:160]))
         if not _verify_password(tree, user, opt.password):
-            raise SystemExit("[seed] %s's password does not authenticate after chpasswd - refusing "
-                             "to publish a disk whose account cannot log in" % user)
+            # THE PASSWD ENTRY ITSELF IS PRINTED, because "the user does not exist or the entry is
+            # incomplete" is a statement about that line and cannot be acted on without seeing it.
+            line = ""
+            pw = tree / "etc/passwd"
+            if pw.exists():
+                for ln in pw.read_text(errors="replace").splitlines():
+                    if ln.startswith(user + ":"):
+                        line = ln
+                        break
+            raise SystemExit("[seed] %s's password does not authenticate - refusing to publish a "
+                             "disk whose account cannot log in. passwd entry: %r" % (user, line))
     log("the same password is set for root and %s, and BOTH LOG IN in the chroot" % opt.user)
 
     write(tree / "etc/sudoers.d/90-easyvm",
@@ -686,6 +767,9 @@ def main() -> int:
         configure_ssh_auth(tree)
         configure_system(opt, tree)
         configure_autologin(opt, tree)
+        # A REAL HOME AND SHELL FIRST: `su -` refuses an entry without them, and the password
+        # check uses `su`. See ensure_login_entry.
+        ensure_login_entry(opt, tree)
         configure_account(opt, tree)
         drop_extra_users(opt, tree)
         install_guest_agent(opt, tree)
