@@ -292,17 +292,25 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             await vm.key("ret")
             await step.sleep(3)
 
-            # = THE PASSWORD IS TYPED ONLY WHEN THE CONSOLE ASKS FOR IT ==================
-            # If the name was refused outright (a dropped key) the console is back at `login:` and
-            # this attempt types NO password - it starts over. That is the whole point of reading
-            # the state: a password typed at `login:` becomes the NEXT user name.
+            # = THE PASSWORD IS TYPED WHEN THE CONSOLE ASKS, AND IF IT CANNOT BE READ, ANYWAY ====
+            #
+            # MEASURED on mint (run bfd9626): the console was a tty, the name was typed, and every
+            # read for 12 s came back without a `password` - so this attempt typed NOTHING and the
+            # retry typed the name into a prompt that may already have been the password's. A BLIND
+            # PASSWORD IS SAFE IN A WAY A BLIND NAME IS NOT: at `password:` it is the answer, and at
+            # `login:` it is a wrong user name that `login` refuses - `Login incorrect`, a fresh
+            # prompt, and the retry starts clean. So the prompt is waited for, and then the password
+            # is typed regardless: the reading decides nothing that the outcome does not decide.
+            saw_prompt = False
             for _ in range(6):
                 if state(await read()) == "password":
+                    saw_prompt = True
                     break
                 await step.sleep(2)
-            else:
-                step.note("the console did not ask for a password; the name did not take")
-                continue
+            if not saw_prompt:
+                seen = await read()
+                step.note("no `password` prompt was read (console: %r); typing the password anyway"
+                          % (seen[-90:].replace("\n", " ") if seen else "(nothing readable)"))
 
             await vm.type(password, gap_ms=400)
             await vm.key("ret")
