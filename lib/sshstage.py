@@ -382,9 +382,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # SO IT RUNS IN THE FOREGROUND, and `nohup` is enough to survive the tty: the console shows
         # `-x` progress while it works, and the caller waits on the marker file from the SAME shell.
         log_step("run it as root")
+        # = `2>&1 | tee` DOES NOT SURVIVE A TTY ==========================================
+        #
+        # MEASURED on mint, in CI: the console showed
+        #
+        #     vmuser-desktop login: 1 | tee /tmp/seed.log  Password:
+        #
+        # - the `bash -x /tmp/s vmpass 2>&` half of the line was EATEN, leaving `1 | tee`. A `>` and
+        # an `&` in a typed line are the two characters a console's line discipline is most likely to
+        # mis-handle, and one loss turns a redirection into a different command.
+        #
+        # SO THE LINE HAS NO REDIRECTION AT ALL: `bash -x` writes to the console, where the wait below
+        # reads it, and `/tmp/seed.log` is written BY THE SEEDER ITSELF (it does that already - see
+        # `scripts/seed.sh`, whose apt output goes to /tmp/easyvm-seed.log).
         await vm.type("printf '%s\\n' '" + seed_password + "' | sudo -S -p '' "
-                      "bash -x /tmp/s " + seed_password + " 2>&1 | tee /tmp/seed.log",
-                      gap_ms=200)
+                      "bash -x /tmp/s " + seed_password, gap_ms=320)
         await vm.key("ret")
         await step.sleep(20)
 
@@ -437,7 +449,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                 step.note("the seeder reported READY")
                 break
             if "FAILED" in text:
-                await vm.type("tail -30 /tmp/seed.log", gap_ms=200)
+                await vm.type("tail -30 /tmp/easyvm-seed.log", gap_ms=320)
                 await vm.key("ret")
                 await step.sleep(5)
                 tail = await asyncio.to_thread(_text, await vm.screenshot())
