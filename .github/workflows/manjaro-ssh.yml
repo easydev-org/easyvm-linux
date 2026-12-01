@@ -30,7 +30,7 @@ jobs:
     secrets: inherit
     with:
       daemon_image_tag: v0.0.5-rc
-      client_image_tag: v0.0.5
+      client_image_tag: v0.0.5-raw
       group: manjaro-ssh
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
