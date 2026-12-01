@@ -120,7 +120,7 @@ PAGE_BUDGET = 90
 # wait, not a skip.
 # THE `update` PAGE'S OWN `Skip`. MEASURED in this leg's CI recording (frame f0210):
 # the grey pill spans x 1292..1419, y 836..875, centre (1355,855).
-SKIP = (1355, 855)
+SKIP = (1357, 854)
 # MEASURED TWICE, AND THE SECOND TIME IS WHY THIS IS 40 MINUTES.
 #
 #     run 46231189859 (CI)     16 minutes from the Install click to the complete page
@@ -347,9 +347,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # and it is why `summary` was compared to whatever was on screen.
                 await walk.wait_for_page(step, vm, page, lambda f: diff_from(f, page), work)
             if page == "update":
-                # THE INSTALLER'S OWN `Skip`: install from the medium, not from an update server.
+                # = `Skip` IS THIS PAGE'S ONLY FORWARD CONTROL, AND `NEXT` IS THE SAME PIXEL =====
+                #
+                # The `Update available` page has `Back` and `Skip` - there is no `Next` - and
+                # `Skip` is at (1355,855) while `NEXT` is (1355,848): SEVEN PIXELS APART, because
+                # both are the bottom-right button of this installer's dialog. So clicking `Skip`
+                # and then falling through to the loop's `await vm.click(*NEXT)` pressed the
+                # welcome page's `Next` on the way, and the leg never SAW welcome:
+                #
+                #     [04:06:07] at page 'update' (0.0000) -> press Skip
+                #     [04:06:09] === 6 - welcome            -> the screen was already `type`
+                #     waiting for 'welcome' (0.0783)        -> for ninety seconds, then failed
+                #
+                # MEASURED against this leg's own recording: the true order is
+                # `update f0210 -> welcome f0214 -> type f0218`, so welcome is a real page and
+                # `Skip` alone advances to it. `continue` is the fix: this page is left by its
+                # own `Skip`, and by nothing else.
                 log_step("  update - press its own `Skip`")
                 await vm.click(*SKIP)
+                continue
             if page == "account":
                 break                      # the account page is filled in below, not clicked past
             if page == "disk":

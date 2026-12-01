@@ -794,6 +794,38 @@ def test_zorin_reads_the_download_box_instead_of_assuming_it() -> None:
     assert mod._download_updates_ticked(c) is False, "a clear box must read as clear"
 
 
+def test_a_page_advanced_by_its_own_button_does_not_also_get_next() -> None:
+    """A PAGE WHOSE FORWARD CONTROL IS NOT `Next` MUST `continue`, OR NEXT DOUBLE-CLICKS.
+
+    = MEASURED ON ubuntu run 142387962086 ==============================================
+
+        NEXT = (1355, 848)      SKIP = (1355, 855)      <- SEVEN PIXELS APART
+
+    The `Update available` page has `Back` and `Skip` and no `Next`, and `Skip` is exactly where
+    `Next` is on every other page. So pressing `Skip` and then falling through to the loop's
+    `await vm.click(*NEXT)` pressed the WELCOME page's `Next` on the way through:
+
+        [04:06:07] at page 'update' (0.0000) -> press Skip
+        [04:06:09] === 6 - welcome           -> the screen was already `type`
+        waiting for 'welcome' (0.0783)       -> for ninety seconds, then failed
+
+    The recording proves welcome is real (`update f0210 -> welcome f0214 -> type f0218`); the leg
+    simply pressed past it. This test requires that a block which clicks a leg-specific control
+    inside the page loop (`SKIP`, or any name other than `NEXT`) ends with `continue`.
+    """
+    problems = []
+    for d in LEGS:
+        text = (HERE / d / "steps/install.py").read_text()
+        for m in re.finditer(r'if page == "(\w+)":\n((?:[ \t]+.*\n)+?)', text):
+            page, body = m.group(1), m.group(2)
+            clicks = re.findall(r'await vm\.click\(\*(\w+)\)', body)
+            own = [c for c in clicks if c not in ("NEXT",)]
+            if own and "continue" not in body:
+                problems.append("%s: page `%s` clicks %s but does not `continue`, so the loop's "
+                                "`Next` will press a second time" % (d, page, ", ".join(own)))
+    assert not problems, "\n    ".join(problems)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
