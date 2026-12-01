@@ -363,21 +363,28 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     async with budget(CONFIGURE_BUDGET, "configure the guest from inside") as step:
         await _open_terminal(vm, step)
 
-        # = THE FETCH AND THE RUN, AND THE `-o` IS THE WHOLE TRICK ====================
+        # = THE SHORTEST COMMAND THAT DOES IT, BECAUSE EVERY CHARACTER IS A KEYSTROKE ====
         #
-        # `curl ... | sudo -S bash` DOES NOT WORK: sudo reads its password from STDIN, so it consumes
-        # the SCRIPT and executes nothing. Fetch to a file, then let sudo's stdin be the password.
+        # A terminal is fed at 200 ms per character, so a 171-character line takes 34 seconds of
+        # typing - and MEASURED over ten runs of a sibling leg, the virtual keyboard drops and doubles
+        # characters at line boundaries. A lost `'` leaves bash at a `>` prompt that swallows every
+        # later command, which is a failure that reads like a broken seeder.
         #
-        # `-p ''` removes the prompt so the terminal's output has no `[sudo] password for ...:` line to
-        # mistake for an error.
+        # SO NOTHING IS PASSED THAT THE SEEDER ALREADY KNOWS:
+        #   * `user` defaults to `vmuser`;
+        #   * `hostname` defaults to `easyvm-<ID from /etc/os-release>`, which on this disk is
+        #     `easyvm-ubuntu` - the exact string the proof phase asserts;
+        #   * `/tmp/s` instead of `/tmp/seed.sh`, and no `--retry`: the guest has just answered this
+        #     same host with the very script it is about to fetch.
+        # Only the password is passed, because it is the one thing the script cannot derive.
         #
-        # `set -x` IS ON so the terminal shows each line seed.sh runs. That output is the only progress
-        # the recording carries while ten minutes of apt runs, and it is what a person reads when the
-        # leg fails.
+        # `-S` READS THE PASSWORD FROM STDIN AND `-p ''` SILENCES THE PROMPT, so the terminal shows no
+        # `[sudo] password for ...:` line that could be mistaken for an error. `bash` and not `sh` is
+        # deliberate: `bash -x` prints each line seed.sh runs, which is the only progress the recording
+        # carries while ten minutes of apt pass.
         log_step("fetch the seeder and run it as root")
-        command = ("curl -fsSL --retry 3 -o /tmp/seed.sh '%s' && "
-                   "printf '%%s\\n' '%s' | sudo -S -p '' sh -x /tmp/seed.sh '%s' '%s' '%s'"
-                   % (fetch_url, install_password, seed_password, user, hostname))
+        command = ("curl -fsSL -o /tmp/s %s && printf '%%s\\n' %s | sudo -S -p '' bash -x /tmp/s %s"
+                   % (fetch_url, install_password, seed_password))
         await vm.type(command, gap_ms=200)
         await vm.key("ret")
         await step.sleep(30)
