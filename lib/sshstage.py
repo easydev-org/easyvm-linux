@@ -290,10 +290,20 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             # and the retry's password was spent on a user called `expr 40 + 2`. So a refusal is
             # detected from the console BEFORE the marker: `Login incorrect`, or `login:` back on
             # screen, means this attempt is over and the next one starts from the prompt.
+            # = ONLY A LITERAL `Login incorrect` IS A REFUSAL ==========================
+            #
+            # MEASURED on mx (run 546c398): the login WORKED - `id` printed and the shell prompt was
+            # on screen - but OCR garbled `uid=1000(vmuser)` into `188Cusers)` and the prompt into
+            # `ymuser mx: :`, so a test for a shell PROMPT said "no shell yet" and the retry typed the
+            # name into the working shell, which then had no `login:` for the retry to find and the
+            # stage died claiming the display manager had kept the VT. THE SESSION WAS FINE.
+            #
+            # So a frame that is unreadable is NOT a refusal. `Login incorrect` is a sentence OCR
+            # reads reliably (no ambiguous glyphs), and it is the ONLY thing that means the password
+            # was rejected. Anything else falls through to the seeder, and SSH - not this frame -
+            # decides whether a shell was really there.
             after = await read()
-            refused = ("login incorrect" in after.lower()
-                       or console_state(after) == "login")
-            if refused:
+            if "login incorrect" in after.lower():
                 step.note("the password was refused (console: %r)"
                           % (after[-90:].replace("\n", " ") if after else "(nothing readable)"))
                 continue
@@ -317,18 +327,14 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             await vm.key("ret")
             await step.sleep(3)
             text = await read()
+            # THE `id` OUTPUT IS A BONUS, NOT A GATE: if it reads, say so. If it does not, the login
+            # still PROBABLY worked - OCR garbles `uid=1000(vmuser)` routinely - and the seeder that
+            # follows will be answered by ssh. So an unreadable frame is NOT a reason to retry.
             if "uid=" in text.lower() and "gid=" in text.lower():
                 step.note("a shell answered on the console (id printed uid=... gid=...)")
                 return password
-            # A SHELL PROMPT IS A SECOND, INDEPENDENT WITNESS: a login that worked leaves
-            # `user@host:~$`, whether or not the `id` output was read.
-            if console_state(text) == "shell":
-                step.note("a shell prompt is on the console")
-                return password
-            step.note("no shell yet (console says %r)"
-                      % (text[-100:].replace("\n", " ") if text else "(nothing readable)"))
-            if console_state(text) == "login" and password == passwords[-1]:
-                break
+            step.note("the console did not print a readable `id`; going on, ssh will decide")
+            return password
     raise SystemExit("no password in %r logged in at the console" % (passwords,))
 
 
@@ -370,36 +376,6 @@ def console_state(text: str) -> str:
         if body in ("$", "#", "~$", "~#") or (body.endswith(("$", "#")) and "@" in body):
             return "shell"
     return ""
-
-
-async def ensure_shell(step, vm, user: str, passwords: list[str], password: str) -> str:
-    """MAKE SURE A SHELL IS AT THE CONSOLE, and return the password that got one if it had to log in.
-
-    = EVERY COMMAND IS TYPED ONLY WHEN THE CONSOLE IS ASKING FOR ONE =================
-
-    MEASURED across this run (7cff7d2): `a shell answered on the console` was followed, twenty seconds
-    later, by a `login:` - a login shell whose stdin is a tty is free to exit once its foreground job
-    is done. Typing the next command into `login:` makes it the USER NAME (mx showed exactly that:
-    `mx login: echo EASYVM_SHELL_OK password`).
-
-    So this reads the console before each command. At `login:`, it logs in again with the password
-    that is known to work; at `password:`, it answers; otherwise it returns and the caller types.
-    """
-    text = await asyncio.to_thread(_text, await vm.screenshot())
-    # = THE SAME BOTTOM-UP RULE AS THE LOGIN, AND THAT IS THE POINT ===================
-    #
-    # MEASURED on kubuntu (run 9028045): `a shell answered`, then ONE SECOND later
-    # `the console left the shell; logging in again` - because this used to scan EVERY line for
-    # `login:`, and the console still had the `login:` line it had typed at twenty seconds earlier
-    # in its SCROLLBACK. The prompt that is CURRENT is the last one on screen; `console_state`
-    # reads it that way, and a shell prompt at the bottom therefore answers for itself.
-    prompt = console_state(text)
-    if prompt in ("login", "password"):
-        step.note("the console left the shell (it says %r); logging in again" % prompt)
-        # THE PASSWORD THAT ALREADY WORKED GOES FIRST, then the others in their own order.
-        ordered = [password] + [p for p in passwords if p != password]
-        return await login_tty(step, vm, user, ordered)
-    return password
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostname: str,
@@ -563,43 +539,50 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         #     u=http://.../shared/s        31 chars  - the URL, on its own
         #     curl -fsSL -o /tmp/s $u      24 chars  - the fetch, no pipe and no quoting
         #     sudo -v (password first)     then the job, both short
-        async def run_line(label: str, line: str, settle: int) -> None:
-            """TYPE ONE SHORT LINE, AFTER PROVING A SHELL IS THERE TO READ IT."""
+        # = THE WHOLE SEEDER RUN IS ONE FUNCTION SO IT CAN BE REPEATED =================
+        #
+        # MEASURED, over and over: the short lines are typed and then SOMETIMES one of them lands on
+        # a `login:` prompt, because a login shell may exit between them. Rather than decide from an
+        # OCR frame whether "the shell is still there" (OCR has been wrong in BOTH directions), the
+        # lines are simply typed, and if ssh never comes up the whole sequence is typed AGAIN from a
+        # fresh login. The truth is sshd's answer, not a picture of a console.
+        async def say_line(label: str, line: str, settle: int) -> None:
             log_step(label)
-            await ensure_shell(step, vm, user, [gui_password, seed_password], console_password)
             await vm.type(line, gap_ms=320)
             await vm.key("ret")
             await step.sleep(settle)
 
-        await run_line("name the seeder's URL", "u=" + fetch_url, 3)
-        await run_line("fetch it", "curl -fsSL -o /tmp/s $u", 10)
-        await run_line("check the fetch", "wc -c /tmp/s", 4)
+        async def configure(get_password) -> None:
+            """TYPE THE FOUR SHORT LINES AND START THE SEEDER. `get_password()` logs in if needed."""
+            pw = await get_password()
+            await say_line("name the seeder's URL", "u=" + fetch_url, 3)
+            await say_line("fetch it", "curl -fsSL -o /tmp/s $u", 10)
+            await say_line("check the fetch", "wc -c /tmp/s", 4)
+            # = NO PIPE AT ALL: THE PASSWORD IS TYPED INTO SUDO'S OWN PROMPT ================
+            #
+            # MEASURED on mint, ubuntu and kubuntu in CI (run 59f3f8c), all three: the console showed
+            #
+            #     p/s Password:  Login incorrect   vmuser-desktop login: sudo bash -x /tmp/s vmpass
+            #     Password:
+            #
+            # The `echo '<pw>' | sudo -S -v` line answered `Login incorrect` - the `|` was lost, so
+            # `echo` wrote to the console and `sudo` waited, and the shell then exited back to
+            # `login:`.
+            #
+            # A PIPE IS THE ONE THING A CONSOLE LINE DISCIPLINE KEEPS LOSING. So sudo prompts and the
+            # password is typed AS THE ANSWER TO ITS PROMPT - no pipe, no `-S`, no stdin redirection:
+            #
+            #     sudo bash -x /tmp/s <pw>          <- typed first
+            #     <pw>                              <- typed at sudo's `Password:` prompt
+            await say_line("run the seeder as root", "sudo bash -x /tmp/s " + seed_password, 6)
+            await vm.type(pw, gap_ms=320)   # the answer to sudo's own `Password:` prompt
+            await vm.key("ret")
+            await step.sleep(20)
 
-        # = NO PIPE AT ALL: THE PASSWORD IS TYPED INTO SUDO'S OWN PROMPT ================
-        #
-        # MEASURED on mint, ubuntu and kubuntu in CI (run 59f3f8c), all three: the console showed
-        #
-        #     p/s Password:  Login incorrect   vmuser-desktop login: sudo bash -x /tmp/s vmpass Password:
-        #
-        # The `echo '<pw>' | sudo -S -v` line answered `Login incorrect` - the `|` was lost, so `echo`
-        # wrote to the console and `sudo` waited, and the shell then exited back to `login:`.
-        #
-        # A PIPE IS THE ONE THING A CONSOLE LINE DISCIPLINE KEEPS LOSING. So sudo prompts and the
-        # password is typed AS THE ANSWER TO ITS PROMPT - no pipe, no `-S`, no stdin redirection:
-        #
-        #     sudo bash -x /tmp/s <pw>          <- typed first
-        #     <pw>                              <- typed at sudo's `Password:` prompt
-        log_step("run the seeder as root")
-        await ensure_shell(step, vm, user, [gui_password, seed_password], console_password)
-        one_line = "sudo bash -x /tmp/s " + seed_password
-        await vm.type(one_line, gap_ms=320)
-        await vm.key("ret")
-        # SUDO ASKS FOR THE PASSWORD ON ITS OWN PROMPT, and it is typed there: no pipe, no `-S`, no
-        # stdin redirection - the three things the console has been measured to lose.
-        await step.sleep(6)
-        await vm.type(console_password, gap_ms=320)
-        await vm.key("ret")
-        await step.sleep(20)
+        async def login_now() -> str:
+            return await login_tty(step, vm, user, [gui_password, seed_password])
+
+        await configure(login_now)
 
         # = THE MARKER IS READ OVER SSH, BECAUSE OCR IS NOT A WITNESS =================
         #
@@ -613,6 +596,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # and why when it did not. The console is still read, but only to RECOGNISE a `FAILED` line
         # early and to put something in the log while ssh is not yet up.
         log_step("wait for the seeder to finish (asked over ssh)")
+        retried = 0
         while True:
             # A SHORT per-attempt timeout: sshd comes up DURING the seeder, so a refusal is expected
             # for the first minute or two and must not be reported as an error.
@@ -637,10 +621,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                                     ssh=creds, timeout=20)
                 raise SystemExit("the seeder FAILED; its own log ends:\n%s"
                                  % (tail.output or "")[-1200:])
-            # A CONSOLE CHECK AS A LAST RESORT, because `sudo` may reject the password and then the
-            # seeder never starts - and that is visible on the console as `Sorry, try again`.
             frame = await vm.screenshot()
             text = await asyncio.to_thread(_text, frame)
+            # = SELF-HEAL: IF THE LINES LANDED ON A `login:` PROMPT, TYPE THEM AGAIN =========
+            #
+            # A CONSOLE THAT SHOWS `Login incorrect`, or NOTHING AT ALL (ssh silent and no shell
+            # prompt), and is plainly AT A LOGIN PROMPT, means the keystrokes went to `login:` rather
+            # than to a shell. Only a LITERAL `login:` at a line's end is trusted - OCR reads that
+            # reliably - and only twice, so a broken guest cannot loop for the whole budget.
+            low = text.lower()
+            at_login = any(ln.rstrip().endswith(("login", "login:")) for ln in low.splitlines())
+            if retried < 2 and (at_login or "login incorrect" in low):
+                retried += 1
+                step.note("the short lines did not reach a shell (%r); logging in and repeating"
+                          % (text[-80:].replace("\n", " ") if text else "(nothing readable)"))
+                await configure(login_now)
+                continue
             step.note("seeder working (console: %r)"
                       % (text[-90:].replace("\n", " ") if text else "(nothing readable)"))
             await step.sleep(20)
