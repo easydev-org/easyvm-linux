@@ -429,7 +429,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # redirect into a different command. Every desktop leg here ships `curl` (mint, ubuntu,
         # kubuntu, zorin, pop-os and mx were each measured starting a seeder with it), so the shorter
         # line is the one that arrives intact.
-        one_line = ("curl -fsSL -o /tmp/s " + fetch_url + " && printf '%s\\n' '" + seed_password
+        # `echo`, NOT `printf '%s\\n'`: MEASURED on mint in CI, the console showed
+        #
+        #     sudo -S -p '' bash -x /tmp/s vmpass Password: _
+        #
+        # - sudo asking for a password that the pipe should already have given it. `printf`'s own
+        # format string (`%s`) travels through the same line discipline as everything else, and one
+        # lost character there turns `printf '%s\\n' pw` into something that prints nothing. `echo pw`
+        # has no format string and no quoting to lose.
+        one_line = ("curl -fsSL -o /tmp/s " + fetch_url + " && echo '" + seed_password
                     + "' | sudo -S -p '' bash -x /tmp/s " + seed_password)
         await vm.type(one_line, gap_ms=320)
         await vm.key("ret")
