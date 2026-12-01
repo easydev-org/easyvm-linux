@@ -26,8 +26,10 @@ total=$(printf '%s\n' "$raw" | grep -c . || true)
 
 echo "----"
 echo "$sha: $succ success, $fail failure, $run not finished (of 12)"
+missing=$((12 - total))
 if [ "$total" -eq 12 ] && [ "$run" -eq 0 ]; then
   if [ "$fail" -eq 0 ]; then echo "ROUND COMPLETE: 12/12 PASS"; else echo "ROUND COMPLETE: $fail FAILED"; fi
 else
   echo "ROUND NOT FINISHED - still running: $(printf '%s\n' "$raw" | awk -F'\t' '$1 ~ /in_progress|queued|pending/{sub(/-install-live/,"",$2); sub(/linux-/,"",$2); printf "%s ", $2}')"
+  [ "$missing" -gt 0 ] && echo "$missing leg(s) have NO check yet (not dispatched or not started)"
 fi
