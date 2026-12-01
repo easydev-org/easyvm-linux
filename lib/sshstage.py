@@ -552,9 +552,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             await vm.key("ret")
             await step.sleep(settle)
 
-        async def configure(get_password) -> None:
-            """TYPE THE FOUR SHORT LINES AND START THE SEEDER. `get_password()` logs in if needed."""
-            pw = await get_password()
+        async def configure(pw: str) -> None:
+            """TYPE THE SHORT LINES AND START THE SEEDER, with `pw` as the account's password.
+
+            = THE CALLER HAS ALREADY LOGGED IN, AND THAT IS WHY `pw` IS AN ARGUMENT ======
+            MEASURED on nixos and endeavour (run 023db2d): `configure(login_now)` called `login_tty`
+            AGAIN, while the console was ALREADY at a shell from the login twenty lines above - so
+            `login_tty` waited for a `login:` prompt that was never coming, pressed ctrl-c and
+            ctrl+alt+f2 into a working shell eight times, and died with "the console never showed a
+            login: prompt". The FIRST run takes the password the login already returned; ONLY THE
+            RETRY logs in again.
+            """
             await say_line("name the seeder's URL", "u=" + fetch_url, 3)
             await say_line("fetch it", "curl -fsSL -o /tmp/s $u", 10)
             await say_line("check the fetch", "wc -c /tmp/s", 4)
@@ -582,7 +590,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         async def login_now() -> str:
             return await login_tty(step, vm, user, [gui_password, seed_password])
 
-        await configure(login_now)
+        await configure(console_password)
 
         # = THE MARKER IS READ OVER SSH, BECAUSE OCR IS NOT A WITNESS =================
         #
@@ -635,7 +643,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                 retried += 1
                 step.note("the short lines did not reach a shell (%r); logging in and repeating"
                           % (text[-80:].replace("\n", " ") if text else "(nothing readable)"))
-                await configure(login_now)
+                await configure(await login_now())
                 continue
             step.note("seeder working (console: %r)"
                       % (text[-90:].replace("\n", " ") if text else "(nothing readable)"))
