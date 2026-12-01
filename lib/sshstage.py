@@ -119,7 +119,7 @@ def _text(frame) -> str:
         return ""
 
 
-async def wait_console(step, vm) -> None:
+async def wait_console(step, vm, hostname: str = "") -> None:
     """SWITCH TO tty2 AND WAIT UNTIL IT HAS DRAWN SOMETHING.
 
     `ctrl+alt+F2` IS SENT REPEATEDLY, because the FIRST one can arrive before the guest's own console
@@ -130,6 +130,9 @@ async def wait_console(step, vm) -> None:
     low mean, non-zero ink. A BLANK black frame has the same mean and no ink, and a desktop has a high
     mean. Those three are what this has to tell apart, and it does it without reading English.
     """
+    # THE MACHINE'S OWN NAME IS THE OTHER HALF OF THE PROMPT: a console draws
+    # `<hostname> login:` and a greeter never does. `easyvm-` is enough of it to be specific.
+    hostname_fragment = (hostname or "easyvm-").split(".")[0].lower()
     while True:
         await vm.key("ctrl+alt+f2")
         await step.sleep(6)
@@ -152,7 +155,19 @@ async def wait_console(step, vm) -> None:
         # whole file. That is the line this waits for, with the dark-frame test kept as a
         # pre-condition so a BRIGHT frame is rejected without spending an OCR pass on it.
         if brightness < CONSOLE_MAX_BRIGHTNESS and ink >= CONSOLE_MIN_INK:
-            if "login:" in text.lower():
+            # = OCR CAN DROP A CHARACTER, SO THE TEST IS A PAIR OF WORDS ==============
+            #
+            # MEASURED on zorin, the console read
+            #
+            #     Zorin OS 18.1 vmuser-desktop tty2   vmuser-desktop login
+            #
+            # and a test for `login:` rejected a prompt that was plainly there - the colon was lost
+            # between the kernel drawing it and tesseract reading it. The HOSTNAME and `login` are
+            # BOTH in that line, and neither appears on a greeter (`VM User`, `Not listed?`) or on a
+            # boot splash, so the pair is what is required: a prompt naming this machine and asking
+            # to log in.
+            low = text.lower()
+            if "login" in low and (hostname_fragment in low or "tty" in low):
                 step.note("a login prompt is on tty2 (brightness %.1f)" % brightness)
                 return
             step.note("a console is drawn but it is not a login prompt yet: %r"
@@ -185,17 +200,26 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         # sent again and the prompt is waited for - the same test `wait_console` uses.
         for _ in range(8):
             frame = await vm.screenshot()
-            if "login:" in (await asyncio.to_thread(_text, frame)).lower():
+            low = (await asyncio.to_thread(_text, frame)).lower()
+            if "login" in low and ("tty" in low or user in low):
                 break
             await vm.key("ctrl+alt+f2")
             await step.sleep(3)
         else:
             raise SystemExit("the console never showed a `login:` prompt; the display manager kept "
                              "the VT, so nothing typed here would reach a shell")
-        # THE PROMPT MAY BE ANYWHERE, so the account is typed after a Return that cannot hurt: a
-        # `login:` prompt ignores it, and a failed attempt's prompt gets a clean line.
-        await vm.key("ret")
-        await step.sleep(1)
+        # = NO `ret` BEFORE THE USERNAME =================================================
+        #
+        # MEASURED on mx: this sent a Return first "to get a clean line", and on a prompt reading
+        # `Password:` that Return is an EMPTY PASSWORD SUBMITTED - which spends one of the account's
+        # attempts and leaves the console at a fresh `login:` while the code below then types the
+        # user name into it. The console showed exactly that:
+        #
+        #     mx login: echo EASYVH_SHELL_OK password| Login incorrect mx login: admin1 password
+        #
+        # So the username goes FIRST, with nothing before it. A stray line already on the prompt is
+        # harmless: the `login:` field is line-buffered and reads the whole line, and if it is wrong
+        # the answer is `Login incorrect` and the next attempt starts clean.
         await vm.type(user, gap_ms=200)
         await vm.key("ret")
         await step.sleep(2)
@@ -246,7 +270,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
     await vm.start_recording(str(video))
 
     async with budget(TTY_BUDGET, "switch to a console") as step:
-        await wait_console(step, vm)
+        await wait_console(step, vm, hostname)
 
     async with budget(LOGIN_BUDGET, "log in at the console") as step:
         await login_tty(step, vm, user, [seed_password, gui_password])

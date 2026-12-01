@@ -129,7 +129,7 @@ def boot_args_of(leg: str) -> list[str]:
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
-        "-drive", "file={{disk}},if=none,format=raw,discard=unmap,id=target",
+        "-drive", "file={disk},if=none,format=raw,discard=unmap,id=target",
         "-device", "virtio-blk-pci,drive=target,bootindex=0",
         "-audiodev", "none,id=snd0",
         "-device", "ich9-intel-hda",

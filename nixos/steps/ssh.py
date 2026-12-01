@@ -63,7 +63,7 @@ BOOT_ARGS = [
     "-device",
     "usb-kbd,bus=xhci.0",
     "-drive",
-    "file={{disk}},if=none,format=raw,discard=unmap,id=target",
+    "file={disk},if=none,format=raw,discard=unmap,id=target",
     "-device",
     "virtio-blk-pci,drive=target,bootindex=0",
     "-audiodev",
