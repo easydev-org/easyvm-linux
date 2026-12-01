@@ -80,7 +80,7 @@ jobs:
           {
             "name": "linux-ubuntu-ssh",
             "script": "ubuntu/steps/ssh.py",
-            "pull": "${{ inputs.from_tag }}",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-ubuntu-ssh.raw",
             "publish": "linux-ubuntu-ssh",
             "seed": "true",
