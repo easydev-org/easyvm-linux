@@ -131,9 +131,10 @@ ERASE_DISK_RADIO = (633, 406)
 #     the password boxes are at y 489..508 in that frame - centre 498
 #     this file pressed (724,482) - SIXTEEN PIXELS ABOVE THEM
 #
-# The 16 is `WINDOW_OFFSET`: this window sits 16 rows lower on a runner than in the pictures, and
-# `diff_from` adds it. The CLICKS did not, so they were aimed at where the picture puts each
-# control rather than where the runner does - and the password box took nothing.
+# The 16 is where the window sits on a runner relative to the OLD pictures (cut on a pod, sixteen
+# rows higher); the clicks were measured there and took nothing until they used the runner's own
+# rows. THE PICTURES ARE NOW CUT FROM THE RUNNER (tools/recut-references.py), so these rows and the
+# pictures agree by construction, and there is no offset left to apply to either.
 USERS_FIELDS = (
     ("full name", (724, 382), "VM User"),
     ("login", (724, 434), "{user}"),
@@ -263,7 +264,6 @@ PIXEL_THRESHOLD = 0.15
 # `meta_l+pgup`, a double-click on its title and a drag to the top edge all leave it exactly
 # where it is - so its position is whatever the session's work area gives it, and the pod's and
 # the runner's differ by this much.
-WINDOW_OFFSET = 16
 
 # = THE LOCATION PAGE IS COMPARED WITHOUT ITS MAP, LIKE CACHYOS AND MANJARO ==================
 #
@@ -312,9 +312,9 @@ SUMMARY_RECT = (660, 450, 1470, 545)
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
-    The picture is compared 16 rows lower, because that is where the window is on a runner. See
-    WINDOW_OFFSET above: the offset is the SAME on every run measured, which is what makes a
-    constant the right answer here.
+    The picture IS a runner's frame - it was cut from this leg's own recording - so the frame and
+    the picture are compared at the same rows with no offset. That offset existed only while the
+    pictures were cut elsewhere; see the note at the bottom of this function.
     """
     import numpy as np
     from PIL import Image
@@ -322,23 +322,19 @@ def diff_from(frame, name: str) -> float:
     here = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=float)
     there = np.asarray(Image.open(str(STEPS / ("reference/page-%s.png" % name))).convert("L"),
                        dtype=float)
-    # = THE OFFSET IS SEARCHED, BECAUSE IT IS NOT THE SAME ON EVERY PAGE ===============
+    # = NO OFFSET, NOW THAT THE PICTURES COME FROM THE RUNNER ==========================
     #
-    # MEASURED on run 46475856284, from one summary frame against this leg's own pictures:
+    # `WINDOW_OFFSET` searched +/- 6 rows around 16 because these pictures were cut on a pod whose
+    # window sat sixteen rows higher than a runner's, and Calamares sizes its window from its own
+    # content, so not even 16 was right for every page (summary aligned at 12, welcome at 16).
     #
-    #     summary     best dy = 12   at 0.0340
-    #     welcome     best dy = 16   (on ITS own frame)
-    #     partitions  best dy = 16   (on ITS own frame)
+    # ALL OF THAT IS THE PICTURE'S FAULT, AND THE PICTURES NOW COME FROM THE RUNNER: each page is
+    # cut from this leg's own recording (tools/recut-references.py), so the picture IS the window
+    # the runner draws. An offset applied to it would move the very content it is meant to align.
     #
-    # A SINGLE CONSTANT CANNOT BE RIGHT FOR ALL OF THEM. It was 16, measured from the title bar
-    # of a welcome frame; on the summary frame the content aligns at 12. That is Calamares
-    # sizing its window from its own content, so the panels are not all the same height.
-    #
-    # So the offset is measured per frame and per page: the search runs WINDOW_OFFSET +/- 6 rows
-    # and takes the closest. THE THRESHOLD IS UNCHANGED - a page that really is different stays
-    # different at every offset, which is why this cannot turn a wrong page into a right one:
-    # MEASURED on the same frame, summary aligns at 0.0340 while every other page stays 0.13 or
-    # worse at its own best offset.
+    # MEASURED: with re-cut pictures and the old search still in place, EVERY page failed to match
+    # ITSELF - complete 0.0597, desktop 0.1562, keyboard 0.1948 - because the search was shifting a
+    # picture that was already in the right place.
     if name == "location":
         x1, y1, x2, y2 = LOCATION_RECT
     elif name == "summary":
@@ -346,15 +342,10 @@ def diff_from(frame, name: str) -> float:
     else:
         x1, y1, x2, y2 = PAGE_RECT
     b = there[y1:y2, x1:x2]
-    best = 9.9
-    for dy in range(WINDOW_OFFSET - 6, WINDOW_OFFSET + 7):
-        a = here[y1 + dy:y2 + dy, x1:x2]
-        if a.shape != b.shape:
-            continue
-        moved = float((np.abs(a - b) > PIXEL_THRESHOLD * 255.0).mean())
-        if moved < best:
-            best = moved
-    return best
+    a = here[y1:y2, x1:x2]
+    if a.shape != b.shape:
+        return 9.9
+    return float((np.abs(a - b) > PIXEL_THRESHOLD * 255.0).mean())
 
 
 
