@@ -95,7 +95,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await vm.start_recording(str(video))
 
     async with budget(SSH_BUDGET, "wait for sshd") as step:
-        await vm.wait_ssh(step)
+        await vm.wait_ssh(step, ssh=creds)
 
     async with budget(PROVE_BUDGET, "prove the kernel and the account") as step:
         kernel = await vm.ssh("uname -a", ssh=creds)

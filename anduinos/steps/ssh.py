@@ -204,7 +204,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # AND NOW FROM THE HOST, WHICH IS WHAT THE PIPELINE ACTUALLY USES.
         log_step("sshd answers for the installer's account")
         async with budget(SSH_BUDGET, "wait for sshd") as step:
-            await vm.wait_ssh(step)
+            await vm.wait_ssh(step, ssh=creds)
 
         async with budget(PROVE_BUDGET, "prove the build and the account") as step:
             build = await vm.ssh("grep PRETTY_NAME /etc/os-release", ssh=creds)
