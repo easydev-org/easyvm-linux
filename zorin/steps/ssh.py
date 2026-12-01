@@ -34,7 +34,6 @@ from easyvm.progress import say, step as log_step  # noqa: F401 - budget is the 
 # `file=<disk>` IS THE ONE PATH THAT NAMES ITSELF, and `launch` translates it to the daemon's name.
 BOOT_ARGS = [
     "-machine", "q35,accel=kvm,vmport=off",
-    "-display", "none",
     "-serial", "file:console.log",
     "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
     "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
