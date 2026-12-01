@@ -480,10 +480,21 @@ async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
         # would be claiming the disk ACCEPTED a password nobody typed - and the next phase uses the
         # returned value, so it would then print "the disk accepted the GUI password" about an
         # automatic login. An empty string means "no password was used"; the caller says so.
-        log_step("dismiss the first-login wizard, if this disk shows one")
-        await vm.key("esc")
-        await step.sleep(3)
-        await vm.key("esc")
+        # = MINT'S WELCOME WINDOW IS NOT DISMISSED BY ESC, AND IT COVERS THE TERMINAL ====
+        #
+        # MEASURED on this disk, in the sandbox pod: `seed.sh` never ran because the terminal was
+        # never reachable - the frame at failure was
+        #
+        #     Welcome to Linux Mint        [Let's go!]        (x) close
+        #
+        # a window that Escape does NOT close on Cinnamon. Every later keystroke went to it, so the
+        # leg spent its whole 600 s budget waiting for an sshd that was never installed.
+        #
+        # THE CLOSE BUTTON IS (1343, 262), MEASURED off that same frame: the window spans x 558..1360
+        # and its title bar is at y ~262, so the X is the last control in that bar. A CLICK, not a
+        # key, because this is the one dialog on this desktop that answers no key.
+        log_step("close Mint's Welcome window, which covers the terminal")
+        await vm.click(1343, 262)
         await step.sleep(3)
         return ""
 
@@ -525,10 +536,8 @@ async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
     # `Welcome to Ubuntu` on first login, and the `meta_l` that follows opens the WIZARD's search
     # rather than the shell's. The wizard answers Escape, twice because a second pane has been seen
     # behind the first; on a desktop with no wizard both escapes are no-ops.
-    log_step("dismiss the first-login wizard, if this disk shows one")
-    await vm.key("esc")
-    await step.sleep(3)
-    await vm.key("esc")
+    log_step("close Mint's Welcome window, which covers the terminal")
+    await vm.click(1343, 262)
     await step.sleep(3)
     return password
 

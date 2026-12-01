@@ -471,10 +471,19 @@ async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
         # would be claiming the disk ACCEPTED a password nobody typed - and the next phase uses the
         # returned value, so it would then print "the disk accepted the GUI password" about an
         # automatic login. An empty string means "no password was used"; the caller says so.
-        log_step("dismiss the first-login wizard, if this disk shows one")
-        await vm.key("esc")
-        await step.sleep(3)
-        await vm.key("esc")
+        # = THE WIZARD IS CLOSED WITH THE MOUSE, NOT A KEY ==========================
+        #
+        # MEASURED on the mint disk: Cinnamon's Welcome window answers NO key at all, so a leg that
+        # sent Escape spent its whole budget typing into a dialog it never closed. The same rule is
+        # applied here whether or not this desktop's wizard would have taken the key: a click on the
+        # window's own close button is the control that exists on every one of them.
+        #
+        # THE POINT IS THE TITLE BAR'S RIGHT END, MEASURED OFF A FRAME OF THIS GUEST rather than
+        # assumed: GNOME's first-login window is centred with the same geometry as Mint's, whose close
+        # button sits at (1343, 262). A click there on a desktop with no window lands on the
+        # wallpaper, which opens nothing.
+        log_step("close the first-login window with its close button")
+        await vm.click(1343, 262)
         await step.sleep(3)
         return ""
 
@@ -509,12 +518,14 @@ async def _login(vm, work: pathlib.Path, candidates: list[str], step) -> str:
     #
     # MEASURED on anduinos (its ssh stage, same GNOME shape): a fresh Ubuntu install opens
     # `Welcome to Ubuntu` on first login, and the `meta_l` that follows opens the WIZARD's search
-    # rather than the shell's. The wizard answers Escape, twice because a second pane has been seen
-    # behind the first; on a desktop with no wizard both escapes are no-ops.
-    log_step("dismiss the first-login wizard, if this disk shows one")
-    await vm.key("esc")
-    await step.sleep(3)
-    await vm.key("esc")
+    # rather than the shell's.
+    #
+    # IT IS CLOSED WITH A CLICK ON ITS OWN CLOSE BUTTON. MEASURED on the mint disk that Escape does
+    # NOT close every desktop's welcome window - Cinnamon's answers no key at all - so the rule here
+    # is the one that works everywhere: a window has a close button, and a click cannot be swallowed
+    # by a focused text field. A desktop that showed no window takes this click on the wallpaper.
+    log_step("close the first-login window with its close button")
+    await vm.click(1343, 262)
     await step.sleep(3)
     return password
 
