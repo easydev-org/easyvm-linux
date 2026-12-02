@@ -862,6 +862,20 @@ for conf in /etc/gdm3/custom.conf /etc/gdm/custom.conf; do
         say "autologin: $conf"
     fi
 done
+# LIGHTDM AND SDDM ARE ALSO WRITTEN BY DIRECTORY, for the same reason gdm is: `$DM` may have resolved
+# to one binary while the ACTUAL greeter that boots is another (MEASURED on endeavour, run 9a26d8c -
+# the whole seeder passed, ssh answered, twelve of thirteen facts were right, and ONLY
+# `autologin names vmuser` read ''). Writing every greeter whose directory exists means the one that
+# actually runs has its autologin line.
+if [ -d /etc/lightdm ]; then
+    set_kv /etc/lightdm/lightdm.conf Seat:* autologin-user "$TARGET_USER"
+    set_kv /etc/lightdm/lightdm.conf Seat:* autologin-user-timeout 0
+    say "autologin: /etc/lightdm/lightdm.conf"
+fi
+if [ -d /etc/sddm.conf.d ] || [ -e /etc/sddm.conf ]; then
+    set_kv /etc/sddm.conf.d/50-easyvm.conf Autologin User "$TARGET_USER"
+    say "autologin: /etc/sddm.conf.d/50-easyvm.conf"
+fi
 # COSMIC / greetd, which Pop!_OS 24+ uses: `[initial_session] command="..." user="..."`.
 if [ -d /etc/greetd ]; then
     [ -f /etc/greetd/config.toml ] || : >/etc/greetd/config.toml

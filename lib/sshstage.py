@@ -820,9 +820,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # the USER and any of the three naming it is the fact.
             ("autologin names " + user,
              "{ grep -i '^AutomaticLogin=' /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null; "
-             "grep -i '^autologin-user=' /etc/lightdm/lightdm.conf 2>/dev/null; "
-             "grep -i '^User=' /etc/sddm.conf.d/*.conf 2>/dev/null; "
-             # COSMIC/greetd: `user = "vmuser"` under `[initial_session]`. The more specific
+             "grep -i '^autologin-user=' /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf 2>/dev/null; "
+             "grep -i '^User=' /etc/sddm.conf /etc/sddm.conf.d/*.conf 2>/dev/null; "
+             # COSMIC/greetd: `user = "vmuser"` under `[initial_session]`.
              "grep -i '^user *=' /etc/greetd/config.toml 2>/dev/null; "
              "} | tr '\\n' ' '", user),
             ("root has the same password as " + user,
