@@ -64,6 +64,15 @@ TARGET_HOST="easyvm-anduinos"
 say() { printf 'easyvm-seed: %s\n' "$*"; }
 die() { printf 'easyvm-seed: FAILED: %s\n' "$*" >&2; exit 1; }
 
+# = FIND THE SYSTEM TOOLS ON NIXOS, WHERE NOTHING IS IN /bin OR /usr/bin ==================
+# MEASURED on nixos (CI, run edbd774): the bootstrap ran as root but DIED on the very next line with
+#     easyvm-seed: FAILED: this script configures the system and must run as root
+# because `id`, `date`, `curl` and every other coreutil live in /nix/store and are exposed ONLY through
+# /run/current-system/sw/bin - which a systemd unit's default PATH does not include. So `id -u` returned
+# EMPTY, and `"" = "0"` is false. Prepending the nix profile makes the tools findable everywhere; on
+# Debian-like systems the directory does not exist and the line is a harmless no-op.
+PATH="/run/current-system/sw/bin:$PATH"
+export PATH
 [ "$(id -u)" = "0" ] || die "this script configures the system and must run as root (sudo -S bash /tmp/seed.sh)"
 
 # = 1  THE DISTRIBUTION ============================================================
