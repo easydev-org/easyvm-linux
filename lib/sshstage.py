@@ -801,9 +801,19 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             ("one human user",
              "awk -F: '$3>=1000 && $3<30000 { print $1 }' /etc/passwd | sort | tr '\\n' ' '", user),
             ("sudo", "printf '%s\\n' '" + seed_password + "' | sudo -S -p '' id -un 2>&1", "root"),
-            ("locale", "grep -h LANG /etc/default/locale /etc/locale.conf 2>/dev/null | head -1",
+            # = THE LOCALE IS PROVED BY WHAT THE SYSTEM REPORTS, NOT BY ONE FILE ==========
+            # On nixos `/etc/default/locale` and `/etc/locale.conf` are generated and may be absent;
+            # the locale lives in the environment (`locale` prints `LANG=...`). So the check accepts
+            # EITHER a file line OR the `locale` command's LANG, all normalised to `LANG=...`.
+            ("locale",
+             "{ grep -h 'LANG=' /etc/default/locale /etc/locale.conf 2>/dev/null; "
+             "locale 2>/dev/null | grep -i '^LANG='; } | grep -i 'en_US.UTF-8' | head -1",
              "en_US.UTF-8"),
-            ("time zone", "readlink -f /etc/localtime", "UTC"),
+            # `readlink` proves /etc/localtime on Debian; nixos sets it via `time.timeZone`, so also
+            # accept the `timedatectl` answer of UTC.
+            ("time zone",
+             "{ readlink -f /etc/localtime 2>/dev/null; timedatectl 2>/dev/null | grep -i 'Time zone'; } "
+             "| grep -i UTC | head -1", "UTC"),
             # = "NO USER CONTENT" MEANS NOTHING THE USER PUT THERE ====================
             #
             # MEASURED on the mint disk: the home held `Desktop` and `.sudo_as_admin_successful`, and

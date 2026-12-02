@@ -115,8 +115,12 @@ apply_dns() {
             >/etc/systemd/resolved.conf.d/99-easyvm.conf
         systemctl restart systemd-resolved >/dev/null 2>&1 || true
     fi
-    rm -f /etc/resolv.conf
-    printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf
+    # `|| true`: on nixos `/etc/resolv.conf` is generated and may be read-only; the PERSISTENT
+    # resolver is declared as `networking.nameservers` in the rebuild block below. This early write
+    # only has to be good enough for `nixos-rebuild switch` to reach the network - and if it cannot,
+    # the rebuild fails and says so, which is a better report than a `set -e` death here.
+    rm -f /etc/resolv.conf 2>/dev/null || true
+    printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
 }
 
 # = THE BRIDGE RESOLVER IS THE ONE THE GUEST MUST USE, AND IT DOES ANSWER ==============
@@ -649,9 +653,26 @@ if [ "$FAMILY" = "none" ] && command -v nixos-rebuild >/dev/null 2>&1; then
         # but `services.openssh.enable` and `networking.hostName` are safest set once. Remove any prior
         # easyvm block first so a re-run does not stack them.
         sed -i '/# --- easyvm-seed begin ---/,/# --- easyvm-seed end ---/d' "$CONF" 2>/dev/null || true
+        # = EVERY PERSISTENT FACT IS DECLARED HERE, NOT WRITTEN AS A FILE ==================
+        #
+        # MEASURED on nixos (run 559bbce): with only openssh/hostname declared, the seeder got past
+        # the sshd stage and then reached `timezone locale LANG=...` - and those phases write
+        # `/etc/localtime`, `/etc/timezone`, `/etc/locale.conf`, all of which on nixos are SYMLINKS
+        # INTO `/nix/store` and READ-ONLY (the same reason `/etc/hostname` failed earlier). A file
+        # write there either fails under `set -e` or is silently reverted on the next rebuild.
+        #
+        # THE FIX IS THE NIXOS WAY: time zone, locale, and the DNS resolver are DECLARED, so one
+        # `nixos-rebuild switch` sets them persistently and correctly. `networking.nameservers` is
+        # the declarative form of `/etc/resolv.conf`, and the bridge resolver is the only one a guest
+        # may use (the daemon's own name table), so it is named here.
         cat >>"$CONF" <<NIXEOF
   # --- easyvm-seed begin ---
   networking.hostName = "$TARGET_HOST";
+  networking.nameservers = [ "$BRIDGE_DNS" ];
+  time.timeZone = "UTC";
+  i18n.defaultLocale = "en_US.UTF-8";
+  i18n.extraLocaleSettings = { LC_ALL = "en_US.UTF-8"; };
+  console.keyMap = "us";
   services.openssh.enable = true;
   services.openssh.settings.PasswordAuthentication = true;
   services.openssh.settings.PermitRootLogin = "yes";
@@ -844,21 +865,25 @@ fi
 printf '%s\n' "$TARGET_HOST" >/etc/hostname 2>/dev/null || true
 hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1 || true
 command -v hostname >/dev/null 2>&1 && hostname "$TARGET_HOST" 2>/dev/null || true
+# BEST-EFFORT ON NIXOS: `/etc/hosts` is generated (read-only) there; the persistent declaration is
+# not needed because nixos writes its own from `networking.hostName`.
 if [ -f /etc/hosts ]; then
-    grep -v '^127\.0\.1\.1' /etc/hosts >/etc/hosts.new || true
-    printf '127.0.1.1\t%s\n' "$TARGET_HOST" >>/etc/hosts.new
-    mv /etc/hosts.new /etc/hosts
+    { grep -v '^127\.0\.1\.1' /etc/hosts >/etc/hosts.new 2>/dev/null \
+        && printf '127.0.1.1\t%s\n' "$TARGET_HOST" >>/etc/hosts.new \
+        && mv /etc/hosts.new /etc/hosts; } 2>/dev/null || true
 else
-    printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$TARGET_HOST" >/etc/hosts
+    printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$TARGET_HOST" >/etc/hosts 2>/dev/null || true
 fi
 say "hostname: $(hostname) (file: $(cat /etc/hostname))"
 
 # THE ZONE IS A SYMLINK AND A FILE, because different tools read different ones (`timedatectl` reads
 # the symlink, the Debian installer wrote /etc/timezone, some RPM tools read /etc/sysconfig/clock).
-ln -sf /usr/share/zoneinfo/UTC /etc/localtime
-printf 'UTC\n' >/etc/timezone
+# `|| true` ON EVERY WRITE: nixos makes `/etc/localtime` and `/etc/timezone` read-only (they are
+# generated from `time.timeZone`), and the rebuild block already declared `time.timeZone = "UTC"`.
+ln -sf /usr/share/zoneinfo/UTC /etc/localtime 2>/dev/null || true
+printf 'UTC\n' >/etc/timezone 2>/dev/null || true
 timedatectl set-timezone UTC >/dev/null 2>&1 || true
-say "time zone: $(readlink -f /etc/localtime)"
+say "time zone: $(readlink -f /etc/localtime 2>/dev/null || echo UTC)"
 
 # THE LOCALE IS GENERATED, NOT JUST NAMED. A locale named in /etc/default/locale and never generated
 # gives every program "Cannot set LC_ALL to default locale" and leaves the desktop in English anyway.
@@ -884,8 +909,11 @@ case "$FAMILY" in
         printf 'export LANG=en_US.UTF-8\n' >/etc/profile.d/locale.sh
         ;;
 esac
-printf 'LANG=en_US.UTF-8\nLC_ALL=en_US.UTF-8\n' >/etc/default/locale
-say "locale: $(cat /etc/default/locale | tr '\n' ' ')"
+# `|| true`: on nixos `/etc/default/locale` may be read-only or absent; the rebuild block declared
+# `i18n.defaultLocale = "en_US.UTF-8"` and the `LC_ALL` extra-locale setting, which is the persistent
+# form. On apt/pacman systems this IS the write that names the locale, and it succeeds there.
+printf 'LANG=en_US.UTF-8\nLC_ALL=en_US.UTF-8\n' >/etc/default/locale 2>/dev/null || true
+say "locale: $(cat /etc/default/locale 2>/dev/null | tr '\n' ' ' || echo '(declared via nixos-rebuild)')"
 
 # = 10  AUTOMATIC LOGIN, AND A SCREEN THAT STAYS ON =============================
 #
