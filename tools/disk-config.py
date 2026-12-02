@@ -231,65 +231,32 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
         rclocal = tmp / "rc.local"
         rclocal.write_text(RCLOCAL)
 
-        # = GROUND-TRUTH PROBE: PRINT THE REAL LAYOUT, ONCE, SO THE HOOK IS CHOSEN FROM FACTS ========
-        # Every systemd boot hook lives in one of a few directories; which are WRITABLE (and which are
-        # store symlinks) differs per distro and is exactly what kept nixos failing. Rather than guess,
-        # the disk is ASKED and the answers are printed to the CI log, so a failure here is aimed. The
-        # probes are read-only and use guestfish's own predicates (is-dir / is-symlink / exists), with a
-        # leading `-` on any `readlink`/`ls` so a miss does not abort the run.
-        listing = _fish(disk, root, [
-            "-is-dir /usr",
-            "-is-symlink /usr",
-            "-is-dir /usr/local",
-            "-is-symlink /usr/local",
-            "-is-dir /usr/local/lib",
-            "-exists /usr/local/lib/systemd/system",
-            "-is-dir /usr/lib/systemd/system",
-            "-is-symlink /usr/lib/systemd/system",
-            "-readlink /etc/systemd/system",
-            "-readlink /usr/lib",
-            # = DOES THIS systemd STILL SHIP systemd-rc-local-generator? =====================
-            # If it does, an executable /etc/rc.local is run at boot. If it does NOT (newer systemd
-            # removed it), rc.local is dead and a different hook is required. `ls` through the symlinked
-            # /usr/lib/systemd/system-generators shows the truth; `-` ignores a missing dir.
-            "-ls /usr/lib/systemd/system-generators",
-            "-ls /etc/systemd/system-generators",
-            "-ls /run/current-system/sw/lib/systemd/system-generators",
-            # = DOES A nixos GUEST HAVE /bin/sh (the oneshot's interpreter) AND OUR BINARY? ==========
-            # NixOS famously has almost nothing in /bin. If /bin/sh is absent, ExecStart of a
-            # `#!/bin/sh` script cannot run, which would explain a unit that loads but does nothing.
-            "-exists /bin/sh",
-            "-readlink /bin/sh",
-            "-exists /bin/bash",
-            "-readlink /bin/bash",
-            "-exists /usr/bin/env",
-            # = WHERE IS curl/wget ON nixos? ===================================================
-            # NixOS puts binaries in /nix/store and symlinks only the SYSTEM PROFILE under
-            # /run/current-system/sw/bin - there is usually NO /usr/bin/curl. A systemd unit's default
-            # PATH does not include /run/current-system/sw/bin, so a `#!/bin/sh` oneshot that calls
-            # `curl` finds nothing. These probes name where it actually is.
-            "-exists /usr/bin/curl",
-            "-exists /bin/curl",
-            "-exists /run/current-system/sw/bin/curl",
-            "-exists /usr/bin/wget",
-            "-exists /run/current-system/sw/bin/wget",
-            "-exists /run/current-system/sw/bin/bash",
-            "-readlink /run/current-system",
-            # = DOES THIS nixos DISK EVEN HAVE THE TOOLS THE REBUILD PATH NEEDS? ==================
-            # Calamares-installed nixos may NOT ship /etc/nixos/configuration.nix or nixos-rebuild in
-            # the profile. If so, `nixos-rebuild switch` is IMPOSSIBLE on this disk and the bootstrap
-            # must configure sshd with a directly written unit instead.
-            "-exists /etc/nixos/configuration.nix",
-            "-exists /nix/var/nix/profiles",
-            "-exists /run/current-system",
-            "-exists /run/current-system/sw/bin/nixos-rebuild",
-            "-exists /run/current-system/sw/bin/sshd",
-            "-exists /run/current-system/sw/bin/systemctl",
-            "-ls /nix/var/nix/profiles",
-        ])
-        print("--- nixos/boot layout probe (raw) ---")
-        for ln in listing.stdout.splitlines():
-            print("  " + ln)
+        # = GROUND-TRUTH PROBE: LABELLED, ONE COMMAND EACH, SO THE ANSWER IS UNMISTAKABLE ==========
+        # Every earlier probe printed a bare list of true/false with readlink/ls errors interleaved, so
+        # it was impossible to say which line answered which question. Each answer is now printed as
+        # `LABEL = VALUE`, one probe per call, so the layout is read exactly. Read-only; no changes.
+        def _one(cmd: str) -> str:
+            rr = _fish(disk, root, [cmd])
+            out = [ln.strip() for ln in rr.stdout.splitlines() if ln.strip()]
+            return out[-1] if out else "(no output)"
+        for _label, _cmd in [
+            ("usr_is_dir", "is-dir /usr"),
+            ("usr_is_symlink", "is-symlink /usr"),
+            ("usr_local is_dir", "is-dir /usr/local"),
+            ("etc_systemd_system is_symlink", "is-symlink /etc/systemd/system"),
+            ("etc_systemd_system exists", "exists /etc/systemd/system"),
+            ("usr_lib_systemd_system is_dir", "is-dir /usr/lib/systemd/system"),
+            ("readlink etc_systemd_system", "readlink /etc/systemd/system"),
+            ("bin/sh exists", "exists /bin/sh"),
+            ("readlink bin/sh", "readlink /bin/sh"),
+            ("nixos configuration.nix exists", "exists /etc/nixos/configuration.nix"),
+            ("nixos-rebuild in profile", "exists /run/current-system/sw/bin/nixos-rebuild"),
+            ("sshd in profile", "exists /run/current-system/sw/bin/sshd"),
+            ("systemctl in profile", "exists /run/current-system/sw/bin/systemctl"),
+            ("curl in profile", "exists /run/current-system/sw/bin/curl"),
+            ("ls /nix/var/nix/profiles/system/bin", "ls /nix/var/nix/profiles/system/bin"),
+        ]:
+            print("  PROBE %-34s = %s" % (_label, _one(_cmd)))
         # = WHICH INIT THIS DISK USES IS ANSWERED BY ASKING IT, NOT BY GUESSING =====================
         # `exists` prints `true`/`false`. The probes do TWO jobs:
         #   (a) which init hooks to install (so an OpenRC hook is never written onto a systemd disk), and

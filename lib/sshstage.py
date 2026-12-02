@@ -512,8 +512,13 @@ async def _wait_sshd_with_bootstrap_log(vm, step, creds, bootstrap_name: str,
         if log and log != shown:
             changed = log[len(shown):] if log.startswith(shown) else log
             shown = log
-            say("=== bootstrap log (uploaded), new lines ===")
-            for line in changed.splitlines()[-12:]:
+            # PRINT THE WHOLE CHANGE (capped at the last 60 lines), NOT just its tail. MEASURED: the
+            # earlier `[-12:]` cut off exactly the `nixos:` / nixos-rebuild lines that said WHY sshd was
+            # missing, because the first upload is the WHOLE log and its last 12 lines are the summary.
+            # 60 lines covers a bootstrap's key phases (distro, nixos-rebuild result, sshd enable) while
+            # staying readable.
+            say("=== bootstrap log (uploaded), %d new line(s) ===" % len(changed.splitlines()))
+            for line in changed.splitlines()[-60:]:
                 if line.strip():
                     say("  " + line)
             if "easyvm-seed: FAILED" in log:
