@@ -1142,6 +1142,28 @@ if [ -f /etc/apt/apt.conf.d/99-easyvm-proxy ]; then
     say "proxy: removed from /etc/apt (it was for this install only)"
 fi
 
+# = 12b  THE FIREWALL IS FLUSHED AGAIN, RIGHT BEFORE THE MARKER ==================
+#
+# MEASURED on nixos (CI, run 2a104d6): the seeder reached READY with `sshd passwordauthentication=yes`
+# and sshd listening, yet the host's dial was `i/o timeout` for every poll - a firewall DROP. On nixos an
+# earlier flush is undone because the rebuild / systemd reload afterwards re-applies `networking.firewall`
+# (iptables-nft) from the store ruleset. So the LAST thing before the marker stops the firewall service
+# and flushes BOTH nft and iptables, so port 22 is genuinely open when the host dials. On Debian-like
+# systems the units are absent (no-op) and the flush just clears the default-empty rules; this is a test
+# guest on the daemon's own bridge, not an exposed host.
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop firewall.service firewalld.service nftables.service 2>/dev/null || true
+    systemctl disable firewall.service firewalld.service nftables.service 2>/dev/null || true
+fi
+command -v nft >/dev/null 2>&1 && { nft flush ruleset 2>/dev/null || true; }
+command -v iptables >/dev/null 2>&1 && {
+    iptables -F 2>/dev/null || true
+    iptables -P INPUT ACCEPT 2>/dev/null || true
+    iptables -P FORWARD ACCEPT 2>/dev/null || true
+    iptables -P OUTPUT ACCEPT 2>/dev/null || true
+}
+say "firewall: stopped and flushed; sshd listening: $(ss -tlnp 2>/dev/null | grep -c ':22 ' || echo 0) socket(s) on :22"
+
 # = 13  THE SUMMARY ============================================================
 #
 # EVERY FACT THE HOST WILL CHECK OVER SSH, PRINTED HERE FIRST, so a failure in the ssh leg can be read
