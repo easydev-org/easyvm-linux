@@ -1,43 +1,40 @@
 #!/usr/bin/env python3
-"""CONFIGURE A PUBLISHED DISK OFFLINE, IN PLACE, WITH NO EXPANSION AND NO CONSOLE.
+"""INSTALL ONE BOOT ONESHOT INTO A DISK THAT FETCHES AND RUNS easyvm-bootstrap.sh. Nothing else.
 
-= WHY virt-customize AND NOT rdump+mkfs ==============================================
+= WHAT THIS TOOL IS, AND WHAT IT DELIBERATELY IS NOT =======================================
 
-MEASURED on the real ubuntu disk: `debugfs rdump` extracts the whole rootfs to a directory and
-`mkfs.ext4 -d` writes it back - but that copies every file BYTE FOR BYTE, so a 4 GiB swap.img that is
-99% zero and a 128 GiB disk that was 9.6 GiB SPARSE both come back as ~15-16 GiB of real blocks, and the
-zstd artifact grows from 4.8 GiB to 7.8 GiB. The disk still boots, but it is 60% bigger for nothing.
+This tool does EXACTLY ONE THING: it puts a boot service into the disk that, at every boot, fetches
+`easyvm-bootstrap.sh` from the host share and runs it as root, then removes itself (so it runs once).
 
-`virt-customize` (libguestfs) MOUNTS the disk inside a tiny QEMU appliance and edits ONLY the files named,
-in place. MEASURED: after renaming an account on the same ubuntu disk, `du` stayed 9.6 GiB and the zstd
-artifact stayed 4.8 GiB - zero expansion. That is the whole reason this tool exists.
+EVERYTHING ELSE IS THE BOOTSTRAP SCRIPT'S JOB - installing packages, setting the hostname, the locale,
+the time zone, the account and password, sudo, sshd, autologin, the guest agent, emptying /home. NONE of
+that lives here. That split is the point: the disk only needs to be able to (a) boot and (b) run a shell
+script as root and (c) reach the host share over the network - and every Linux disk here can do those
+three things already, so nothing about a distribution's own installer, its account name, or its display
+manager can break this step.
 
-= WHAT IT CHANGES, AND WHY =============================================================
+= WHY virt-customize ========================================================================
 
-The ssh stage logs in as `vmuser`/`admin1`, period. A fresh installer disk may have the account under a
-different name - MEASURED from ubuntu 26.04's Flutter installer: it derives the username from the display
-name `VM User` and creates **`vm-user`**, not `vmuser` - and an empty password confirmation, so no
-`vmuser` exists and the login can never succeed. Rather than race the installer's pixels, the FILES are
-set here:
+`virt-customize` (libguestfs) MOUNTS the disk in a tiny QEMU appliance and writes ONLY the unit file and
+the oneshot script, in place - zero expansion, any filesystem the appliance kernel mounts (ext4, btrfs,
+xfs). MEASURED: an in-place edit on the real ubuntu disk left `du` at 9.6 GiB.
 
-  * the human account (uid 1000) is RENAMED to `vmuser` (or created if absent), home moved;
-  * `vmuser` and `root` get the password `admin1` (sha512-crypt, hashed on the HOST so any guest FS works);
-  * `/etc/sudoers.d/90-easyvm`: `vmuser ALL=(ALL) NOPASSWD: ALL` (0440);
-  * sshd drop-in: password auth on, root login on; `ssh.service` enabled via a wants-symlink;
-  * OPTIONALLY a **systemd oneshot** that fetches a seeder script from the host share and runs it at boot
-    as root - which removes the console/tty/OCR from the configure path entirely.
+= WHICH INIT: it installs BOTH, and lets the boot pick =====================================
 
-= IT WORKS ON ext4, btrfs, xfs - ANY FILESYSTEM libguestfs' APPLIANCE KERNEL CAN MOUNT =====
-(e2fsprogs for ext4, btrfs-progs for btrfs, xfsprogs for xfs are installed alongside libguestfs-tools;
-the appliance kernel does the actual mount, so the HOST needs no filesystem code and no CAP_SYS_ADMIN.)
+  * systemd: /etc/systemd/system/easyvm-bootstrap.service  (Type=oneshot, Before=multi-user.target),
+             enabled with a `multi-user.target.wants` symlink;
+  * OpenRC:  /etc/local.d/easyvm-bootstrap.start  (chmod 0755), and `rc-update add local default` is
+             implied because `/etc/local.d/*.start` is run by the `local` service which is standard on
+             Alpine/Gentoo/Artix-style disks.
+  * SysV (fallback): /etc/rc.local gets a line that runs the oneshot if it exists and is not yet run.
+
+The oneshot itself is the same file everywhere: fetch, run, mark done, so a second boot does nothing.
 
 usage:
-  disk-config.py DISK [--user vmuser] [--password admin1] [--hostname NAME]
-                      [--boot-seed-url URL] [--firstboot SCRIPT]
-                      [--sparsify] [--no-password] [--dry-run]
+  disk-config.py DISK [--bootstrap-url URL] [--run-now] [--sparsify] [--root /dev/sdaN] [--dry-run]
 
-  DISK is a raw/qcow2 image. The tool finds the root filesystem itself (the largest ext4/btrfs/xfs
-  partition) unless --root is given as `/dev/sdaN`.
+  --bootstrap-url  the URL the guest fetches and runs at boot (default the share's easyvm-bootstrap.sh)
+  --run-now        also run it once immediately inside the appliance (handy to test without a reboot)
 """
 from __future__ import annotations
 
@@ -48,15 +45,58 @@ import subprocess
 import sys
 import tempfile
 
+DEFAULT_URL = "http://172.30.0.1:8080/shared/easyvm-bootstrap.sh"
 
-def _run(cmd: list[str], *, check: bool = True, capture: bool = True) -> subprocess.CompletedProcess:
+# THE ONESHOT ITSELF. Identical on every init: fetch, run as root, leave a marker so it runs once.
+ONESHOT = r"""#!/bin/sh
+# easyvm bootstrap oneshot: fetch easyvm-bootstrap.sh from the host share and run it as root, once.
+set -u
+URL="__URL__"
+MARK=/run/easyvm-bootstrap.done
+[ -e "$MARK" ] && exit 0
+# wait for the network (the host bridge resolver 172.30.0.1) - up to ~3 minutes
+i=0
+while [ $i -lt 90 ]; do
+    if curl -fsS -o /tmp/easyvm-bootstrap.sh "$URL" 2>/dev/null; then break; fi
+    if command -v wget >/dev/null 2>&1 && wget -qO /tmp/easyvm-bootstrap.sh "$URL" 2>/dev/null; then break; fi
+    i=$((i+1)); sleep 2
+done
+[ -s /tmp/easyvm-bootstrap.sh ] || { echo "easyvm-bootstrap: could not fetch $URL" >&2; exit 1; }
+chmod +x /tmp/easyvm-bootstrap.sh
+# fetch first (done above), then run with its own PATH; output to the console AND a log
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh /tmp/easyvm-bootstrap.sh 2>&1 | tee /tmp/easyvm-bootstrap.log
+rc=$?
+touch "$MARK"
+exit $rc
+"""
+
+SYSTEMD_UNIT = """[Unit]
+Description=easyvm bootstrap from the host share
+Wants=network-online.target
+After=network-online.target
+Before=multi-user.target
+ConditionPathExists=!/run/easyvm-bootstrap.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/easyvm-bootstrap
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def _run(cmd: list[str], *, capture: bool = False) -> subprocess.CompletedProcess:
     print("+ " + " ".join(cmd))
     r = subprocess.run(cmd, capture_output=capture, text=True)
-    if capture and r.stdout:
-        sys.stdout.write(r.stdout)
-    if capture and r.stderr:
-        sys.stderr.write(r.stderr)
-    if check and r.returncode != 0:
+    if capture:
+        if r.stdout:
+            sys.stdout.write(r.stdout)
+        if r.stderr:
+            sys.stderr.write(r.stderr)
+    if r.returncode != 0:
         raise SystemExit("command failed (%d): %s" % (r.returncode, " ".join(cmd)))
     return r
 
@@ -65,24 +105,18 @@ def need(*tools: str) -> None:
     missing = [t for t in tools if shutil.which(t) is None]
     if missing:
         raise SystemExit(
-            "missing tool(s): %s\n"
-            "install libguestfs-tools (Debian/Ubuntu: apt install libguestfs-tools btrfs-progs xfsprogs)\n"
-            "and a kernel for the appliance (apt install linux-image-virtual) if libguestfs-test-tool fails."
-            % ", ".join(missing))
+            "missing: %s\ninstall libguestfs-tools btrfs-progs xfsprogs (+ linux-image-virtual for the "
+            "appliance kernel)" % ", ".join(missing))
 
 
 def find_root(disk: pathlib.Path) -> str:
-    """The device of the largest ext4/btrfs/xfs filesystem in `disk`, as guestfish sees it (/dev/sdaN)."""
-    r = _run(["virt-filesystems", "-a", str(disk), "--filesystems", "--long", "--no-title"], check=True)
-    best = None
-    best_size = -1
+    r = _run(["virt-filesystems", "-a", str(disk), "--filesystems", "--long", "--no-title"], capture=True)
+    best, best_size = None, -1
     for line in r.stdout.splitlines():
         parts = line.split()
         if not parts:
             continue
-        name = parts[0]
-        vfs = None
-        size = 0
+        name, vfs, size = parts[0], None, 0
         for tok in parts[1:]:
             if tok in ("ext4", "ext3", "ext2", "btrfs", "xfs"):
                 vfs = tok
@@ -91,162 +125,89 @@ def find_root(disk: pathlib.Path) -> str:
         if vfs and size > best_size:
             best, best_size = name, size
     if not best:
-        raise SystemExit("no ext4/btrfs/xfs filesystem found in %s - is this the right disk?" % disk)
-    print("root filesystem: %s (%d bytes)" % (best, best_size))
+        raise SystemExit("no ext4/btrfs/xfs filesystem found in %s" % disk)
+    print("root filesystem: %s" % best)
     return best
 
 
-def sha512_crypt(password: str) -> str:
-    r = subprocess.run(["openssl", "passwd", "-6", password], capture_output=True, text=True)
-    if r.returncode != 0 or not r.stdout.startswith("$6$"):
-        raise SystemExit("openssl passwd -6 failed: %s" % (r.stderr or r.stdout)[:200])
-    return r.stdout.strip()
-
-
-def guest_script(opts: argparse.Namespace, pw_hash: str | None) -> str:
-    """The bash that runs AS ROOT INSIDE THE GUEST (via `virt-customize --run`)."""
-    lines = ["set -eu",
-             "USER=%r" % opts.user,
-             "HOSTNAME_=%r" % (opts.hostname or "")]
-    # --- the account: rename whatever uid-1000 user exists, or create vmuser ---
-    lines += [
-        'cur=$(awk -F: \'$3==1000 {print $1; exit}\' /etc/passwd || true)',
-        'if [ -n "$cur" ] && [ "$cur" != "$USER" ]; then',
-        '  echo "renaming account $cur -> $USER"',
-        '  sed -i "s/^$cur:/$USER:/" /etc/passwd /etc/group || true',
-        '  sed -i "s/^$cur:/$USER:/" /etc/shadow || true',
-        '  if [ -d "/home/$cur" ] && [ ! -e "/home/$USER" ]; then mv "/home/$cur" "/home/$USER"; fi',
-        '  sed -i "s#/home/$cur#/home/$USER#g" /etc/passwd || true',
-        'elif [ -z "$cur" ]; then',
-        '  echo "creating account $USER"',
-        '  mkdir -p /home/$USER',
-        '  echo "$USER:x:1000:1000::/home/$USER:/bin/bash" >> /etc/passwd',
-        '  echo "$USER:x:1000:" >> /etc/group',
-        'fi',
-        'mkdir -p /home/$USER',
-    ]
-    if pw_hash:
-        # set the password by editing shadow directly (no PAM in a chroot), for both the account and root
-        lines += [
-            'HASH=%r' % pw_hash,
-            'if grep -q "^$USER:" /etc/shadow; then',
-            '  sed -i "s|^$USER:[^:]*:|$USER:$HASH:|" /etc/shadow',
-            'else',
-            '  echo "$USER:$HASH:0:0:99999:7:::" >> /etc/shadow',
-            'fi',
-            'sed -i "s|^root:[^:]*:|root:$HASH:|" /etc/shadow',
-            'chmod 640 /etc/shadow || true',
-        ]
-    # --- sudo ---
-    lines += [
-        'mkdir -p /etc/sudoers.d',
-        'echo "$USER ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/90-easyvm',
-        'chmod 0440 /etc/sudoers.d/90-easyvm || true',
-        'chown 0:0 /etc/sudoers.d/90-easyvm 2>/dev/null || true',
-        'if [ -f /etc/sudoers ] && ! grep -q "@includedir /etc/sudoers.d" /etc/sudoers; then',
-        '  printf "@includedir /etc/sudoers.d\\n" | cat - /etc/sudoers > /etc/sudoers.new && mv /etc/sudoers.new /etc/sudoers',
-        'fi',
-    ]
-    # --- sshd ---
-    lines += [
-        'mkdir -p /etc/ssh/sshd_config.d',
-        'printf "PasswordAuthentication yes\\nKbdInteractiveAuthentication no\\nPermitRootLogin yes\\nUsePAM yes\\n" > /etc/ssh/sshd_config.d/99-easyvm.conf',
-        'mkdir -p /etc/systemd/system/multi-user.target.wants',
-        'if [ -e /lib/systemd/system/ssh.service ] && [ ! -e /etc/systemd/system/multi-user.target.wants/ssh.service ]; then',
-        '  ln -s /lib/systemd/system/ssh.service /etc/systemd/system/multi-user.target.wants/ssh.service',
-        'fi',
-    ]
-    # --- hostname file (where writable) ---
-    lines += [
-        'if [ -n "$HOSTNAME_" ] && [ -w /etc ] && ! mount | grep -q " /etc "; then',
-        '  echo "$HOSTNAME_" > /etc/hostname 2>/dev/null || true',
-        'fi',
-    ]
-    # --- boot seed: a systemd oneshot that fetches and runs the seeder at boot (no console) ---
-    if opts.boot_seed_url:
-        lines += [
-            'mkdir -p /usr/local/bin /etc/systemd/system',
-            "cat > /usr/local/bin/easyvm-seed-boot <<'BOOTSEED'",
-            '#!/bin/sh',
-            'u=%s' % opts.boot_seed_url,
-            'for i in $(seq 1 90); do',
-            '  if curl -fsS -o /tmp/s "$u"; then break; fi',
-            '  sleep 2',
-            'done',
-            'test -s /tmp/s || { echo easyvm-bootseed: fetch failed >&2; exit 0; }',
-            'bash /tmp/s %s %s "%s" >/tmp/l 2>&1 || true' % (opts.password or "", opts.user,
-                                                              opts.hostname or ""),
-            'BOOTSEED',
-            'chmod 0755 /usr/local/bin/easyvm-seed-boot',
-            "cat > /etc/systemd/system/easyvm-seed.service <<'UNIT'",
-            '[Unit]',
-            'Description=easyvm seeder from the host share',
-            'Wants=network-online.target ssh.service',
-            'After=network-online.target ssh.service',
-            '[Service]',
-            'Type=oneshot',
-            'ExecStart=/usr/local/bin/easyvm-seed-boot',
-            '[Install]',
-            'WantedBy=multi-user.target',
-            'UNIT',
-            'ln -sf /etc/systemd/system/easyvm-seed.service /etc/systemd/system/multi-user.target.wants/easyvm-seed.service',
-        ]
-    if opts.firstboot:
-        lines += ['if [ -f %r ]; then sh %r || true; fi' % (opts.firstboot, opts.firstboot)]
-    return "\n".join(lines) + "\n"
+def guest_install_script(url: str, run_now: bool) -> str:
+    """The bash that runs INSIDE the guest (via virt-customize --run-command) to place the oneshot."""
+    oneshot = ONESHOT.replace("__URL__", url)
+    return "\n".join([
+        "set -eu",
+        # the binary and its under-init copies
+        "mkdir -p /usr/local/bin",
+        "cat > /usr/local/bin/easyvm-bootstrap <<'EOS'",
+        oneshot,
+        "EOS",
+        "chmod 0755 /usr/local/bin/easyvm-bootstrap",
+        "",
+        "# --- systemd (if present) ---",
+        "if [ -d /etc/systemd/system ]; then",
+        "  cat > /etc/systemd/system/easyvm-bootstrap.service <<'UNIT'",
+        SYSTEMD_UNIT,
+        "UNIT",
+        "  mkdir -p /etc/systemd/system/multi-user.target.wants",
+        "  ln -sf /etc/systemd/system/easyvm-bootstrap.service "
+        "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service",
+        "fi",
+        "",
+        "# --- OpenRC (Alpine/Gentoo/Artix: /etc/local.d/*.start run by the `local` service) ---",
+        "if [ -d /etc/local.d ] || command -v rc-update >/dev/null 2>&1; then",
+        "  mkdir -p /etc/local.d",
+        "  printf '#!/bin/sh\\n/usr/local/bin/easyvm-bootstrap\\n' > /etc/local.d/easyvm-bootstrap.start",
+        "  chmod 0755 /etc/local.d/easyvm-bootstrap.start",
+        "fi",
+        "",
+        "# --- SysV / no-init fallback: rc.local ---",
+        "if [ -f /etc/rc.local ] || [ -d /etc/rc.d ]; then",
+        "  touch /etc/rc.local; chmod 0755 /etc/rc.local || true",
+        "  grep -q easyvm-bootstrap /etc/rc.local 2>/dev/null || "
+        "sed -i '1a /usr/local/bin/easyvm-bootstrap' /etc/rc.local",
+        "fi",
+        "",
+        ("# --- run it now (test) ---" if run_now else ""),
+        ("/usr/local/bin/easyvm-bootstrap || true" if run_now else ""),
+    ]) + "\n"
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="configure a published disk offline with virt-customize")
+    ap = argparse.ArgumentParser(description="install a boot oneshot that runs easyvm-bootstrap.sh")
     ap.add_argument("disk")
-    ap.add_argument("--user", default="vmuser")
-    ap.add_argument("--password", default="admin1")
-    ap.add_argument("--hostname", default="")
-    ap.add_argument("--root", default="", help="/dev/sdaN to use as root (default: auto-detect)")
-    ap.add_argument("--boot-seed-url", default="", help="a URL the guest fetches at boot and runs as root")
-    ap.add_argument("--firstboot", default="", help="a script to run once inside the guest")
-    ap.add_argument("--no-password", action="store_true", help="do not set the account/root password")
-    ap.add_argument("--sparsify", action="store_true", help="run virt-sparsify after (only needed if it grew)")
-    ap.add_argument("--dry-run", action="store_true", help="print the guest script and stop")
+    ap.add_argument("--bootstrap-url", default=DEFAULT_URL)
+    ap.add_argument("--root", default="")
+    ap.add_argument("--run-now", action="store_true", help="run the bootstrap once inside the appliance")
+    ap.add_argument("--sparsify", action="store_true", help="virt-sparsify --in-place after (only if it grew)")
+    ap.add_argument("--dry-run", action="store_true")
     opts = ap.parse_args()
 
     disk = pathlib.Path(opts.disk)
     if not disk.exists():
         raise SystemExit("no disk at %s" % disk)
-
-    need("virt-customize", "virt-filesystems", "openssl")
+    need("virt-customize", "virt-filesystems")
     root = opts.root or find_root(disk)
-    pw_hash = None if opts.no_password else sha512_crypt(opts.password)
-    script = guest_script(opts, pw_hash)
+    script = guest_install_script(opts.bootstrap_url, opts.run_now)
 
     if opts.dry_run:
-        print("===== guest script (would run via virt-customize --run) =====")
+        print("===== guest install script =====")
         print(script)
         return 0
 
     with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
         f.write(script)
-        script_path = f.name
-    guest_script_path = "/tmp/easyvm-disk-config.sh"
+        path = f.name
     try:
-        # --run executes the (host) script inside the guest as root. --upload places it first.
-        # --upload puts the script at guest_script_path, and --run-command then executes it. `--run`
-        # is NOT this: `--run <file>` uploads and runs a HOST file itself, so naming a guest path there
-        # fails ("No such file or directory") - MEASURED here. --run-command runs a shell command in the
-        # guest, so `sh <path>` is the correct pairing with --upload.
         _run(["virt-customize", "-a", str(disk),
               "--mkdir", "/tmp",
-              "--upload", "%s:%s" % (script_path, guest_script_path),
-              "--run-command", "sh %s" % guest_script_path],
-             capture=False)
+              "--upload", "%s:/tmp/easyvm-install.sh" % path,
+              "--run-command", "sh /tmp/easyvm-install.sh",
+              "--delete", "/tmp/easyvm-install.sh"])
     finally:
-        pathlib.Path(script_path).unlink(missing_ok=True)
+        pathlib.Path(path).unlink(missing_ok=True)
 
     if opts.sparsify:
-        _run(["virt-sparsify", "--in-place", str(disk)], capture=False)
-
-    print("OK: %s configured (user=%s, password=%s)"
-          % (disk, opts.user, "(unchanged)" if opts.no_password else opts.password))
+        _run(["virt-sparsify", "--in-place", str(disk)])
+    print("OK: %s now runs easyvm-bootstrap.sh at boot from %s" % (disk, opts.bootstrap_url))
     return 0
 
 
