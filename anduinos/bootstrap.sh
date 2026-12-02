@@ -769,11 +769,19 @@ NIXEOF
                 _ch=$((_ch+1)); say "nixos: nix-channel --update failed (attempt $_ch); retrying"; sleep 5
             done
         fi
-        # Make sure NIX_PATH names the channel the rebuild expects.
-        if [ -d /nix/var/nix/profiles/per-user/root/channels/nixos ]; then
-            export NIX_PATH="nixpkgs=/nix/var/nix/profiles/per-user/root/channels/nixos:${NIX_PATH:-}"
-            say "nixos: NIX_PATH names the root channel"
-        fi
+        # = NIX_PATH MUST NAME BOTH nixpkgs AND nixos-config ================================
+        # MEASURED on nixos (run c189b6e): with only `nixpkgs=...` in NIX_PATH, the rebuild got further
+        # - it found nixpkgs (26.05) - and then failed with
+        #     error: file 'nixos-config' was not found in the Nix search path
+        # `nixos-rebuild switch` builds '<nixpkgs/nixos>' AND reads the machine's config through the
+        # `<nixos-config>` lookup, which by default resolves to /etc/nixos/configuration.nix. When a
+        # disk sets NIX_PATH itself, that default is LOST, so it must be added back explicitly. Both
+        # entries are named here, unconditionally, so the rebuild sees a complete search path.
+        _chdir=/nix/var/nix/profiles/per-user/root/channels/nixos
+        [ -d "$_chdir" ] || _chdir=/nix/var/nix/profiles/per-user/root/channels
+        # point nixpkgs at a dir that actually holds a `nixos/` subdir; the channel root qualifies.
+        export NIX_PATH="nixpkgs=$_chdir:nixos-config=/etc/nixos/configuration.nix${NIX_PATH:+:$NIX_PATH}"
+        say "nixos: NIX_PATH=$NIX_PATH"
         if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
             say "nixos: nixos-rebuild switch succeeded"
         else
