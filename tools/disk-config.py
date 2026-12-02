@@ -255,6 +255,15 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             ("systemctl in profile", "exists /run/current-system/sw/bin/systemctl"),
             ("curl in profile", "exists /run/current-system/sw/bin/curl"),
             ("ls /nix/var/nix/profiles/system/bin", "ls /nix/var/nix/profiles/system/bin"),
+            # = WHERE IS nixpkgs? `nixos-rebuild switch` failed with `file 'nixpkgs/nixos' was not found
+            # in the Nix search path`, so the channel / nixpkgs source must be found and named in NIX_PATH.
+            ("channels dir", "exists /nix/var/nix/profiles/per-user/root/channels"),
+            ("channels/nixos", "exists /nix/var/nix/profiles/per-user/root/channels/nixos"),
+            ("ls channels", "ls /nix/var/nix/profiles/per-user/root/channels"),
+            ("nix-path file", "exists /nix/var/nix/profiles/per-user/root/channels/nixos/nixpkgs"),
+            ("etc nixos channel", "readlink /etc/nixos"),
+            ("ls /etc/nixos", "ls /etc/nixos"),
+            ("nixpkgs in store", "glob-expand /nix/store/*nixpkgs*"),
         ]:
             print("  PROBE %-34s = %s" % (_label, _one(_cmd)))
         # = WHICH INIT THIS DISK USES IS ANSWERED BY ASKING IT, NOT BY GUESSING =====================

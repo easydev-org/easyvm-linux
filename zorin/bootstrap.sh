@@ -731,6 +731,49 @@ NIXEOF
         say "nixos: configuration.nix updated ($(grep -c 'easyvm-seed begin' "$CONF") block)"
         # nixos-rebuild itself shells out to `nix`, so the profile bin dir must be on PATH.
         export PATH="/run/current-system/sw/bin:$PATH"
+        # = THE REBUILD NEEDS THE NETWORK, SO DNS IS FORCED AND PROVEN BEFORE IT RUNS =========
+        # MEASURED on nixos (run 5419b2f): `nixos-rebuild switch` failed with
+        #     error: file 'nixpkgs/nixos' was not found in the Nix search path
+        # because `nix-channel --update` had never reached the network to fetch the nixpkgs channel -
+        # i.e. DNS was not working at rebuild time. On nixos `/etc/resolv.conf` is a symlink into
+        # systemd-resolved's stub (127.0.0.53), which cannot resolve external names unless it is told to.
+        # So before the rebuild: point the resolver at the bridge, PROVE a name resolves, and refresh
+        # the channel. A rebuild with no working resolver can only fail with the NIX_PATH error above.
+        if [ -L /etc/resolv.conf ] || [ -d /etc/systemd ]; then
+            mkdir -p /etc/systemd/resolved.conf.d
+            printf '[Resolve]\nDNS=%s\nFallbackDNS=\n' "$BRIDGE_DNS" \
+                >/etc/systemd/resolved.conf.d/99-easyvm.conf 2>/dev/null || true
+            systemctl restart systemd-resolved >/dev/null 2>&1 || true
+        fi
+        # FORCE resolv.conf TO THE BRIDGE, even if it is a generated symlink: the rebuild and
+        # `nix-channel --update` must resolve external names RIGHT NOW. Removing the symlink and writing
+        # a real file is what makes that possible; the rebuild then re-declares networking.nameservers and
+        # regenerates it afterwards, so this is safe. It mirrors what apply_dns already does with `rm -f`.
+        rm -f /etc/resolv.conf 2>/dev/null || true
+        printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
+        say "nixos: resolver before rebuild: $(tr '\n' ' ' </etc/resolv.conf 2>/dev/null)"
+        # PROVE THE NETWORK: resolve a well-known name. If this fails, the rebuild cannot fetch nixpkgs.
+        if getent hosts cache.nixos.org >/dev/null 2>&1 || nslookup cache.nixos.org >/dev/null 2>&1; then
+            say "nixos: DNS resolves external names before rebuild"
+        else
+            say "nixos: WARNING DNS does not resolve external names; rebuild will likely fail to fetch nixpkgs"
+        fi
+        # REFRESH THE nixpkgs CHANNEL so `<nixpkgs/nixos>` exists for the rebuild. Retry a few times;
+        # this is what fills /nix/var/nix/profiles/per-user/root/channels/nixos.
+        if command -v nix-channel >/dev/null 2>&1; then
+            _ch=0
+            while [ "$_ch" -lt 3 ]; do
+                if nix-channel --update >>/tmp/easyvm-seed.log 2>&1; then
+                    say "nixos: nix-channel --update succeeded"; break
+                fi
+                _ch=$((_ch+1)); say "nixos: nix-channel --update failed (attempt $_ch); retrying"; sleep 5
+            done
+        fi
+        # Make sure NIX_PATH names the channel the rebuild expects.
+        if [ -d /nix/var/nix/profiles/per-user/root/channels/nixos ]; then
+            export NIX_PATH="nixpkgs=/nix/var/nix/profiles/per-user/root/channels/nixos:${NIX_PATH:-}"
+            say "nixos: NIX_PATH names the root channel"
+        fi
         if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
             say "nixos: nixos-rebuild switch succeeded"
         else
