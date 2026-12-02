@@ -74,7 +74,10 @@ TTY_BUDGET = 8 * 60
 # usually the first or second - the budget has to tolerate a few misses without cutting a good try.
 # SIX MINUTES: two candidate passwords x four attempts x ~30 s is the worst case, and the budget must
 # tolerate it without cutting a good last try.
-LOGIN_BUDGET = 6 * 60
+# TWELVE MINUTES: the login may try up to THREE account names (ubuntu's installer renames `vmuser` to
+# `vm-user`), each with its two candidate passwords. A wrong NAME fails fast per password, but the budget
+# has to allow the winning name to have several real tries.
+LOGIN_BUDGET = 12 * 60
 CONFIGURE_BUDGET = 25 * 60    # a package install through a mirror: 20 measured, plus margin
 SSH_BUDGET = 5 * 60
 PROVE_BUDGET = 2 * 60
@@ -282,7 +285,7 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         return await asyncio.to_thread(_text, await vm.screenshot())
 
     for password in passwords:
-        for attempt in range(1, 6):
+        for attempt in range(1, 4):
             log_step("log in at the console as %s (try %d)" % (user, attempt))
             # THE SWITCH IS RE-ASSERTED BEFORE EVERY ATTEMPT: the desktop's display manager can keep
             # the VT and answer the keystrokes itself (`Invalid password` is LIGHTDM's sentence).
@@ -545,8 +548,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # `seed_password` is the fallback for a disk this stage has already configured. The list is
         # UNIQUE and in order, because the duplicates in the old list spent three retries on a
         # password the disk did not have.
-        console_password = await login_tty(
-            step, vm, user, [gui_password, seed_password])
+        # = THE ACCOUNT NAME ITSELF CAN DIFFER FROM THE ONE WE ASKED FOR ==================
+        #
+        # MEASURED from ubuntu's OWN INSTALL VIDEO (account page): ubuntu 26.04's Flutter installer
+        # REFORMATS the typed user name `vmuser` into `vm-user` (it will not accept a name without a
+        # separator), so the account the disk actually has is `vm-user`. A console login that types
+        # `vmuser` then echoes the name and answers `Login incorrect`, because no such account exists -
+        # which is exactly ubuntu's failure. So BOTH names are tried; whichever logs in becomes THE
+        # user for the rest of the stage (creds, the seeder's args, and the ssh proof's `id -un`).
+        candidate_users = []
+        for u in (user, "vm-user", "vmuser"):
+            if u and u not in candidate_users:
+                candidate_users.append(u)
+        for cand in candidate_users:
+            try:
+                console_password = await login_tty(
+                    step, vm, cand, [gui_password, seed_password])
+                if cand != user:
+                    step.note("the console account is %r, not %r - using it for the rest of the stage"
+                              % (cand, user))
+                    user = cand
+                    creds = SSH(user=user, password=seed_password)
+                break
+            except SystemExit as e:
+                step.note("could not log in as %r (%s); trying the next name" % (cand, e))
+        else:
+            raise SystemExit("no candidate account %r logged in at the console" % (candidate_users,))
 
     async with budget(CONFIGURE_BUDGET, "configure the guest from its console") as step:
         # = FETCH TO A FILE, THEN RUN WITH `sudo -S` =======================================
