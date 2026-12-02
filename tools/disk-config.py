@@ -278,6 +278,16 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             ("systemctl in profile", "exists /run/current-system/sw/bin/systemctl"),
             ("curl in profile", "exists /run/current-system/sw/bin/curl"),
             ("ls /nix/var/nix/profiles/system/bin", "ls /nix/var/nix/profiles/system/bin"),
+            # = WHICH KERNEL DOES THIS DISK BOOT, AND IS THERE AN LTS FALLBACK? ==================
+            # MEASURED on cachyos (CI videos, runs 46935811785 and 46948294892): BOTH the old and the
+            # freshly-INSTALLED disk kernel-panic at boot (`Attempted to kill init exitcode=0x00000004`)
+            # on GRUB's default `linux-cachyos` entry, while the menu also lists `linux-cachyos-lts`.
+            # So the non-LTS kernel is what panics in this QEMU. These probes name the kernels present
+            # and the GRUB default, so the boot can be aimed at the LTS entry.
+            ("ls /boot", "ls /boot"),
+            ("ls /boot/loader/entries", "ls /boot/loader/entries"),
+            ("grub default", "cat /etc/default/grub"),
+            ("ls /boot/grub", "ls /boot/grub"),
             ("head configuration.nix 30", "head-n 30 /etc/nixos/configuration.nix"),
             ("grep hostName in config", "grep networking.hostName /etc/nixos/configuration.nix"),
             # = WHERE IS nixpkgs? `nixos-rebuild switch` failed with `file 'nixpkgs/nixos' was not found
