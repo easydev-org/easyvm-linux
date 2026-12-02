@@ -65,7 +65,9 @@ BOOT_BUDGET = 6 * 60
 # four-minute budget ran out - the guest had not finished a slow boot, and nothing had gone wrong on
 # the console side. A budget is a tolerance for a HUNG guest, not a race with a slow one; seven minutes
 # still fails a guest that never draws, and gives pearos the time it needs.
-TTY_BUDGET = 7 * 60
+# EIGHT MINUTES: 60 s of settle (so the guest draws its first frame before any VT switch)
+# plus the switch loop. A budget is a tolerance for a HUNG guest, not a race with a slow modeset.
+TTY_BUDGET = 8 * 60
 # FOUR MINUTES, NOT TWO: a login now RETRIES the whole attempt - name, prompt, password - up to three
 # times per candidate password and four candidates, because a dropped first keystroke is recovered by
 # starting over rather than by a warm-up. MEASURED shape: ~25 s per attempt, and the successful one is
@@ -152,12 +154,44 @@ async def wait_console(step, vm, hostname: str = "") -> None:
     # the switch. Sending the SAME chord again is not the answer when it is being eaten; cycling tty2,
     # tty3, tty4 gives the kernel three different switch requests, and whichever VT the getty landed on
     # answers with a `login:`. The getty is on tty2 on most of these disks, hence its place first.
+    # = DO NOT CUT THE VT WHILE THE GUEST IS STILL DRAWING ITS FIRST FRAME ==============
+    #
+    # MEASURED (CI smoke run 46824860591): the SAME endeavour disk booted to its KDE Plasma greeter
+    # 4 of 4 times (mean brightness 55.4-55.5) when left ALONE for 90 s. But the ssh stage sends
+    # `ctrl+alt+f2/f3/f4` from the instant qemu answers (~t=6 s), every 6 s - exactly while Plasma is
+    # doing its DRM/KMS modeset (t≈13-30 s). Cutting the VT during modeset leaves the Wayland
+    # compositor without scanout, and the framebuffer stays BLACK for the rest of the run (the failing
+    # mp4 measured mean 0.0 from t=30 s on). A run whose modeset finished first passed.
+    #
+    # SO THE GUEST IS GIVEN A SETTLE WITH NO KEYS FIRST. The chord is not sent until either the frame
+    # is DRAWN (bright, ink present - the greeter or a text console is up) or a settle time has passed
+    # with no drawing at all. This costs at most SETTLE_SECONDS on a slow guest and nothing on a fast
+    # one, and it never touches the VT during the one window that breaks the graphics stack.
+    SETTLE_SECONDS = 60
+    for _ in range(SETTLE_SECONDS // 5):
+        await step.sleep(5)
+        frame = await vm.screenshot()
+        brightness = await asyncio.to_thread(frame.mean_brightness)
+        ink = await asyncio.to_thread(_ink, frame)
+        text = await asyncio.to_thread(_text, frame)
+        low = text.lower()
+        drawn = brightness >= 20 or ink >= 0.02
+        if drawn or any(ln.rstrip().endswith(("login", "login:")) for ln in low.splitlines()):
+            step.note("the guest has drawn (brightness %.1f, ink %.4f); now switching VT"
+                      % (brightness, ink))
+            break
+        step.note("letting the guest settle before any VT switch (brightness %.1f, ink %.4f)"
+                  % (brightness, ink))
+
+    # = NOW SWITCH VT, WITH LONGER GAPS, ONE CHORD AT A TIME ===========================
+    # A 9 s gap (was 6) gives a Wayland/DRM guest time to service each switch request between chords,
+    # and the cycle f2/f3/f4 still covers a getty that landed on a tty other than 2.
     vt = 0
     vts = ["ctrl+alt+f2", "ctrl+alt+f3", "ctrl+alt+f4"]
     while True:
         await vm.key(vts[vt % len(vts)])
         vt += 1
-        await step.sleep(6)
+        await step.sleep(9)
         frame = await vm.screenshot()
         brightness = await asyncio.to_thread(frame.mean_brightness)
         ink = await asyncio.to_thread(_ink, frame)
