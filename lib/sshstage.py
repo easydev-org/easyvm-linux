@@ -685,11 +685,28 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                 # "sudo asked two minutes ago", because OCR of a scrolling console is not a state
                 # machine.
                 #
-                # SO THE PASSWORD IS TYPED ONCE. If it was right, the seeder runs and ssh answers; if
-                # it was wrong, the seeder never starts, ssh never answers, and the SELF-HEAL below
-                # repeats the four lines from a fresh login. The arbiter of "did sudo take it" is
-                # sshd, asked over ssh, not a re-prompt guessed from a picture.
-                await step.sleep(16)
+                # = BUT nixos ASKS TWICE, AND THE FIRST ASK IS EATEN BY ITS LECTURE ==========
+                #
+                # MEASURED on nixos (run e899839): the console showed sudo's first-use lecture
+                #
+                #     We trust you have received the usual lecture...
+                #     The password you type will not be visible.
+                #     [sudo] password for vmuser:
+                #
+                # and the password typed under that lecture never reached the prompt - the display was
+                # still drawing it. So ONE retry is allowed, gated ONLY on `console_state` (the BOTTOM
+                # of the frame): the prompt is CURRENT if it is the last thing on screen, and a prompt
+                # that has been answered never is. This cannot fire on scrollback, which is what made
+                # the old retries type into the shell and the seeder.
+                await step.sleep(8)
+                frame = await vm.screenshot()
+                seen = ((await asyncio.to_thread(_text, frame)).lower()
+                        .replace("passuord", "password").replace("assuord", "password"))
+                if console_state(seen) == "password":
+                    step.note("sudo's prompt is still current after the lecture; answering once more")
+                    await vm.type(pw, gap_ms=800)
+                    await vm.key("ret")
+                await step.sleep(14)
 
             saw_sudo = False
             # UP TO FORTY SECONDS: nixos resolves the user through a slow PAM stack, and MEASURED
