@@ -52,6 +52,11 @@ DEFAULT_URL = "http://172.30.0.1:8080/shared/easyvm-bootstrap.sh"
 ONESHOT = r"""#!/bin/sh
 # easyvm bootstrap oneshot: fetch easyvm-bootstrap.sh from the host share and run it as root, once.
 set -u
+# = A PATH THAT FINDS curl/wget ON NIXOS ====================================================
+# The unit sets this too, but a script must not assume its caller did. /run/current-system/sw/bin is
+# where nixos exposes curl/wget/date; on Debian-like systems it does not exist and is harmless.
+PATH="/run/current-system/sw/bin:$PATH"
+export PATH
 URL="__URL__"
 # THE LOG IS PUSHED BACK TO THE SHARE WHILE THE BOOTSTRAP RUNS, because on a disk whose bootstrap
 # FAILS to bring sshd up (nixos, when nixos-rebuild fails) the guest is unreachable and its own
@@ -103,13 +108,26 @@ exit $rc
 
 SYSTEMD_UNIT = """[Unit]
 Description=easyvm bootstrap from the host share
-Wants=network-online.target
-After=network-online.target
-Before=multi-user.target
+# = NO DEPENDENCY ON network-online.target ==================================================
+# ON NIXOS a wait-online unit is not guaranteed (no NetworkManager-wait-online, no
+# systemd-networkd-wait-online unless configured), so `After=network-online.target` can order this
+# service after a target that never becomes active in the way expected. The oneshot already waits for
+# the network ITSELF (it retries the fetch for ~3 minutes), so ordering on the target is unnecessary.
+# `DefaultDependencies=yes` still pulls in the normal boot ordering.
+After=network.target
 ConditionPathExists=!/run/easyvm-bootstrap.done
 
 [Service]
 Type=oneshot
+# A ONESHOT THAT MAY TAKE MINUTES (the bootstrap installs packages) - keep it out of any start timeout
+# that would kill it half-done.
+TimeoutStartSec=0
+# = A PATH THAT WORKS ON BOTH DEBIAN-LIKE AND NIXOS ==========================================
+# NixOS keeps curl/wget/date in /nix/store and exposes them through /run/current-system/sw/bin, and a
+# unit's default PATH does NOT include it - MEASURED: a `#!/bin/sh` oneshot that calls `curl` finds
+# nothing there. So the unit hands the process a PATH that names the nixos profile AND the usual dirs.
+# The oneshot ALSO prepends it itself, so the script cannot depend on this line being right.
+Environment=PATH=/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/usr/local/bin/easyvm-bootstrap
 StandardOutput=journal+console
 StandardError=journal+console
@@ -237,6 +255,26 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             "-ls /usr/lib/systemd/system-generators",
             "-ls /etc/systemd/system-generators",
             "-ls /run/current-system/sw/lib/systemd/system-generators",
+            # = DOES A nixos GUEST HAVE /bin/sh (the oneshot's interpreter) AND OUR BINARY? ==========
+            # NixOS famously has almost nothing in /bin. If /bin/sh is absent, ExecStart of a
+            # `#!/bin/sh` script cannot run, which would explain a unit that loads but does nothing.
+            "-exists /bin/sh",
+            "-readlink /bin/sh",
+            "-exists /bin/bash",
+            "-readlink /bin/bash",
+            "-exists /usr/bin/env",
+            # = WHERE IS curl/wget ON nixos? ===================================================
+            # NixOS puts binaries in /nix/store and symlinks only the SYSTEM PROFILE under
+            # /run/current-system/sw/bin - there is usually NO /usr/bin/curl. A systemd unit's default
+            # PATH does not include /run/current-system/sw/bin, so a `#!/bin/sh` oneshot that calls
+            # `curl` finds nothing. These probes name where it actually is.
+            "-exists /usr/bin/curl",
+            "-exists /bin/curl",
+            "-exists /run/current-system/sw/bin/curl",
+            "-exists /usr/bin/wget",
+            "-exists /run/current-system/sw/bin/wget",
+            "-exists /run/current-system/sw/bin/bash",
+            "-readlink /run/current-system",
         ])
         print("--- nixos/boot layout probe (raw) ---")
         for ln in listing.stdout.splitlines():
