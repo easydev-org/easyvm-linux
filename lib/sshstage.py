@@ -601,23 +601,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             await say_line("name the seeder's URL", "u=" + fetch_url, 3)
             await say_line("fetch it", "curl -fsSL -o /tmp/s $u", 10)
             await say_line("check the fetch", "wc -c /tmp/s", 4)
-            # = NO PIPE AT ALL: THE PASSWORD IS TYPED INTO SUDO'S OWN PROMPT ================
-            #
-            # MEASURED on mint, ubuntu and kubuntu in CI (run 59f3f8c), all three: the console showed
-            #
-            #     p/s Password:  Login incorrect   vmuser-desktop login: sudo bash -x /tmp/s vmpass
-            #     Password:
-            #
-            # The `echo '<pw>' | sudo -S -v` line answered `Login incorrect` - the `|` was lost, so
-            # `echo` wrote to the console and `sudo` waited, and the shell then exited back to
-            # `login:`.
-            #
-            # A PIPE IS THE ONE THING A CONSOLE LINE DISCIPLINE KEEPS LOSING. So sudo prompts and the
-            # password is typed AS THE ANSWER TO ITS PROMPT - no pipe, no `-S`, no stdin redirection:
-            #
-            #     sudo bash -x /tmp/s <pw> <user> <host>   <- typed first
-            #     <pw>                                     <- typed at sudo's `Password:` prompt
-            #
             # = THE HOSTNAME AND USER ARE PASSED, BECAUSE THE SEEDER CANNOT GUESS THEM ======
             #
             # MEASURED on kubuntu, ubuntu and mx (run 464ae85): the whole seeder ran, ssh came up, the
@@ -642,104 +625,38 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # FILE ssh can read. The redirect is in the `bash -c` string, not typed on the console, so
             # its `>` is not a tty keystroke that can be lost - and `/tmp/l` keeps the typed line SHORT
             # (68 characters) where `/tmp/easyvm-seed.log` was 90.
-            # = SUDO'S PROMPT IS WAITED FOR, NOT ASSUMED AFTER SIX SECONDS ================
+            # = THE PASSWORD GOES THROUGH A FILE, NOT A PROMPT - THE ONE SHAPE THAT WORKS ====
             #
-            # MEASURED on nixos (run d89af26): the console showed
+            # MEASURED on nixos, in the vm-configure stage that already succeeded on this disk:
             #
-            #     [sudo] password for vmuser:
+            #     printf '%s\n' '<pw>' | sudo -S -p '' <command>
             #
-            # and stayed there - the password had been typed SIX SECONDS after Return, before `sudo`
-            # had finished its PAM lookups (nixos resolves the user through a slower stack than the
-            # Debian-family disks), so it landed on the shell as a command and sudo waited forever.
+            # `sudo -S` reads the password from STDIN and works over ssh. The CONSOLE cannot use a
+            # pipe (a `|` typed on a tty is measured to be lost), and typing at sudo's INTERACTIVE
+            # prompt is what failed every nixos run - the password never landed in time, and sudo's
+            # first-use lecture consumed it.
             #
-            # So the prompt is WAITED FOR (`[sudo] password`, or a `...word` tail since OCR clips the
-            # P), and the password is typed ONLY when one was read - never blind, because a blind
-            # password on a disk whose sudo is passwordless goes into the running job's stdin.
-            seeding = ("sudo bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1'"
+            # SO THE PASSWORD IS PUT IN A FILE, AND `sudo -S` READS IT BY REDIRECTION. Neither line
+            # carries a pipe or a special character: `echo` to a file, then `<` a file. That is the
+            # same stdin `sudo -S` the ssh path proved, only fed from a file a console can create.
+            await say_line("write the password where sudo will read it",
+                           "echo %s >/tmp/p" % pw, 2)
+            seeding = ("sudo -S -p '' bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1' </tmp/p"
                        % (seed_password, user, hostname))
             log_step("run the seeder as root")
             await vm.type(seeding, gap_ms=320)
             await vm.key("ret")
-            # = THE OCR MISREAD IS NORMALISED HERE TOO: `[sudo] passuord for vmuser:` ===========
-            #
-            # MEASURED on nixos (run cff1245): the prompt was on screen as
-            #
-            #     [sudo] passuord for umuser:
-            #
-            # - `password` read as `passuord` and `vmuser` as `umuser` - and a test for the literal
-            # `password` missed it, so the password was typed BLIND and landed while sudo was still
-            # resolving the user, exactly the race this wait was meant to end. So the frame is
-            # normalised the way `console_state` normalises it, and the test asks whether the line is
-            # sudo's password prompt in ANY of its measured spellings.
-            async def _answer_sudo() -> None:
-                """TYPE THE PASSWORD AT SUDO'S PROMPT, SLOWLY, AND ONCE MORE IF IT ASKS AGAIN."""
-                await vm.type(pw, gap_ms=800)
+            await step.sleep(20)
+            # A password sudo REJECTED is reported on the console as `Sorry, try again` - and then the
+            # file is still there, so one more attempt costs a Return, not a retyped secret.
+            frame = await vm.screenshot()
+            seen = ((await asyncio.to_thread(_text, frame)).lower()
+                    .replace("passuord", "password").replace("assuord", "password"))
+            if any("sorry" in ln for ln in seen.splitlines()) or console_state(seen) == "password":
+                step.note("sudo asked again after the file-fed password; retrying once")
+                await vm.type(seeding, gap_ms=320)
                 await vm.key("ret")
-                await step.sleep(6)
-                # = ONE ANSWER, THEN THE OUTCOME IS READ FROM SSH, NOT FROM A RE-PROMPT =====
-                #
-                # MEASURED on nixos (runs 5c3a65d, 86b97c3): every retry was triggered by `sudo
-                # password` STILL IN THE SCROLLBACK - the test saw a prompt that had already been
-                # answered - and each retry typed the password into whatever was current, sometimes
-                # the running seeder's stdin. The retry could not tell "sudo is asking again" from
-                # "sudo asked two minutes ago", because OCR of a scrolling console is not a state
-                # machine.
-                #
-                # = ONE ANSWER, AND IT IS TYPED ONLY AFTER THE LECTURE HAS SETTLED ==========
-                #
-                # MEASURED on nixos (runs e899839, e2c460f): sudo prints a first-use lecture
-                #
-                #     We trust you have received the usual lecture...
-                #     The password you type will not be visible.
-                #     [sudo] password for vmuser:
-                #
-                # and it RETURNS THE PASSWORD PROMPT. The password must be typed AFTER that prompt is
-                # fully drawn - a password sent while the lecture is still printing is consumed by the
-                # display and never reaches the prompt. An earlier attempt at a "retry if the prompt is
-                # still there" fired on the prompt that the FIRST answer had already satisfied and
-                # typed `admin1` into the shell (`-bash: admin1: command not found`), so there is no
-                # retry: the prompt is waited for STABLY (three reads in a row agree it is a password
-                # prompt, so the lecture has stopped changing the frame), then answered once.
                 await step.sleep(16)
-
-            saw_sudo = False
-            # UP TO FORTY SECONDS: nixos resolves the user through a slow PAM stack, and MEASURED
-            # (run 918f34d) a blind password typed before the prompt is ready is rejected and then
-            # the REAL prompt appears - the retry that follows is what has to answer it, so this wait
-            # being long enough is the difference between one clean answer and a rejected first try.
-            # STABLE MEANS THREE READS IN A ROW: a lecture is still PRINTING while its lines are
-            # still appearing, so the prompt is only settled once the frame stops changing.
-            stable = 0
-            for _ in range(24):
-                await step.sleep(2)
-                frame = await vm.screenshot()
-                seen = ((await asyncio.to_thread(_text, frame)).lower()
-                        .replace("passuord", "password").replace("assuord", "password"))
-                is_pw = (any("sudo" in ln and "password" in ln for ln in seen.splitlines())
-                         or console_state(seen) == "password")
-                stable = stable + 1 if is_pw else 0
-                if stable >= 3:
-                    saw_sudo = True
-                    break
-            # = NO PROMPT MEANS SUDO DID NOT ASK, SO NO PASSWORD IS TYPED ================
-            #
-            # MEASURED on nixos (run 918f34d): the console showed
-            #
-            #     [vmuser@nixos ~]$ admin1
-            #     -bash: admin1: command not found
-            #
-            # because nixos's installer puts vmuser in `wheel` with PASSWORDLESS sudo, so
-            # `sudo bash -c ...` started the seeder WITHOUT a prompt - and a blind password went into
-            # the seeder's own stdin as a stray command. A password typed when nothing asked is not
-            # harmless while a long job reads the terminal.
-            #
-            # So the password is typed ONLY when a prompt was read. If sudo DID need one and this
-            # missed it, the seeder never starts, ssh never answers, and the self-heal repeats the
-            # four lines - the arbiter is sshd, not this frame.
-            if not saw_sudo:
-                step.note("no sudo prompt was read; sudo did not ask, so nothing is typed")
-            else:
-                await _answer_sudo()
 
         async def login_now() -> str:
             return await login_tty(step, vm, user, [gui_password, seed_password])
