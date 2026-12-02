@@ -743,42 +743,6 @@ NIXEOF
             say "nixos: nixos-rebuild switch FAILED; last lines of its log follow:"
             tail -25 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
         fi
-        # = REBUILD-INDEPENDENT sshd, SO A FAILED REBUILD DOES NOT MEAN NO SSH ==================
-        # The sshd BINARY and the host keys exist on the disk already; only the systemd UNIT that runs
-        # it comes from the rebuild. If the rebuild failed (e.g. it cannot fetch the openssh derivation
-        # offline), sshd never starts - the host sees `connection refused`. So a minimal listening sshd
-        # unit is written to /usr/local/lib/systemd/system (which systemd DOES search, proven by the
-        # bootstrap oneshot working from the same directory) and started directly. It is created ONLY
-        # when sshd is not already listening after the rebuild, so a successful rebuild is untouched.
-        if ! ss -tlnp 2>/dev/null | grep -q ':22 '; then
-            say "nixos: sshd is not listening after the rebuild; installing a direct sshd unit"
-            mkdir -p /run/sshd /usr/local/lib/systemd/system
-            cat >/usr/local/lib/systemd/system/easyvm-sshd.service <<'SSHDUNIT'
-[Unit]
-Description=easyvm direct sshd (rebuild-independent)
-After=network.target
-[Service]
-ExecStart=/run/current-system/sw/bin/sshd -D
-ExecReload=/run/current-system/sw/bin/sshd -t
-RuntimeDirectory=sshd
-[Install]
-WantedBy=multi-user.target
-SSHDUNIT
-            # The binary path varies; point ExecStart at the sshd we actually found.
-            ssh-keygen -A >/dev/null 2>&1 || true
-            _sshd=""
-            for _c in "$(command -v sshd 2>/dev/null)" /run/current-system/sw/bin/sshd /usr/sbin/sshd; do
-                [ -n "$_c" ] && [ -x "$_c" ] && _sshd="$_c" && break
-            done
-            [ -n "$_sshd" ] || _sshd=$(find /nix/store -maxdepth 3 -name sshd -type f 2>/dev/null | head -1)
-            [ -n "$_sshd" ] || _sshd=/run/current-system/sw/bin/sshd
-            sed -i "s#/run/current-system/sw/bin/sshd#$_sshd#g" /usr/local/lib/systemd/system/easyvm-sshd.service
-            say "nixos: direct sshd binary = $_sshd"
-            systemctl daemon-reload 2>/dev/null || true
-            systemctl enable --now easyvm-sshd.service 2>/dev/null || true
-            sleep 1
-            say "nixos: direct sshd unit: $(systemctl is-active easyvm-sshd.service 2>/dev/null || echo unknown); :22 listeners: $(ss -tlnp 2>/dev/null | grep -c ':22 ')"
-        fi
     else
         say "nixos: no $CONF to edit; falling back to the generic sshd path"
     fi
@@ -899,6 +863,41 @@ if command -v systemctl >/dev/null 2>&1; then
         systemctl enable --now "$unit" >/dev/null 2>&1 || true
     done
     say "sshd unit: $(systemctl is-active ssh.service 2>/dev/null || systemctl is-active sshd.service 2>/dev/null || echo unknown)"
+    # = IF NOTHING IS LISTENING YET, RUN sshd FROM OUR OWN UNIT ==========================
+    # MEASURED on nixos (runs 4b505ae, 400fde3): `enable --now ssh.service sshd.service` is a no-op
+    # because those DISTRO units do not exist on this disk (a Calamares nixos without a successful
+    # nixos-rebuild). The sshd BINARY is there (sshd -T works, host keys exist) - only the unit that
+    # runs it is missing. So a direct unit is written to /usr/local/lib/systemd/system (systemd DOES
+    # search it - the bootstrap oneshot itself runs from there) and started. This runs on every distro
+    # but only ACTS when :22 is still silent, so a normal disk (ssh.service active) is untouched.
+    if ! ss -tln 2>/dev/null | grep -q ':22 '; then
+        say "sshd: nothing listening on :22 yet; installing a direct unit and starting sshd"
+        mkdir -p /run/sshd /usr/local/lib/systemd/system
+        _sshd=""
+        for _c in "$SSHD" "$(command -v sshd 2>/dev/null)" /run/current-system/sw/bin/sshd /usr/sbin/sshd; do
+            [ -n "$_c" ] && [ -x "$_c" ] && _sshd="$_c" && break
+        done
+        [ -n "$_sshd" ] || _sshd=$(find /nix/store -maxdepth 3 -name sshd -type f 2>/dev/null | head -1)
+        if [ -n "$_sshd" ]; then
+            cat >/usr/local/lib/systemd/system/easyvm-sshd.service <<SSHDUNIT
+[Unit]
+Description=easyvm direct sshd
+After=network.target
+[Service]
+RuntimeDirectory=sshd
+ExecStart=$_sshd -D
+ExecReload=$_sshd -t
+[Install]
+WantedBy=multi-user.target
+SSHDUNIT
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl enable --now easyvm-sshd.service >/dev/null 2>&1 || true
+            sleep 1
+            say "sshd direct unit: $(systemctl is-active easyvm-sshd.service 2>/dev/null || echo unknown), :22 listeners: $(ss -tln 2>/dev/null | grep -c ':22 ')  ($_sshd)"
+        else
+            say "sshd: no sshd binary found at all (searched SSHD, PATH, /run/current-system/sw/bin, /nix/store)"
+        fi
+    fi
 elif command -v rc-update >/dev/null 2>&1; then
     rc-update add sshd default >/dev/null 2>&1 || true
     rc-service sshd restart >/dev/null 2>&1 || true
