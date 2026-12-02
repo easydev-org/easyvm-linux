@@ -176,8 +176,13 @@ def find_root(disk: pathlib.Path) -> str:
                 continue
             name = parts[0]
             if name.startswith("btrfsvol:") and name.endswith("/" + want):
-                print("root filesystem: %s" % name)
-                return name
+                # A SUBVOLUME IS MOUNTED WITH `subvol=`, NOT BY NAME: guestfish `-m` takes a device.
+                # `-m btrfsvol:/dev/sda2/@` is rejected (`'btrfsvol' could not be mounted`), and the bare
+                # device mounts the DEFAULT subvolume (not @ on these disks). So build `/dev/sda2:/:subvol=@`.
+                inner = name[len("btrfsvol:"):]           # /dev/sda2/@
+                dev, sub = inner.rsplit("/", 1)            # (/dev/sda2, @)
+                print("root filesystem: %s (btrfs subvol %s)" % (dev, sub))
+                return "%s:/:subvol=%s" % (dev, sub)
     best, best_size = None, -1
     for line in lines:
         parts = line.split()
