@@ -198,7 +198,14 @@ def main() -> int:
         f.write(script)
         path = f.name
     try:
-        _run(["virt-customize", "-a", str(disk),
+        # = `--root` IS PASSED BECAUSE `virt-customize`'s OWN OS DETECTION FAILS ON SOME DISKS =====
+        # MEASURED on nixos: `virt-customize: error: no operating systems were found in the guest image`.
+        # libguestfs `inspect-os` looks for a recognisable root (a filesystem with /etc/os-release at a
+        # known path and the right init); a nixos disk, whose / is generated differently, is not always
+        # recognised - even though the root filesystem IS there and virt-filesystems lists it. `--root`
+        # tells virt-customize exactly which filesystem is / so it does not have to detect it. That is
+        # the one partition find_root already found, and it is correct on every leg.
+        _run(["virt-customize", "-a", str(disk), "--root", root,
               "--mkdir", "/tmp",
               "--upload", "%s:/tmp/easyvm-install.sh" % path,
               "--run-command", "sh /tmp/easyvm-install.sh",
