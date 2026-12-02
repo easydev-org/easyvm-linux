@@ -643,10 +643,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # had finished its PAM lookups (nixos resolves the user through a slower stack than the
             # Debian-family disks), so it landed on the shell as a command and sudo waited forever.
             #
-            # So the prompt is WAITED FOR: `[sudo] password` (or a `...word` tail, since OCR clips the
-            # P) ends a line, and the password is typed ONLY then. If the prompt never appears within
-            # ten seconds the password is still typed blind - a wrong password is `Sorry, try again`
-            # and the retry recovers, whereas typing nothing hangs for the whole budget.
+            # So the prompt is WAITED FOR (`[sudo] password`, or a `...word` tail since OCR clips the
+            # P), and the password is typed ONLY when one was read - never blind, because a blind
+            # password on a disk whose sudo is passwordless goes into the running job's stdin.
             seeding = ("sudo bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1'"
                        % (seed_password, user, hostname))
             log_step("run the seeder as root")
@@ -663,6 +662,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # resolving the user, exactly the race this wait was meant to end. So the frame is
             # normalised the way `console_state` normalises it, and the test asks whether the line is
             # sudo's password prompt in ANY of its measured spellings.
+            async def _answer_sudo() -> None:
+                """TYPE THE PASSWORD AT SUDO'S PROMPT, SLOWLY, AND ONCE MORE IF IT ASKS AGAIN."""
+                await vm.type(pw, gap_ms=600)
+                await vm.key("ret")
+                await step.sleep(6)
+                # = RETRY ONLY IF SUDO IS *ASKING NOW*, NOT IF IT EVER ASKED =================
+                #
+                # MEASURED on nixos and endeavour (run 5c3a65d): after a password sudo ACCEPTED,
+                # `sudo password` was still in the SCROLLBACK, and a retry typed `admin1` into the
+                # SHELL. A prompt that has been answered is no longer the LAST line, so the retry asks
+                # `console_state` - the BOTTOM of the frame - and retypes only when the CURRENT prompt
+                # is still a password prompt, or the last line carries sudo's `Sorry, try again`.
+                for _ in range(4):
+                    await step.sleep(3)
+                    frame = await vm.screenshot()
+                    seen = ((await asyncio.to_thread(_text, frame)).lower()
+                            .replace("passuord", "password").replace("assuord", "password"))
+                    tail = [ln for ln in seen.splitlines() if ln.strip()][-3:]
+                    if console_state(seen) != "password" and not any("sorry" in ln for ln in tail):
+                        break
+                    step.note("sudo asked again; retyping the password")
+                    await vm.type(pw, gap_ms=600)
+                    await vm.key("ret")
+                    await step.sleep(6)
+                await step.sleep(14)
+
             saw_sudo = False
             # UP TO FORTY SECONDS: nixos resolves the user through a slow PAM stack, and MEASURED
             # (run 918f34d) a blind password typed before the prompt is ready is rejected and then
@@ -677,45 +702,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                         or console_state(seen) == "password":
                     saw_sudo = True
                     break
-            if not saw_sudo:
-                step.note("no sudo prompt was read; typing the password anyway")
-            # = THE SUDO PASSWORD IS TYPED SLOWLY AND RETRIED, LIKE THE LOGIN'S ============
+            # = NO PROMPT MEANS SUDO DID NOT ASK, SO NO PASSWORD IS TYPED ================
             #
-            # MEASURED on nixos and endeavour (run 7176186): both sat at `[sudo] password for
-            # vmuser:` for the WHOLE budget. The password went in at 320 ms - the login types at
-            # 600 ms for exactly this reason - and a dropped character there is a `Sorry, try again`
-            # that this code never read. So it is 600 ms here too, and a re-prompt (`Sorry`, or the
-            # box still on screen) gets another try, up to three. `sudo` allows three tries before it
-            # sleeps, so this stays inside its own patience.
-            await vm.type(pw, gap_ms=600)
-            await vm.key("ret")
-            await step.sleep(6)
-            # = RETRY ONLY IF SUDO IS *ASKING NOW*, NOT IF IT EVER ASKED =================
-            #
-            # MEASURED on nixos and endeavour (run 5c3a65d): after a password that sudo ACCEPTED,
-            # the console showed
+            # MEASURED on nixos (run 918f34d): the console showed
             #
             #     [vmuser@nixos ~]$ admin1
             #     -bash: admin1: command not found
             #
-            # - the retry typed `admin1` again into the SHELL, because the test found `sudo password`
-            # in the SCROLLBACK, where the answered prompt still sat. A prompt that has been answered
-            # is no longer the LAST line. So the retry asks `console_state` - which reads the BOTTOM of
-            # the frame - and retypes only when the CURRENT prompt is still a password prompt, or the
-            # last line carries sudo's `Sorry, try again`.
-            for _ in range(4):
-                await step.sleep(3)
-                frame = await vm.screenshot()
-                seen = ((await asyncio.to_thread(_text, frame)).lower()
-                        .replace("passuord", "password").replace("assuord", "password"))
-                tail = [ln for ln in seen.splitlines() if ln.strip()][-3:]
-                if console_state(seen) != "password" and not any("sorry" in ln for ln in tail):
-                    break
-                step.note("sudo asked again; retyping the password")
-                await vm.type(pw, gap_ms=600)
-                await vm.key("ret")
-                await step.sleep(6)
-            await step.sleep(14)
+            # because nixos's installer puts vmuser in `wheel` with PASSWORDLESS sudo, so
+            # `sudo bash -c ...` started the seeder WITHOUT a prompt - and a blind password went into
+            # the seeder's own stdin as a stray command. A password typed when nothing asked is not
+            # harmless while a long job reads the terminal.
+            #
+            # So the password is typed ONLY when a prompt was read. If sudo DID need one and this
+            # missed it, the seeder never starts, ssh never answers, and the self-heal repeats the
+            # four lines - the arbiter is sshd, not this frame.
+            if not saw_sudo:
+                step.note("no sudo prompt was read; sudo did not ask, so nothing is typed")
+            else:
+                await _answer_sudo()
 
         async def login_now() -> str:
             return await login_tty(step, vm, user, [gui_password, seed_password])
