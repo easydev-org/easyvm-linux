@@ -212,16 +212,31 @@ def main() -> int:
         #
         # The install script is uploaded and run with `sh` (guestfish's `command` runs a binary in the
         # guest); `--rw` mounts read-write; `-m` is the root we pass, not something discovered.
-        # guestfish takes its commands as a sequence of argv words separated by a LITERAL `:` word.
-        # MEASURED: passing the commands as bare consecutive argv words (no `:`) gives
-        # `upload ...: unknown command` and it does nothing. The documented form is
-        #     guestfish --rw -a disk.img -m /dev/sda1 : cmd1 : cmd2
-        gf = ["guestfish", "--rw", "-a", str(disk), "-m", root,
-              "upload %s /tmp/easyvm-install.sh" % path, ":",
-              "command sh /tmp/easyvm-install.sh", ":",
-              "rm /tmp/easyvm-install.sh"]
-        r = subprocess.run(gf, capture_output=False, text=True, env=env)
+        # = THE COMMANDS GO ON STDIN, NOT ON THE COMMAND LINE ==========================
+        #
+        # MEASURED (CI, ubuntu + nixos, head f4b2a5b): passing the fish commands as command-line
+        # arguments - both as bare argv words AND separated by a literal `:` word - fails with
+        #     upload /tmp/tmpXXXX.sh /tmp/easyvm-install.sh: unknown command
+        #     Did you mean to open a disk image?  guestfish -a disk.img
+        # and nothing is modified. guestfish reads its command list from STDIN when NO commands are on
+        # the command line, which is the form that does not depend on argv parsing at all. So that is
+        # the form used here: `--rw -a DISK -m ROOT`, and the three commands piped in.
+        #
+        # `command sh /tmp/easyvm-install.sh` runs the uploaded script inside the guest (guestfish's
+        # `command` invokes a binary in the mounted root). `--rw` mounts read-write; `-m` is the root
+        # find_root found, not something discovered by inspection.
+        gf = ["guestfish", "--rw", "-a", str(disk), "-m", root]
+        fish_cmds = "\n".join([
+            "upload %s /tmp/easyvm-install.sh" % path,
+            "command sh /tmp/easyvm-install.sh",
+            "rm /tmp/easyvm-install.sh",
+        ]) + "\n"
+        r = subprocess.run(gf, input=fish_cmds, capture_output=True, text=True, env=env)
+        if r.stdout:
+            sys.stdout.write(r.stdout)
         if r.returncode != 0:
+            if r.stderr:
+                sys.stderr.write(r.stderr)
             raise SystemExit("guestfish failed (%d); the disk was NOT modified" % r.returncode)
     finally:
         pathlib.Path(path).unlink(missing_ok=True)
