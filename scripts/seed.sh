@@ -674,6 +674,12 @@ if [ "$FAMILY" = "none" ] && command -v nixos-rebuild >/dev/null 2>&1; then
   i18n.extraLocaleSettings = { LC_ALL = "en_US.UTF-8"; };
   console.keyMap = "us";
   services.openssh.enable = true;
+  # = A PLAIN LISTENING DAEMON, NOT SOCKET ACTIVATION ================================
+  # MEASURED (run 559bbce): with only `enable = true`, nixos may use `ssh.socket` (systemd socket
+  # activation), and the daemon only spawns on the FIRST connection - which the daemon's own short
+  # probe can miss, leaving the ssh wait with no answer. `startWhenNeeded = false` makes it a
+  # traditional always-listening sshd, which is what every other leg's ssh expects.
+  services.openssh.startWhenNeeded = false;
   services.openssh.settings.PasswordAuthentication = true;
   services.openssh.settings.PermitRootLogin = "yes";
   # NIXOS SHIPS ITS FIREWALL ON, AND IT DROPS INBOUND 22. MEASURED (run 559bbce): the seeder reached
@@ -695,7 +701,12 @@ NIXEOF
         say "nixos: no $CONF to edit; falling back to the generic sshd path"
     fi
     # `nixos-rebuild switch` STARTS the unit it declared; do not fight it with systemctl enable.
+    # BUT A STALE ssh.socket CAN SHADOW THE SERVICE, so anything listening on 22 is reset and the
+    # service restarted once, and the result is reported.
+    systemctl stop ssh.socket 2>/dev/null || true
+    systemctl restart sshd.service 2>/dev/null || true
     say "sshd unit: $(systemctl is-active sshd.service 2>/dev/null || echo unknown) (after nixos-rebuild)"
+    say "sshd listening: $(ss -tlnp 2>/dev/null | grep -c ':22 ' || echo 0) socket(s) on :22"
 fi
 
 # = THE GENERIC PACKAGE INSTALL (a no-op on nixos, which uses nixos-rebuild above) ==================
