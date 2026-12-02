@@ -4,7 +4,7 @@
 = THE STAGE IS SHARED, AND THIS FILE IS THE THREE THINGS THAT ARE NOT ===================
 
 `lib/sshstage.py` is the whole stage: boot, wait for the qemu guest agent, fetch `scripts/seed.sh`
-over the daemon's HTTP share, run it as root from its own console, wait for the marker it writes, prove
+over the daemon's HTTP share, run it as root with one `qga exec`, wait for the marker it writes, prove
 twelve facts over ssh, power off, publish.
 
 WHAT IS HERE IS WHAT DIFFERS: the qemu argv this guest boots with, the hostname smoke-ssh checks, and
@@ -80,10 +80,14 @@ BOOT_ARGS = [
 
 HOSTNAME = "easyvm-cachyos"
 OUT = "linux-cachyos-ssh.raw"
+# THE DISK CONFIGURES ITSELF AT BOOT (a oneshot installed by tools/disk-config.py fetches this leg's
+# bootstrap.sh and runs it as root), so the stage does NOT log in at a console or type a seeder - it
+# boots, waits for sshd, and proves. Set False to fall back to the console/OCR path.
+BOOTSTRAP = True
 
 
 async def run(vm, work: pathlib.Path) -> None:
-    await run_stage(vm, work, BOOT_ARGS, HOSTNAME, OUT)
+    await run_stage(vm, work, BOOT_ARGS, HOSTNAME, OUT, bootstrap=BOOTSTRAP)
 
 
 if __name__ == "__main__":

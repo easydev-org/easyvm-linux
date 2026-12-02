@@ -43,6 +43,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-mx-ssh.raw",
             "publish": "linux-mx-ssh",
+            "bootstrap": "mx-bootstrap.sh",
+            "bootstrap_src": "mx/bootstrap.sh",
             "timeout": 60
           }
         ]

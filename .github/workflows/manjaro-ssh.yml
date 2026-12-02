@@ -43,7 +43,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-manjaro-ssh.raw",
             "publish": "linux-manjaro-ssh",
-            "seed_hostname": "easyvm-manjaro",
+            "bootstrap": "manjaro-bootstrap.sh",
+            "bootstrap_src": "manjaro/bootstrap.sh",
             "timeout": 60
           }
         ]

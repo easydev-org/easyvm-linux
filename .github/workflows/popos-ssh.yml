@@ -43,6 +43,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-popos-ssh.raw",
             "publish": "linux-popos-ssh",
+            "bootstrap": "popos-bootstrap.sh",
+            "bootstrap_src": "popos/bootstrap.sh",
             "timeout": 60
           }
         ]

@@ -43,6 +43,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-zorin-ssh.raw",
             "publish": "linux-zorin-ssh",
+            "bootstrap": "zorin-bootstrap.sh",
+            "bootstrap_src": "zorin/bootstrap.sh",
             "timeout": 60
           }
         ]

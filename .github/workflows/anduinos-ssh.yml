@@ -60,7 +60,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-anduinos-ssh.raw",
             "publish": "linux-anduinos-ssh",
-            "seed_hostname": "easyvm-anduinos",
+            "bootstrap": "anduinos-bootstrap.sh",
+            "bootstrap_src": "anduinos/bootstrap.sh",
             "timeout": 60
           }
         ]

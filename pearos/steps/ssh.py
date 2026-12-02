@@ -84,10 +84,14 @@ BOOT_ARGS = [
 
 HOSTNAME = "easyvm-pearos"
 OUT = "linux-pearos-ssh.raw"
+# THE DISK CONFIGURES ITSELF AT BOOT (a oneshot installed by tools/disk-config.py fetches this leg's
+# bootstrap.sh and runs it as root), so the stage does NOT log in at a console or type a seeder - it
+# boots, waits for sshd, and proves. Set False to fall back to the console/OCR path.
+BOOTSTRAP = True
 
 
 async def run(vm, work: pathlib.Path) -> None:
-    await run_stage(vm, work, BOOT_ARGS, HOSTNAME, OUT)
+    await run_stage(vm, work, BOOT_ARGS, HOSTNAME, OUT, bootstrap=BOOTSTRAP)
 
 
 if __name__ == "__main__":

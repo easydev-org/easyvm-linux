@@ -43,7 +43,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-mint-ssh.raw",
             "publish": "linux-mint-ssh",
-            "seed_hostname": "easyvm-linuxmint",
+            "bootstrap": "mint-bootstrap.sh",
+            "bootstrap_src": "mint/bootstrap.sh",
             "timeout": 60
           }
         ]

@@ -77,7 +77,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-ubuntu-ssh.raw",
             "publish": "linux-ubuntu-ssh",
-            "seed_hostname": "easyvm-ubuntu",
+            "bootstrap": "ubuntu-bootstrap.sh",
+            "bootstrap_src": "ubuntu/bootstrap.sh",
             "timeout": 60
           }
         ]

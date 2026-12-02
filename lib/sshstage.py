@@ -468,7 +468,7 @@ def console_state(text: str) -> str:
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostname: str,
-              out_name: str) -> None:
+              out_name: str, bootstrap: bool = False) -> None:
     disk = work / "disk.raw"
     if not disk.exists():
         raise SystemExit("no disk at %s - the pull step must have unpacked it from the tag" % disk)
@@ -515,13 +515,31 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
     seed_password = os.environ.get("seed_password", "vmpass")
     creds = SSH(user=user, password=seed_password)
 
-    # THE SCRIPT GOES INTO THE SHARE, because the console is a keyboard: the guest fetches the 44 KB
-    # seeder with `curl`, which is a command line and nothing more.
-    if not SEED_SCRIPT.exists():
-        raise SystemExit("no seeder at %s" % SEED_SCRIPT)
-    fetch_url = put_share(vm.base, "s", SEED_SCRIPT.read_bytes())
-    say("seeder published at %s (%d bytes)" % (fetch_url, SEED_SCRIPT.stat().st_size))
+    # ==================================================================================
+    # BOOTSTRAP MODE: THE DISK CONFIGURES ITSELF AT BOOT, AND THIS STAGE ONLY PROVES IT.
+    #
+    # When `bootstrap` is true, an ONESHOT ALREADY INSIDE THE DISK fetches `<leg>-bootstrap.sh`
+    # from the daemon's share and runs it as root at boot (installed by tools/disk-config.py). So
+    # there is NO console to switch to, NO login to type, NO seeder to fetch over a keyboard - the
+    # disk does all of it itself, and the stage's only job is to wait for sshd and prove the facts.
+    # This is the whole point: the tty/OCR/keystroke path is gone.
+    #
+    # IT WAITS OVER SSH, WITH A LONG BUDGET: the bootstrap installs packages (openssh-server, sudo,
+    # the guest agent) through the guest's own package manager, which can take many minutes. sshd
+    # only comes up once that install finishes, so `wait_ssh` here is the wait for the bootstrap,
+    # and the marker file it writes is read in the proof below.
+    # PUBLISH THE SEEDER ONLY IN CONSOLE MODE: in bootstrap mode the disk's own oneshot already fetched
+    # <leg>-bootstrap.sh (published by the disk-config step), so nothing here needs a share file.
+    if not bootstrap:
+        # THE SCRIPT GOES INTO THE SHARE, because the console is a keyboard: the guest fetches the 44 KB
+        # seeder with `curl`, which is a command line and nothing more.
+        if not SEED_SCRIPT.exists():
+            raise SystemExit("no seeder at %s" % SEED_SCRIPT)
+        fetch_url = put_share(vm.base, "s", SEED_SCRIPT.read_bytes())
+        say("seeder published at %s (%d bytes)" % (fetch_url, SEED_SCRIPT.stat().st_size))
 
+    # BOOT HAPPENS IN BOTH MODES - the disk is what runs, whether the oneshot configures it or the
+    # console does.
     async with budget(BOOT_BUDGET, "boot the disk") as step:
         await vm.launch(disk=str(disk),
                         args=[a.format(disk=str(disk)) for a in boot_args],
@@ -530,394 +548,402 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
 
     await vm.start_recording(str(video))
 
-    async with budget(TTY_BUDGET, "switch to a console") as step:
-        await wait_console(step, vm, hostname)
+    # = IN BOOTSTRAP MODE THE CONSOLE IS NEVER TOUCHED ==================================
+    # The whole console/login/seeder path below is skipped. The disk's oneshot is configuring itself
+    # right now; all this stage does is wait for sshd (see the ssh_budget below) and prove.
+    if not bootstrap:
+        async with budget(TTY_BUDGET, "switch to a console") as step:
+            await wait_console(step, vm, hostname)
 
-    async with budget(LOGIN_BUDGET, "log in at the console") as step:
-        # = THE PASSWORD THAT WORKED IS THE ONE `sudo` NEEDS, and it is not always the seeder's =
-        #
-        # MEASURED on every fresh installer disk - mint, mx, ubuntu: the account's password is the one
-        # the INSTALLER was given (`admin1`), not the one the seeder will later set (`vmpass`). The
-        # login tries both and returns the one the console accepted; typing `vmpass` into `sudo` on a
-        # disk whose account is still `admin1` is a `Sorry, try again` and the seeder never runs.
-        #
-        # A DISK THAT HAS BEEN THROUGH THIS STAGE BEFORE HAS `vmpass`, so both are still tried. A FRESH
-        # INSTALLER DISK TAKES `gui_password` FIRST because that is what its account was created with;
-        # `seed_password` is the fallback for a disk this stage has already configured. The list is
-        # UNIQUE and in order, because the duplicates in the old list spent three retries on a
-        # password the disk did not have.
-        # = THE ACCOUNT IS `VMUSER` WITH `ADMIN1`, PERIOD. NO USERNAME FALLBACK. ===========
-        #
-        # The ssh stage logs in as exactly the `user` it was given (`vmuser`) with `admin1`. If that
-        # does not work, the INSTALL stage created the wrong account and IT must be fixed - a fallback
-        # here would hide an install bug and make the published disk's contract wrong. So this tries
-        # only the configured user, and its failure is reported as such.
-        console_password = await login_tty(
-            step, vm, user, [gui_password, seed_password])
+        async with budget(LOGIN_BUDGET, "log in at the console") as step:
+            # = THE PASSWORD THAT WORKED IS THE ONE `sudo` NEEDS, and it is not always the seeder's =
+            #
+            # MEASURED on every fresh installer disk - mint, mx, ubuntu: the account's password is the one
+            # the INSTALLER was given (`admin1`), not the one the seeder will later set (`vmpass`). The
+            # login tries both and returns the one the console accepted; typing `vmpass` into `sudo` on a
+            # disk whose account is still `admin1` is a `Sorry, try again` and the seeder never runs.
+            #
+            # A DISK THAT HAS BEEN THROUGH THIS STAGE BEFORE HAS `vmpass`, so both are still tried. A FRESH
+            # INSTALLER DISK TAKES `gui_password` FIRST because that is what its account was created with;
+            # `seed_password` is the fallback for a disk this stage has already configured. The list is
+            # UNIQUE and in order, because the duplicates in the old list spent three retries on a
+            # password the disk did not have.
+            # = THE ACCOUNT IS `VMUSER` WITH `ADMIN1`, PERIOD. NO USERNAME FALLBACK. ===========
+            #
+            # The ssh stage logs in as exactly the `user` it was given (`vmuser`) with `admin1`. If that
+            # does not work, the INSTALL stage created the wrong account and IT must be fixed - a fallback
+            # here would hide an install bug and make the published disk's contract wrong. So this tries
+            # only the configured user, and its failure is reported as such.
+            console_password = await login_tty(
+                step, vm, user, [gui_password, seed_password])
 
-    async with budget(CONFIGURE_BUDGET, "configure the guest from its console") as step:
-        # = FETCH TO A FILE, THEN RUN WITH `sudo -S` =======================================
-        #
-        # `curl ... | sudo -S bash` DOES NOT WORK: sudo reads the password from stdin, so it consumes
-        # the SCRIPT and executes nothing. Fetch to a file, then let sudo's stdin be the password.
-        #
-        # `-p ''` SILENCES THE PROMPT, so the console shows no `[sudo] password for ...:` line that a
-        # later reader could mistake for an error. `-x` makes sh print each command the seeder runs,
-        # which is the only progress a console recording carries through ten minutes of packages.
-        # = A LOGIN SHELL CAN EXIT WHEN ITS JOB ENDS, SO ONE IS STARTED EXPLICITLY ========
-        #
-        # MEASURED on mint in CI, third time: login succeeded (`a shell answered on the console`),
-        # then `fetch the seeder` ran, and the console was back at
-        #
-        #     vmuser-desktop login: _
-        #
-        # before the seeder ever started. A login shell whose stdin is a echoed tty and whose job has
-        # finished is free to exit, and nothing says it will stay. `exec bash -i` REPLACES the login
-        # shell with an INTERACTIVE one, so the session outlives every command typed into it.
-        # = ONE COMMAND LINE THAT DOES ALL OF IT, BECAUSE A LOGIN SHELL CAN EXIT ==========
-        #
-        # MEASURED four times in CI: login succeeded (`a shell answered on the console`), and by the
-        # time the next command was typed the console was back at
-        #
-        #     vmuser-desktop login: _
-        #
-        # `exec bash -i` did not keep it: a shell whose stdin is a tty that nobody is driving is free
-        # to exit, and typing into `login:` afterwards puts the command where the USER NAME goes.
-        #
-        # SO THERE IS ONE LINE. It fetches, runs the seeder as root, and writes the marker into a
-        # place the LOOP can read - all in a single shell invocation, so no later keystroke depends
-        # on a shell still being alive. `;` and not `&&`: the seeder's own marker is the verdict, and
-        # a fetch failure must still leave a line on screen that says so.
-        log_step("fetch and run the seeder in one line")
-        # `curl` ALONE, BECAUSE THE FALLBACK DOUBLED THE LINE: with the python branch this was 269
-        # characters, which is 86 seconds of typing at 320 ms and a place for a dropped key to turn a
-        # redirect into a different command. Every desktop leg here ships `curl` (mint, ubuntu,
-        # kubuntu, zorin, pop-os and mx were each measured starting a seeder with it), so the shorter
-        # line is the one that arrives intact.
-        # `echo`, NOT `printf '%s\\n'`: MEASURED on mint in CI, the console showed
-        #
-        #     sudo -S -p '' bash -x /tmp/s vmpass Password: _
-        #
-        # - sudo asking for a password that the pipe should already have given it. `printf`'s own
-        # format string (`%s`) travels through the same line discipline as everything else, and one
-        # lost character there turns `printf '%s\\n' pw` into something that prints nothing. `echo pw`
-        # has no format string and no quoting to lose.
-        # = SUDO IS UNLOCKED FIRST, ALONE, THEN THE JOB RUNS WITH NO PIPE ===============
-        #
-        # MEASURED on mint in CI (run 40015b6): the console showed
-        #
-        #     sudo -S sh -c "curl ... && bash -x /tmp/s vmpass" Password: _
-        #
-        # - the whole line arrived, sudo was asked for its password, and the `echo 'vmpass' |` in
-        # FRONT of it had not put anything on stdin. A pipe typed on a tty is the fragile part: the
-        # `|` is one character that the line discipline can swallow, and then `echo` prints to the
-        # CONSOLE instead of into sudo.
-        #
-        # SO THE PASSWORD IS SPENT ON `sudo -v`, WHICH ONLY UPDATES THE TIMESTAMP, and the job is a
-        # second command with no pipe at all. sudo's timestamp then authorises it (the default is 15
-        # minutes, far longer than this install).
-        # = THREE SHORT LINES, EACH PROVED BEFORE THE NEXT ONE IS TYPED ==================
-        #
-        # MEASURED on mint, ubuntu and kubuntu in CI (run 4459f92), all three identically: the console
-        # showed the TAIL of the command only -
-        #
-        #     @/shared/s && bash -x /tmp/s vmpass' Password: _
-        #
-        # - the `echo '<pw>' | sudo -S -p '' sh -c 'curl -fsSL -o /tmp/s http://...` in front of it was
-        # never typed, or was typed and never arrived. A 115-character line is 37 seconds of
-        # keystrokes on a console that has been measured to DROP the first several, and the characters
-        # it drops are the ones at the START.
-        #
-        # SO NOTHING LONG IS TYPED. Three lines, each short enough that a dropped character is visible
-        # in the next step's verification:
-        #
-        #     u=http://.../shared/s        31 chars  - the URL, on its own
-        #     curl -fsSL -o /tmp/s $u      24 chars  - the fetch, no pipe and no quoting
-        #     sudo -v (password first)     then the job, both short
-        # = THE WHOLE SEEDER RUN IS ONE FUNCTION SO IT CAN BE REPEATED =================
-        #
-        # MEASURED, over and over: the short lines are typed and then SOMETIMES one of them lands on
-        # a `login:` prompt, because a login shell may exit between them. Rather than decide from an
-        # OCR frame whether "the shell is still there" (OCR has been wrong in BOTH directions), the
-        # lines are simply typed, and if ssh never comes up the whole sequence is typed AGAIN from a
-        # fresh login. The truth is sshd's answer, not a picture of a console.
-        # `current_password` is the account password the console currently has (updated when we have
-        # to log in again), so the seeder's sudo answer is always the one that just worked.
-        state = {"pw": console_password}
+        async with budget(CONFIGURE_BUDGET, "configure the guest from its console") as step:
+            # = FETCH TO A FILE, THEN RUN WITH `sudo -S` =======================================
+            #
+            # `curl ... | sudo -S bash` DOES NOT WORK: sudo reads the password from stdin, so it consumes
+            # the SCRIPT and executes nothing. Fetch to a file, then let sudo's stdin be the password.
+            #
+            # `-p ''` SILENCES THE PROMPT, so the console shows no `[sudo] password for ...:` line that a
+            # later reader could mistake for an error. `-x` makes sh print each command the seeder runs,
+            # which is the only progress a console recording carries through ten minutes of packages.
+            # = A LOGIN SHELL CAN EXIT WHEN ITS JOB ENDS, SO ONE IS STARTED EXPLICITLY ========
+            #
+            # MEASURED on mint in CI, third time: login succeeded (`a shell answered on the console`),
+            # then `fetch the seeder` ran, and the console was back at
+            #
+            #     vmuser-desktop login: _
+            #
+            # before the seeder ever started. A login shell whose stdin is a echoed tty and whose job has
+            # finished is free to exit, and nothing says it will stay. `exec bash -i` REPLACES the login
+            # shell with an INTERACTIVE one, so the session outlives every command typed into it.
+            # = ONE COMMAND LINE THAT DOES ALL OF IT, BECAUSE A LOGIN SHELL CAN EXIT ==========
+            #
+            # MEASURED four times in CI: login succeeded (`a shell answered on the console`), and by the
+            # time the next command was typed the console was back at
+            #
+            #     vmuser-desktop login: _
+            #
+            # `exec bash -i` did not keep it: a shell whose stdin is a tty that nobody is driving is free
+            # to exit, and typing into `login:` afterwards puts the command where the USER NAME goes.
+            #
+            # SO THERE IS ONE LINE. It fetches, runs the seeder as root, and writes the marker into a
+            # place the LOOP can read - all in a single shell invocation, so no later keystroke depends
+            # on a shell still being alive. `;` and not `&&`: the seeder's own marker is the verdict, and
+            # a fetch failure must still leave a line on screen that says so.
+            log_step("fetch and run the seeder in one line")
+            # `curl` ALONE, BECAUSE THE FALLBACK DOUBLED THE LINE: with the python branch this was 269
+            # characters, which is 86 seconds of typing at 320 ms and a place for a dropped key to turn a
+            # redirect into a different command. Every desktop leg here ships `curl` (mint, ubuntu,
+            # kubuntu, zorin, pop-os and mx were each measured starting a seeder with it), so the shorter
+            # line is the one that arrives intact.
+            # `echo`, NOT `printf '%s\\n'`: MEASURED on mint in CI, the console showed
+            #
+            #     sudo -S -p '' bash -x /tmp/s vmpass Password: _
+            #
+            # - sudo asking for a password that the pipe should already have given it. `printf`'s own
+            # format string (`%s`) travels through the same line discipline as everything else, and one
+            # lost character there turns `printf '%s\\n' pw` into something that prints nothing. `echo pw`
+            # has no format string and no quoting to lose.
+            # = SUDO IS UNLOCKED FIRST, ALONE, THEN THE JOB RUNS WITH NO PIPE ===============
+            #
+            # MEASURED on mint in CI (run 40015b6): the console showed
+            #
+            #     sudo -S sh -c "curl ... && bash -x /tmp/s vmpass" Password: _
+            #
+            # - the whole line arrived, sudo was asked for its password, and the `echo 'vmpass' |` in
+            # FRONT of it had not put anything on stdin. A pipe typed on a tty is the fragile part: the
+            # `|` is one character that the line discipline can swallow, and then `echo` prints to the
+            # CONSOLE instead of into sudo.
+            #
+            # SO THE PASSWORD IS SPENT ON `sudo -v`, WHICH ONLY UPDATES THE TIMESTAMP, and the job is a
+            # second command with no pipe at all. sudo's timestamp then authorises it (the default is 15
+            # minutes, far longer than this install).
+            # = THREE SHORT LINES, EACH PROVED BEFORE THE NEXT ONE IS TYPED ==================
+            #
+            # MEASURED on mint, ubuntu and kubuntu in CI (run 4459f92), all three identically: the console
+            # showed the TAIL of the command only -
+            #
+            #     @/shared/s && bash -x /tmp/s vmpass' Password: _
+            #
+            # - the `echo '<pw>' | sudo -S -p '' sh -c 'curl -fsSL -o /tmp/s http://...` in front of it was
+            # never typed, or was typed and never arrived. A 115-character line is 37 seconds of
+            # keystrokes on a console that has been measured to DROP the first several, and the characters
+            # it drops are the ones at the START.
+            #
+            # SO NOTHING LONG IS TYPED. Three lines, each short enough that a dropped character is visible
+            # in the next step's verification:
+            #
+            #     u=http://.../shared/s        31 chars  - the URL, on its own
+            #     curl -fsSL -o /tmp/s $u      24 chars  - the fetch, no pipe and no quoting
+            #     sudo -v (password first)     then the job, both short
+            # = THE WHOLE SEEDER RUN IS ONE FUNCTION SO IT CAN BE REPEATED =================
+            #
+            # MEASURED, over and over: the short lines are typed and then SOMETIMES one of them lands on
+            # a `login:` prompt, because a login shell may exit between them. Rather than decide from an
+            # OCR frame whether "the shell is still there" (OCR has been wrong in BOTH directions), the
+            # lines are simply typed, and if ssh never comes up the whole sequence is typed AGAIN from a
+            # fresh login. The truth is sshd's answer, not a picture of a console.
+            # `current_password` is the account password the console currently has (updated when we have
+            # to log in again), so the seeder's sudo answer is always the one that just worked.
+            state = {"pw": console_password}
 
-        async def ensure_shell() -> None:
-            """TYPE INTO A SHELL, NOT A `login:` PROMPT - re-logging in if the shell exited.
+            async def ensure_shell() -> None:
+                """TYPE INTO A SHELL, NOT A `login:` PROMPT - re-logging in if the shell exited.
 
-            = UBUUNTU'S LOGIN SHELL EXITS BETWEEN SHORT LINES =============================
-            MEASURED on ubuntu (run 34fbfa4): the console cycled `login:` -> name -> password ->
-            `login:` between the short lines - the login shell exits as soon as its foreground command
-            is done, so `u=` then `curl` then `wc` each sometimes landed on a fresh `login:` prompt
-            (`the short lines did not reach a shell ('... login: ')`). mint/kubuntu keep the shell;
-            ubuntu does not. So before EACH short line, the console is read, and if it is at a
-            `login:` prompt the stage logs in again - using the password that works - and the line is
-            typed into the NEW shell. No accumulated state is relied on between lines.
-            """
-            for _ in range(6):
-                text = await asyncio.to_thread(_text, await vm.screenshot())
-                st = console_state(text)
-                if st == "login":
-                    state["pw"] = await login_tty(step, vm, user, [state["pw"], gui_password,
-                                                                    seed_password])
-                    continue
-                if st == "password":
-                    await vm.type(state["pw"], gap_ms=1000)
-                    await vm.key("ret")
-                    await step.sleep(4)
-                    continue
-                return
-                # at a shell prompt (or an unreadable frame) -> type the line into it
+                = UBUUNTU'S LOGIN SHELL EXITS BETWEEN SHORT LINES =============================
+                MEASURED on ubuntu (run 34fbfa4): the console cycled `login:` -> name -> password ->
+                `login:` between the short lines - the login shell exits as soon as its foreground command
+                is done, so `u=` then `curl` then `wc` each sometimes landed on a fresh `login:` prompt
+                (`the short lines did not reach a shell ('... login: ')`). mint/kubuntu keep the shell;
+                ubuntu does not. So before EACH short line, the console is read, and if it is at a
+                `login:` prompt the stage logs in again - using the password that works - and the line is
+                typed into the NEW shell. No accumulated state is relied on between lines.
+                """
+                for _ in range(6):
+                    text = await asyncio.to_thread(_text, await vm.screenshot())
+                    st = console_state(text)
+                    if st == "login":
+                        state["pw"] = await login_tty(step, vm, user, [state["pw"], gui_password,
+                                                                        seed_password])
+                        continue
+                    if st == "password":
+                        await vm.type(state["pw"], gap_ms=1000)
+                        await vm.key("ret")
+                        await step.sleep(4)
+                        continue
+                    return
+                    # at a shell prompt (or an unreadable frame) -> type the line into it
 
-        async def say_line(label: str, line: str, settle: int) -> None:
-            log_step(label)
-            await ensure_shell()
-            await vm.type(line, gap_ms=320)
-            await vm.key("ret")
-            await step.sleep(settle)
+            async def say_line(label: str, line: str, settle: int) -> None:
+                log_step(label)
+                await ensure_shell()
+                await vm.type(line, gap_ms=320)
+                await vm.key("ret")
+                await step.sleep(settle)
 
-        async def configure(pw: str) -> None:
-            """TYPE THE SHORT LINES AND START THE SEEDER, with `pw` as the account's password.
+            async def configure(pw: str) -> None:
+                """TYPE THE SHORT LINES AND START THE SEEDER, with `pw` as the account's password.
 
-            = THE CALLER HAS ALREADY LOGGED IN, AND THAT IS WHY `pw` IS AN ARGUMENT ======
-            MEASURED on nixos and endeavour (run 023db2d): `configure(login_now)` called `login_tty`
-            AGAIN, while the console was ALREADY at a shell from the login twenty lines above - so
-            `login_tty` waited for a `login:` prompt that was never coming, pressed ctrl-c and
-            ctrl+alt+f2 into a working shell eight times, and died with "the console never showed a
-            login: prompt". The FIRST run takes the password the login already returned; ONLY THE
-            RETRY logs in again.
-            """
-            state["pw"] = pw
-            await say_line("name the seeder's URL", "u=" + fetch_url, 3)
-            await say_line("fetch it", "curl -fsSL -o /tmp/s $u", 10)
-            await say_line("check the fetch", "wc -c /tmp/s", 4)
-            # = THE HOSTNAME AND USER ARE PASSED, BECAUSE THE SEEDER CANNOT GUESS THEM ======
-            #
-            # MEASURED on kubuntu, ubuntu and mx (run 464ae85): the whole seeder ran, ssh came up, the
-            # thirteen facts were proved - and then
-            #
-            #     hostname is wrong: expected 'easyvm-kubuntu' in 'easyvm-ubuntu'
-            #     hostname is wrong: expected 'easyvm-mx'       in 'easyvm-debian'
-            #
-            # because with no third argument the seeder derives the name from `/etc/os-release`'s
-            # `ID`, which for a DERIVATIVE is its PARENT (`ubuntu` on kubuntu, `debian` on mx). The leg
-            # knows its own name - `hostname` is the argument this stage was handed - so it is passed
-            # as the seeder's third argument, and the account as its second.
-            # = THE SEEDER'S OUTPUT IS ALSO A FILE, SO ITS FAILURE CAN BE READ OVER SSH ======
-            #
-            # MEASURED on endeavour (run 273d543): the seeder `die`d at the sshd check, and the only
-            # record of WHY was the console - where OCR turned the message into `(sshd -T said: ':
-            # stderr: '* + exit 1  CNTUNT SD stderr: Dey`. The ssh wait reads a log file for
-            # `easyvm-seed: FAILED`, and nothing was ever writing that file: the seeder's output went
-            # only to the console.
-            #
-            # `>/tmp/l 2>&1` INSIDE `sudo bash -c` writes BOTH streams to `/tmp/l`, so the failure is a
-            # FILE ssh can read. The redirect is in the `bash -c` string, not typed on the console, so
-            # its `>` is not a tty keystroke that can be lost - and `/tmp/l` keeps the typed line SHORT
-            # (68 characters) where `/tmp/easyvm-seed.log` was 90.
-            # = THE PASSWORD GOES THROUGH A FILE, NOT A PROMPT - THE ONE SHAPE THAT WORKS ====
-            #
-            # MEASURED on nixos, in the vm-configure stage that already succeeded on this disk:
-            #
-            #     printf '%s\n' '<pw>' | sudo -S -p '' <command>
-            #
-            # `sudo -S` reads the password from STDIN and works over ssh. The CONSOLE cannot use a
-            # pipe (a `|` typed on a tty is measured to be lost), and typing at sudo's INTERACTIVE
-            # prompt is what failed every nixos run - the password never landed in time, and sudo's
-            # first-use lecture consumed it.
-            #
-            # SO THE PASSWORD IS PUT IN A FILE, AND `sudo -S` READS IT BY REDIRECTION. Neither line
-            # carries a pipe or a special character: `echo` to a file, then `<` a file. That is the
-            # same stdin `sudo -S` the ssh path proved, only fed from a file a console can create.
-            # THE PASSWORD FILE IS WRITTEN AT 800 ms - the same rate the login uses for its secret,
-            # because `echo admin1 >/tmp/p` at 320 ms lost a character (MEASURED on nixos: the seeder
-            # command ran and the shell prompt came straight back, which is a `sudo -S` refused a
-            # password read from a file whose contents were not `admin1`).
-            log_step("write the password where sudo will read it")
-            await ensure_shell()
-            await vm.type("echo %s >/tmp/p" % state["pw"], gap_ms=800)
-            await vm.key("ret")
-            await step.sleep(3)
-            # = PROVE THE FILE, THEN PROVE SUDO TAKES IT, BEFORE THE LONG JOB ============
-            #
-            # MEASURED on nixos (runs 84c5e1b, a1446bf): the seeder command ran and `sudo` answered
-            # `Sorry, try again` (the "sudo asked again" line) - sudo REJECTED the password it read
-            # from `/tmp/p`. The login accepted the SAME `admin1` at the same 800 ms, so either the
-            # FILE is short or nixos sudo will not take it for this account. Both are answered here,
-            # over the console, and written into the log as TEXT so a run diagnoses itself:
-            #
-            #     cat /tmp/p                       <- is the file the secret, byte for byte?
-            #     sudo -S -p '' id </tmp/p         <- does sudo take it? `uid=0(root)` or `Sorry`
-            await ensure_shell()
-            await vm.type("cat /tmp/p", gap_ms=320)
-            await vm.key("ret")
-            await step.sleep(3)
-            probe = await asyncio.to_thread(_text, await vm.screenshot())
-            step.note("`cat /tmp/p` shows: %r" % (probe[-120:].replace("\n", " ")
-                                                  if probe else "(nothing readable)"))
-            await vm.type("sudo -S -p '' id </tmp/p", gap_ms=320)
-            await vm.key("ret")
-            await step.sleep(4)
-            probe2 = await asyncio.to_thread(_text, await vm.screenshot())
-            step.note("`sudo -S id </tmp/p` shows: %r" % (probe2[-140:].replace("\n", " ")
-                                                          if probe2 else "(nothing readable)"))
-            seeding = ("sudo -S -p '' bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1' </tmp/p"
-                       % (seed_password, user, hostname))
-            log_step("run the seeder as root")
-            await ensure_shell()
-            await vm.type(seeding, gap_ms=320)
-            await vm.key("ret")
-            await step.sleep(20)
-            # = NO RETRY: THE PROBE ABOVE ALREADY PROVED SUDO RUNS THE COMMAND =============
-            #
-            # MEASURED on nixos (run d49725a): `sudo -S -p '' id </tmp/p` printed
-            #
-            #     uid=0(root) gid=0(root) groups=0(root)
-            #
-            # - the file-fed password WORKS. The old retry then fired on a `sudo asked again` that
-            # was OCR noise from the scrolling install, and typed the command a second time into
-            # whatever was current. Since the probe already proves sudo accepts the file, the seeder
-            # line needs no retry: if it started, ssh answers; if the console lost a keystroke and it
-            # did not, the SELF-HEAL below repeats all of it. The probe IS the retry, moved earlier.
-
-        async def login_now() -> str:
-            return await login_tty(step, vm, user, [gui_password, seed_password])
-
-        await configure(console_password)
-
-        # = THE MARKER IS READ OVER SSH, BECAUSE OCR IS NOT A WITNESS =================
-        #
-        # MEASURED on mx (run 8b6e69e): the login had WORKED - `id` printed and the shell prompt was
-        # on screen - and OCR read `uid=1000(vmuser)` as `188Cusers)` and the prompt `vmuser mx:~$`
-        # as `ymuser mx: :`. Nothing on that screen could be trusted to say the seeder had finished.
-        #
-        # THE SEEDER ENABLES SSHD ITSELF, before it does anything else, so ssh is available WHILE it
-        # runs and is the honest channel: `cat /run/easyvm-seed-done` over ssh answers `READY <user>
-        # <host>` only once the script reached its last line, and the script's own log says `FAILED`
-        # and why when it did not. The console is still read, but only to RECOGNISE a `FAILED` line
-        # early and to put something in the log while ssh is not yet up.
-        log_step("wait for the seeder to finish (asked over ssh)")
-        retried = 0
-        quiet = 0
-        last_text = ""
-        console_probed = False
-        while True:
-            # A SHORT per-attempt timeout: sshd comes up DURING the seeder, so a refusal is expected
-            # for the first minute or two and must not be reported as an error.
-            try:
-                res = await vm.ssh("cat /run/easyvm-seed-done 2>/dev/null", ssh=creds, timeout=20)
-                marker = (res.output or "").strip()
-            except Exception:  # noqa: BLE001 - ssh not up yet is the normal state here
-                marker = ""
-            if marker.split()[:2] == ["READY", user]:
-                step.note("the seeder's marker says %r (over ssh)" % marker)
-                break
-            # THE FAILURE IS READ FROM THE SEEDER'S OWN LOG, NOT FROM THE CONSOLE: `die` writes
-            # `easyvm-seed: FAILED: <reason>` to the log and exits, and the log is a file ssh can read.
-            try:
-                fail = await vm.ssh(
-                    "test -s /tmp/l && grep -a 'easyvm-seed: FAILED' /tmp/l | tail -1", ssh=creds, timeout=20)
-            except Exception:  # noqa: BLE001 - ssh not up yet is the normal state here
-                fail = None
-            if fail is not None and "FAILED" in (fail.output or ""):
-                tail = await vm.ssh("tail -40 /tmp/l 2>/dev/null",
-                                    ssh=creds, timeout=20)
-                raise SystemExit("the seeder FAILED; its own log ends:\n%s"
-                                 % (tail.output or "")[-1200:])
-            frame = await vm.screenshot()
-            text = await asyncio.to_thread(_text, frame)
-            # = SELF-HEAL: IF THE LINES LANDED ON A `login:` PROMPT, TYPE THEM AGAIN =========
-            #
-            # A CONSOLE THAT SHOWS `Login incorrect`, or NOTHING AT ALL (ssh silent and no shell
-            # prompt), and is plainly AT A LOGIN PROMPT, means the keystrokes went to `login:` rather
-            # than to a shell. Only a LITERAL `login:` at a line's end is trusted - OCR reads that
-            # reliably - and only twice, so a broken guest cannot loop for the whole budget.
-            # = THE LAST PROMPT ON THE SCREEN, NOT A WORD IN THE SEEDER'S OUTPUT ============
-            #
-            # MEASURED on mint (run 464ae85): the seeder WAS RUNNING - `apt-get update` was on the
-            # console - and some line of its own output happened to end in `login`, so a scan of
-            # EVERY line sent the stage to log in over a working install. `console_state` reads the
-            # BOTTOM of the frame and only answers `login` when the prompt that is CURRENT is a login
-            # prompt; a frame scrolling package output answers `""` and nothing is retried.
-            # = ONLY THE CURRENT PROMPT, NEVER A WORD IN SCROLLBACK =========================
-            #
-            # MEASURED on mint (run 273d543): `apt-get update` was running and the self-heal fired
-            # anyway, because `"login incorrect"` from a login attempt TWO MINUTES EARLIER was still
-            # in the scrollback. `console_state` reads the BOTTOM of the frame, so it answers `login`
-            # only when the CURRENT prompt is a login prompt - which a frame scrolling package output
-            # never is. The scrollback test is gone for that reason.
-            # = AND ONLY IF THE SEEDER'S OWN COMMAND IS NOT ON SCREEN =======================
-            # MEASURED on zorin (run f4f4a63): the seeder command was typed and running, and the
-            # self-heal fired on a `login` that OCR found in a frame still showing
-            # `bash -c 'bash /tmp/s ...' </tmp/p`. The command being on screen means the seeder is
-            # ALREADY running - there is nothing to log in for - so it is not treated as "the lines
-            # missed the shell".
-            on_screen = text.lower()
-            seeder_typed = "/tmp/s" in on_screen or "easyvm-seed" in on_screen
-            if retried < 2 and not seeder_typed and console_state(text) == "login":
-                retried += 1
-                step.note("the short lines did not reach a shell (%r); logging in and repeating"
-                          % (text[-80:].replace("\n", " ") if text else "(nothing readable)"))
-                await configure(await login_now())
-                continue
-            # = IF THE SHELL PROMPT IS BACK AND ssh IS STILL SILENT, THE SEEDER DIED EARLY =====
-            #
-            # MEASURED on nixos and endeavour (run 04cad8e): the seeder command was typed, the shell
-            # prompt came straight back, the console never scrolled - because `>/tmp/l 2>&1` sent the
-            # seeder's output to the file - and ssh never answered, because the seeder died BEFORE it
-            # got to `sshd`. The chicken-and-egg is that the FAILURE is in `/tmp/l`, a file only ssh
-            # can read, and ssh is precisely what never came up. So after a few silent polls with the
-            # prompt back, `/tmp/l` is `cat`-ed ON THE CONSOLE and its tail logged.
-            # FIRE ON A FRAME THAT HAS NOT CHANGED, whatever it says: a seeder that is installing
-            # scrolls (its output is tee'd nowhere here, but sudo's own lines move); a seeder that never
-            # started leaves the SAME frame replaying. MEASURED on nixos (run 9a26d8c): four identical
-            # frames across four minutes, no `easyvm-seed` line, and the console-state was neither
-            # `shell` nor `""` because the typed command scrolled the prompt off - so the old gate
-            # never fired. Comparing the last frame is the honest test of "nothing is happening".
-            # FIRE ON FOUR QUIET POLLS, regardless of exact frame equality: OCR flickers on a
-            # blinking cursor and a still screen is never byte-identical twice. The only thing that
-            # must NOT have happened is a visible `easyvm-seed` line (the seeder is printing), and it
-            # has had 80+ seconds. MEASURED on nixos (run df94b6c): nine identical minutes and no
-            # diagnostic fired, because `text == last_text` was never true under OCR.
-            # ONCE, AND ONLY AFTER ~5 MINUTES OF QUIET: nixos-rebuild legitimately runs 8+ minutes with
-            # its output in /tmp/l, so a still console is NOT proof of death. Typing while the seeder
-            # runs would fill its tty; so this probe fires a single time, late, and never again.
-            # SIX POLLS IS ~8 MINUTES (each poll is ~80 s): long enough that a nixos-rebuild is still
-            # legitimately running its output into /tmp/l, short enough to catch a real hang inside the
-            # budget. 15 polls (~20 min) exceeded SSH_BUDGET and the probe never ran at all.
-            if quiet >= 6 and not console_probed and "easyvm-seed" not in text.lower():
-                quiet = 0
-                console_probed = True
-                await vm.type("grep -a -E 'nixos|family=' /tmp/l | head -12", gap_ms=320)
+                = THE CALLER HAS ALREADY LOGGED IN, AND THAT IS WHY `pw` IS AN ARGUMENT ======
+                MEASURED on nixos and endeavour (run 023db2d): `configure(login_now)` called `login_tty`
+                AGAIN, while the console was ALREADY at a shell from the login twenty lines above - so
+                `login_tty` waited for a `login:` prompt that was never coming, pressed ctrl-c and
+                ctrl+alt+f2 into a working shell eight times, and died with "the console never showed a
+                login: prompt". The FIRST run takes the password the login already returned; ONLY THE
+                RETRY logs in again.
+                """
+                state["pw"] = pw
+                await say_line("name the seeder's URL", "u=" + fetch_url, 3)
+                await say_line("fetch it", "curl -fsSL -o /tmp/s $u", 10)
+                await say_line("check the fetch", "wc -c /tmp/s", 4)
+                # = THE HOSTNAME AND USER ARE PASSED, BECAUSE THE SEEDER CANNOT GUESS THEM ======
+                #
+                # MEASURED on kubuntu, ubuntu and mx (run 464ae85): the whole seeder ran, ssh came up, the
+                # thirteen facts were proved - and then
+                #
+                #     hostname is wrong: expected 'easyvm-kubuntu' in 'easyvm-ubuntu'
+                #     hostname is wrong: expected 'easyvm-mx'       in 'easyvm-debian'
+                #
+                # because with no third argument the seeder derives the name from `/etc/os-release`'s
+                # `ID`, which for a DERIVATIVE is its PARENT (`ubuntu` on kubuntu, `debian` on mx). The leg
+                # knows its own name - `hostname` is the argument this stage was handed - so it is passed
+                # as the seeder's third argument, and the account as its second.
+                # = THE SEEDER'S OUTPUT IS ALSO A FILE, SO ITS FAILURE CAN BE READ OVER SSH ======
+                #
+                # MEASURED on endeavour (run 273d543): the seeder `die`d at the sshd check, and the only
+                # record of WHY was the console - where OCR turned the message into `(sshd -T said: ':
+                # stderr: '* + exit 1  CNTUNT SD stderr: Dey`. The ssh wait reads a log file for
+                # `easyvm-seed: FAILED`, and nothing was ever writing that file: the seeder's output went
+                # only to the console.
+                #
+                # `>/tmp/l 2>&1` INSIDE `sudo bash -c` writes BOTH streams to `/tmp/l`, so the failure is a
+                # FILE ssh can read. The redirect is in the `bash -c` string, not typed on the console, so
+                # its `>` is not a tty keystroke that can be lost - and `/tmp/l` keeps the typed line SHORT
+                # (68 characters) where `/tmp/easyvm-seed.log` was 90.
+                # = THE PASSWORD GOES THROUGH A FILE, NOT A PROMPT - THE ONE SHAPE THAT WORKS ====
+                #
+                # MEASURED on nixos, in the vm-configure stage that already succeeded on this disk:
+                #
+                #     printf '%s\n' '<pw>' | sudo -S -p '' <command>
+                #
+                # `sudo -S` reads the password from STDIN and works over ssh. The CONSOLE cannot use a
+                # pipe (a `|` typed on a tty is measured to be lost), and typing at sudo's INTERACTIVE
+                # prompt is what failed every nixos run - the password never landed in time, and sudo's
+                # first-use lecture consumed it.
+                #
+                # SO THE PASSWORD IS PUT IN A FILE, AND `sudo -S` READS IT BY REDIRECTION. Neither line
+                # carries a pipe or a special character: `echo` to a file, then `<` a file. That is the
+                # same stdin `sudo -S` the ssh path proved, only fed from a file a console can create.
+                # THE PASSWORD FILE IS WRITTEN AT 800 ms - the same rate the login uses for its secret,
+                # because `echo admin1 >/tmp/p` at 320 ms lost a character (MEASURED on nixos: the seeder
+                # command ran and the shell prompt came straight back, which is a `sudo -S` refused a
+                # password read from a file whose contents were not `admin1`).
+                log_step("write the password where sudo will read it")
+                await ensure_shell()
+                await vm.type("echo %s >/tmp/p" % state["pw"], gap_ms=800)
+                await vm.key("ret")
+                await step.sleep(3)
+                # = PROVE THE FILE, THEN PROVE SUDO TAKES IT, BEFORE THE LONG JOB ============
+                #
+                # MEASURED on nixos (runs 84c5e1b, a1446bf): the seeder command ran and `sudo` answered
+                # `Sorry, try again` (the "sudo asked again" line) - sudo REJECTED the password it read
+                # from `/tmp/p`. The login accepted the SAME `admin1` at the same 800 ms, so either the
+                # FILE is short or nixos sudo will not take it for this account. Both are answered here,
+                # over the console, and written into the log as TEXT so a run diagnoses itself:
+                #
+                #     cat /tmp/p                       <- is the file the secret, byte for byte?
+                #     sudo -S -p '' id </tmp/p         <- does sudo take it? `uid=0(root)` or `Sorry`
+                await ensure_shell()
+                await vm.type("cat /tmp/p", gap_ms=320)
+                await vm.key("ret")
+                await step.sleep(3)
+                probe = await asyncio.to_thread(_text, await vm.screenshot())
+                step.note("`cat /tmp/p` shows: %r" % (probe[-120:].replace("\n", " ")
+                                                      if probe else "(nothing readable)"))
+                await vm.type("sudo -S -p '' id </tmp/p", gap_ms=320)
                 await vm.key("ret")
                 await step.sleep(4)
-                tail = await asyncio.to_thread(_text, await vm.screenshot())
-                step.note("seeder log tail (from the console): %r"
-                          % (tail[-400:].replace("\n", " ") if tail else "(nothing readable)"))
-                if "easyvm-seed: FAILED" in (tail or ""):
-                    raise SystemExit("the seeder FAILED (read from the console); its log ends:\n%s"
-                                     % (tail or "")[-800:])
-                # = READY ON THE CONSOLE IS READY, EVEN IF ssh IS STILL SILENT ==========
+                probe2 = await asyncio.to_thread(_text, await vm.screenshot())
+                step.note("`sudo -S id </tmp/p` shows: %r" % (probe2[-140:].replace("\n", " ")
+                                                              if probe2 else "(nothing readable)"))
+                seeding = ("sudo -S -p '' bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1' </tmp/p"
+                           % (seed_password, user, hostname))
+                log_step("run the seeder as root")
+                await ensure_shell()
+                await vm.type(seeding, gap_ms=320)
+                await vm.key("ret")
+                await step.sleep(20)
+                # = NO RETRY: THE PROBE ABOVE ALREADY PROVED SUDO RUNS THE COMMAND =============
                 #
-                # MEASURED on nixos (run c6c27e9): `/tmp/l` read `easyvm-seed: READY` on the console,
-                # but the stage kept polling for the marker OVER SSH - which was not answering - and
-                # would sit out the whole CONFIGURE_BUDGET despite the seeder having finished. The
-                # marker is a fact on the guest's disk; that it is normally read over ssh does not
-                # make a console-side READY a different fact. So READY here ends the wait and the
-                # PROOF runs, which tries ssh for real and reports the true connection error if any.
-                if "easyvm-seed: ready" in (tail or "").lower() or "easyvm-seed: READY" in (tail or ""):
-                    step.note("the seeder's log is READY on the console (ssh was silent)")
-                    break
-            quiet += 1
-            last_text = text
-            step.note("seeder working (console: %r)"
-                      % (text[-90:].replace("\n", " ") if text else "(nothing readable)"))
-            await step.sleep(20)
+                # MEASURED on nixos (run d49725a): `sudo -S -p '' id </tmp/p` printed
+                #
+                #     uid=0(root) gid=0(root) groups=0(root)
+                #
+                # - the file-fed password WORKS. The old retry then fired on a `sudo asked again` that
+                # was OCR noise from the scrolling install, and typed the command a second time into
+                # whatever was current. Since the probe already proves sudo accepts the file, the seeder
+                # line needs no retry: if it started, ssh answers; if the console lost a keystroke and it
+                # did not, the SELF-HEAL below repeats all of it. The probe IS the retry, moved earlier.
 
-    async with budget(SSH_BUDGET, "wait for sshd") as step:
+            async def login_now() -> str:
+                return await login_tty(step, vm, user, [gui_password, seed_password])
+
+            await configure(console_password)
+
+            # = THE MARKER IS READ OVER SSH, BECAUSE OCR IS NOT A WITNESS =================
+            #
+            # MEASURED on mx (run 8b6e69e): the login had WORKED - `id` printed and the shell prompt was
+            # on screen - and OCR read `uid=1000(vmuser)` as `188Cusers)` and the prompt `vmuser mx:~$`
+            # as `ymuser mx: :`. Nothing on that screen could be trusted to say the seeder had finished.
+            #
+            # THE SEEDER ENABLES SSHD ITSELF, before it does anything else, so ssh is available WHILE it
+            # runs and is the honest channel: `cat /run/easyvm-seed-done` over ssh answers `READY <user>
+            # <host>` only once the script reached its last line, and the script's own log says `FAILED`
+            # and why when it did not. The console is still read, but only to RECOGNISE a `FAILED` line
+            # early and to put something in the log while ssh is not yet up.
+            log_step("wait for the seeder to finish (asked over ssh)")
+            retried = 0
+            quiet = 0
+            last_text = ""
+            console_probed = False
+            while True:
+                # A SHORT per-attempt timeout: sshd comes up DURING the seeder, so a refusal is expected
+                # for the first minute or two and must not be reported as an error.
+                try:
+                    res = await vm.ssh("cat /run/easyvm-seed-done 2>/dev/null", ssh=creds, timeout=20)
+                    marker = (res.output or "").strip()
+                except Exception:  # noqa: BLE001 - ssh not up yet is the normal state here
+                    marker = ""
+                if marker.split()[:2] == ["READY", user]:
+                    step.note("the seeder's marker says %r (over ssh)" % marker)
+                    break
+                # THE FAILURE IS READ FROM THE SEEDER'S OWN LOG, NOT FROM THE CONSOLE: `die` writes
+                # `easyvm-seed: FAILED: <reason>` to the log and exits, and the log is a file ssh can read.
+                try:
+                    fail = await vm.ssh(
+                        "test -s /tmp/l && grep -a 'easyvm-seed: FAILED' /tmp/l | tail -1", ssh=creds, timeout=20)
+                except Exception:  # noqa: BLE001 - ssh not up yet is the normal state here
+                    fail = None
+                if fail is not None and "FAILED" in (fail.output or ""):
+                    tail = await vm.ssh("tail -40 /tmp/l 2>/dev/null",
+                                        ssh=creds, timeout=20)
+                    raise SystemExit("the seeder FAILED; its own log ends:\n%s"
+                                     % (tail.output or "")[-1200:])
+                frame = await vm.screenshot()
+                text = await asyncio.to_thread(_text, frame)
+                # = SELF-HEAL: IF THE LINES LANDED ON A `login:` PROMPT, TYPE THEM AGAIN =========
+                #
+                # A CONSOLE THAT SHOWS `Login incorrect`, or NOTHING AT ALL (ssh silent and no shell
+                # prompt), and is plainly AT A LOGIN PROMPT, means the keystrokes went to `login:` rather
+                # than to a shell. Only a LITERAL `login:` at a line's end is trusted - OCR reads that
+                # reliably - and only twice, so a broken guest cannot loop for the whole budget.
+                # = THE LAST PROMPT ON THE SCREEN, NOT A WORD IN THE SEEDER'S OUTPUT ============
+                #
+                # MEASURED on mint (run 464ae85): the seeder WAS RUNNING - `apt-get update` was on the
+                # console - and some line of its own output happened to end in `login`, so a scan of
+                # EVERY line sent the stage to log in over a working install. `console_state` reads the
+                # BOTTOM of the frame and only answers `login` when the prompt that is CURRENT is a login
+                # prompt; a frame scrolling package output answers `""` and nothing is retried.
+                # = ONLY THE CURRENT PROMPT, NEVER A WORD IN SCROLLBACK =========================
+                #
+                # MEASURED on mint (run 273d543): `apt-get update` was running and the self-heal fired
+                # anyway, because `"login incorrect"` from a login attempt TWO MINUTES EARLIER was still
+                # in the scrollback. `console_state` reads the BOTTOM of the frame, so it answers `login`
+                # only when the CURRENT prompt is a login prompt - which a frame scrolling package output
+                # never is. The scrollback test is gone for that reason.
+                # = AND ONLY IF THE SEEDER'S OWN COMMAND IS NOT ON SCREEN =======================
+                # MEASURED on zorin (run f4f4a63): the seeder command was typed and running, and the
+                # self-heal fired on a `login` that OCR found in a frame still showing
+                # `bash -c 'bash /tmp/s ...' </tmp/p`. The command being on screen means the seeder is
+                # ALREADY running - there is nothing to log in for - so it is not treated as "the lines
+                # missed the shell".
+                on_screen = text.lower()
+                seeder_typed = "/tmp/s" in on_screen or "easyvm-seed" in on_screen
+                if retried < 2 and not seeder_typed and console_state(text) == "login":
+                    retried += 1
+                    step.note("the short lines did not reach a shell (%r); logging in and repeating"
+                              % (text[-80:].replace("\n", " ") if text else "(nothing readable)"))
+                    await configure(await login_now())
+                    continue
+                # = IF THE SHELL PROMPT IS BACK AND ssh IS STILL SILENT, THE SEEDER DIED EARLY =====
+                #
+                # MEASURED on nixos and endeavour (run 04cad8e): the seeder command was typed, the shell
+                # prompt came straight back, the console never scrolled - because `>/tmp/l 2>&1` sent the
+                # seeder's output to the file - and ssh never answered, because the seeder died BEFORE it
+                # got to `sshd`. The chicken-and-egg is that the FAILURE is in `/tmp/l`, a file only ssh
+                # can read, and ssh is precisely what never came up. So after a few silent polls with the
+                # prompt back, `/tmp/l` is `cat`-ed ON THE CONSOLE and its tail logged.
+                # FIRE ON A FRAME THAT HAS NOT CHANGED, whatever it says: a seeder that is installing
+                # scrolls (its output is tee'd nowhere here, but sudo's own lines move); a seeder that never
+                # started leaves the SAME frame replaying. MEASURED on nixos (run 9a26d8c): four identical
+                # frames across four minutes, no `easyvm-seed` line, and the console-state was neither
+                # `shell` nor `""` because the typed command scrolled the prompt off - so the old gate
+                # never fired. Comparing the last frame is the honest test of "nothing is happening".
+                # FIRE ON FOUR QUIET POLLS, regardless of exact frame equality: OCR flickers on a
+                # blinking cursor and a still screen is never byte-identical twice. The only thing that
+                # must NOT have happened is a visible `easyvm-seed` line (the seeder is printing), and it
+                # has had 80+ seconds. MEASURED on nixos (run df94b6c): nine identical minutes and no
+                # diagnostic fired, because `text == last_text` was never true under OCR.
+                # ONCE, AND ONLY AFTER ~5 MINUTES OF QUIET: nixos-rebuild legitimately runs 8+ minutes with
+                # its output in /tmp/l, so a still console is NOT proof of death. Typing while the seeder
+                # runs would fill its tty; so this probe fires a single time, late, and never again.
+                # SIX POLLS IS ~8 MINUTES (each poll is ~80 s): long enough that a nixos-rebuild is still
+                # legitimately running its output into /tmp/l, short enough to catch a real hang inside the
+                # budget. 15 polls (~20 min) exceeded SSH_BUDGET and the probe never ran at all.
+                if quiet >= 6 and not console_probed and "easyvm-seed" not in text.lower():
+                    quiet = 0
+                    console_probed = True
+                    await vm.type("grep -a -E 'nixos|family=' /tmp/l | head -12", gap_ms=320)
+                    await vm.key("ret")
+                    await step.sleep(4)
+                    tail = await asyncio.to_thread(_text, await vm.screenshot())
+                    step.note("seeder log tail (from the console): %r"
+                              % (tail[-400:].replace("\n", " ") if tail else "(nothing readable)"))
+                    if "easyvm-seed: FAILED" in (tail or ""):
+                        raise SystemExit("the seeder FAILED (read from the console); its log ends:\n%s"
+                                         % (tail or "")[-800:])
+                    # = READY ON THE CONSOLE IS READY, EVEN IF ssh IS STILL SILENT ==========
+                    #
+                    # MEASURED on nixos (run c6c27e9): `/tmp/l` read `easyvm-seed: READY` on the console,
+                    # but the stage kept polling for the marker OVER SSH - which was not answering - and
+                    # would sit out the whole CONFIGURE_BUDGET despite the seeder having finished. The
+                    # marker is a fact on the guest's disk; that it is normally read over ssh does not
+                    # make a console-side READY a different fact. So READY here ends the wait and the
+                    # PROOF runs, which tries ssh for real and reports the true connection error if any.
+                    if "easyvm-seed: ready" in (tail or "").lower() or "easyvm-seed: READY" in (tail or ""):
+                        step.note("the seeder's log is READY on the console (ssh was silent)")
+                        break
+                quiet += 1
+                last_text = text
+                step.note("seeder working (console: %r)"
+                          % (text[-90:].replace("\n", " ") if text else "(nothing readable)"))
+                await step.sleep(20)
+
+    # BOOTSTRAP MODE INSTALLS PACKAGES BEFORE sshd EXISTS, so its wait is the CONFIGURE budget, not
+    # the 5-minute SSH budget: the oneshot is still running `apt-get install openssh-server` while the
+    # console path would have been typing. In console mode sshd is already there after the seeder.
+    ssh_budget = CONFIGURE_BUDGET if bootstrap else SSH_BUDGET
+    async with budget(ssh_budget, "wait for sshd") as step:
         await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
 
     async with budget(PROVE_BUDGET * 5, "prove the disk over ssh") as step:

@@ -59,7 +59,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-pearos-ssh.raw",
             "publish": "linux-pearos-ssh",
-            "seed_hostname": "easyvm-pearos",
+            "bootstrap": "pearos-bootstrap.sh",
+            "bootstrap_src": "pearos/bootstrap.sh",
             "timeout": 60
           }
         ]

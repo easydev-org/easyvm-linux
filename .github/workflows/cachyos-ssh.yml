@@ -43,7 +43,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-cachyos-ssh.raw",
             "publish": "linux-cachyos-ssh",
-            "seed_hostname": "easyvm-cachyos",
+            "bootstrap": "cachyos-bootstrap.sh",
+            "bootstrap_src": "cachyos/bootstrap.sh",
             "timeout": 60
           }
         ]

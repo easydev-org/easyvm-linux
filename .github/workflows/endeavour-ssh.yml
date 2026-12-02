@@ -43,6 +43,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-endeavour-ssh.raw",
             "publish": "linux-endeavour-ssh",
+            "bootstrap": "endeavour-bootstrap.sh",
+            "bootstrap_src": "endeavour/bootstrap.sh",
             "timeout": 60
           }
         ]

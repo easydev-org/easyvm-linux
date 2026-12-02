@@ -60,7 +60,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-nixos-ssh.raw",
             "publish": "linux-nixos-ssh",
-            "seed_hostname": "easyvm-nixos",
+            "bootstrap": "nixos-bootstrap.sh",
+            "bootstrap_src": "nixos/bootstrap.sh",
             "timeout": 60
           }
         ]

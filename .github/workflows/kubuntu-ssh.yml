@@ -43,6 +43,8 @@ jobs:
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "linux-kubuntu-ssh.raw",
             "publish": "linux-kubuntu-ssh",
+            "bootstrap": "kubuntu-bootstrap.sh",
+            "bootstrap_src": "kubuntu/bootstrap.sh",
             "timeout": 60
           }
         ]
