@@ -213,6 +213,32 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
         rclocal = tmp / "rc.local"
         rclocal.write_text(RCLOCAL)
 
+        # = GROUND-TRUTH PROBE: PRINT THE REAL LAYOUT, ONCE, SO THE HOOK IS CHOSEN FROM FACTS ========
+        # Every systemd boot hook lives in one of a few directories; which are WRITABLE (and which are
+        # store symlinks) differs per distro and is exactly what kept nixos failing. Rather than guess,
+        # the disk is ASKED and the answers are printed to the CI log, so a failure here is aimed. The
+        # probes are read-only and use guestfish's own predicates (is-dir / is-symlink / exists), with a
+        # leading `-` on any `readlink`/`ls` so a miss does not abort the run.
+        listing = _fish(disk, root, [
+            "-is-dir /usr/local",
+            "-is-symlink /usr/local",
+            "-is-dir /usr/local/lib",
+            "-exists /usr/local/lib/systemd/system",
+            "-is-dir /usr/lib/systemd/system",
+            "-is-symlink /usr/lib/systemd/system",
+            "-readlink /etc/systemd/system",
+            "-readlink /usr/lib",
+            # = DOES THIS systemd STILL SHIP systemd-rc-local-generator? =====================
+            # If it does, an executable /etc/rc.local is run at boot. If it does NOT (newer systemd
+            # removed it), rc.local is dead and a different hook is required. `ls` through the symlinked
+            # /usr/lib/systemd/system-generators shows the truth; `-` ignores a missing dir.
+            "-ls /usr/lib/systemd/system-generators",
+            "-ls /etc/systemd/system-generators",
+            "-ls /run/current-system/sw/lib/systemd/system-generators",
+        ])
+        print("--- nixos/boot layout probe (raw) ---")
+        for ln in listing.stdout.splitlines():
+            print("  " + ln)
         # = WHICH INIT THIS DISK USES IS ANSWERED BY ASKING IT, NOT BY GUESSING =====================
         # `exists` prints `true`/`false`. The probes do TWO jobs:
         #   (a) which init hooks to install (so an OpenRC hook is never written onto a systemd disk), and
