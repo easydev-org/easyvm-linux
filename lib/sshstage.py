@@ -647,13 +647,28 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             await vm.type("echo %s >/tmp/p" % pw, gap_ms=800)
             await vm.key("ret")
             await step.sleep(3)
-            # PROVE THE FILE BEFORE SPENDING IT: `cat` prints what `sudo -S` will read, so a short
-            # file (a dropped character on the write) is visible here rather than as a silent
-            # `sudo` refusal twenty seconds later. It is also a shell check: if the console is at a
-            # `login:` prompt, `cat` becomes a user name and the self-heal below recovers.
+            # = PROVE THE FILE, THEN PROVE SUDO TAKES IT, BEFORE THE LONG JOB ============
+            #
+            # MEASURED on nixos (runs 84c5e1b, a1446bf): the seeder command ran and `sudo` answered
+            # `Sorry, try again` (the "sudo asked again" line) - sudo REJECTED the password it read
+            # from `/tmp/p`. The login accepted the SAME `admin1` at the same 800 ms, so either the
+            # FILE is short or nixos sudo will not take it for this account. Both are answered here,
+            # over the console, and written into the log as TEXT so a run diagnoses itself:
+            #
+            #     cat /tmp/p                       <- is the file the secret, byte for byte?
+            #     sudo -S -p '' id </tmp/p         <- does sudo take it? `uid=0(root)` or `Sorry`
             await vm.type("cat /tmp/p", gap_ms=320)
             await vm.key("ret")
             await step.sleep(3)
+            probe = await asyncio.to_thread(_text, await vm.screenshot())
+            step.note("`cat /tmp/p` shows: %r" % (probe[-120:].replace("\n", " ")
+                                                  if probe else "(nothing readable)"))
+            await vm.type("sudo -S -p '' id </tmp/p", gap_ms=320)
+            await vm.key("ret")
+            await step.sleep(4)
+            probe2 = await asyncio.to_thread(_text, await vm.screenshot())
+            step.note("`sudo -S id </tmp/p` shows: %r" % (probe2[-140:].replace("\n", " ")
+                                                          if probe2 else "(nothing readable)"))
             seeding = ("sudo -S -p '' bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1' </tmp/p"
                        % (seed_password, user, hostname))
             log_step("run the seeder as root")
