@@ -433,7 +433,16 @@ def main() -> int:
     install_oneshot(disk, root, opts.bootstrap_url, opts.run_now)
 
     if opts.sparsify:
-        _run(["virt-sparsify", "--in-place", str(disk)])
+        # = `virt-sparsify --in-place` IS NOT SAFE ON BTRFS, SO IT IS SKIPPED THERE =============
+        # libguestfs documents that in-place sparsification can corrupt btrfs (it rewrites extents the
+        # btrfs metadata still references). MEASURED on cachyos (CI video, run 46935811785): the disk
+        # kernel-panicked at boot - `Attempted to kill init exitcode=0x00000004` - i.e. the initramfs
+        # could not bring up root, the shape a corrupted btrfs takes. ext4/xfs sparsify is safe and is
+        # still done. The btrfs subvolume root spec contains "subvol="; that is the signal to skip.
+        if "subvol=" in root:
+            print("skipping virt-sparsify: in-place sparsify is unsafe on btrfs (root=%s)" % root)
+        else:
+            _run(["virt-sparsify", "--in-place", str(disk)])
     print("OK: %s now runs easyvm-bootstrap.sh at boot from %s" % (disk, opts.bootstrap_url))
     return 0
 
