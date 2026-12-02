@@ -753,7 +753,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # in the scrollback. `console_state` reads the BOTTOM of the frame, so it answers `login`
             # only when the CURRENT prompt is a login prompt - which a frame scrolling package output
             # never is. The scrollback test is gone for that reason.
-            if retried < 2 and console_state(text) == "login":
+            # = AND ONLY IF THE SEEDER'S OWN COMMAND IS NOT ON SCREEN =======================
+            # MEASURED on zorin (run f4f4a63): the seeder command was typed and running, and the
+            # self-heal fired on a `login` that OCR found in a frame still showing
+            # `bash -c 'bash /tmp/s ...' </tmp/p`. The command being on screen means the seeder is
+            # ALREADY running - there is nothing to log in for - so it is not treated as "the lines
+            # missed the shell".
+            on_screen = text.lower()
+            seeder_typed = "/tmp/s" in on_screen or "easyvm-seed" in on_screen
+            if retried < 2 and not seeder_typed and console_state(text) == "login":
                 retried += 1
                 step.note("the short lines did not reach a shell (%r); logging in and repeating"
                           % (text[-80:].replace("\n", " ") if text else "(nothing readable)"))
