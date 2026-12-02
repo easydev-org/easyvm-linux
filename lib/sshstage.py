@@ -667,26 +667,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                 await vm.type(pw, gap_ms=600)
                 await vm.key("ret")
                 await step.sleep(6)
-                # = RETRY ONLY IF SUDO IS *ASKING NOW*, NOT IF IT EVER ASKED =================
+                # = ONE ANSWER, THEN THE OUTCOME IS READ FROM SSH, NOT FROM A RE-PROMPT =====
                 #
-                # MEASURED on nixos and endeavour (run 5c3a65d): after a password sudo ACCEPTED,
-                # `sudo password` was still in the SCROLLBACK, and a retry typed `admin1` into the
-                # SHELL. A prompt that has been answered is no longer the LAST line, so the retry asks
-                # `console_state` - the BOTTOM of the frame - and retypes only when the CURRENT prompt
-                # is still a password prompt, or the last line carries sudo's `Sorry, try again`.
-                for _ in range(4):
-                    await step.sleep(3)
-                    frame = await vm.screenshot()
-                    seen = ((await asyncio.to_thread(_text, frame)).lower()
-                            .replace("passuord", "password").replace("assuord", "password"))
-                    tail = [ln for ln in seen.splitlines() if ln.strip()][-3:]
-                    if console_state(seen) != "password" and not any("sorry" in ln for ln in tail):
-                        break
-                    step.note("sudo asked again; retyping the password")
-                    await vm.type(pw, gap_ms=600)
-                    await vm.key("ret")
-                    await step.sleep(6)
-                await step.sleep(14)
+                # MEASURED on nixos (runs 5c3a65d, 86b97c3): every retry was triggered by `sudo
+                # password` STILL IN THE SCROLLBACK - the test saw a prompt that had already been
+                # answered - and each retry typed the password into whatever was current, sometimes
+                # the running seeder's stdin. The retry could not tell "sudo is asking again" from
+                # "sudo asked two minutes ago", because OCR of a scrolling console is not a state
+                # machine.
+                #
+                # SO THE PASSWORD IS TYPED ONCE. If it was right, the seeder runs and ssh answers; if
+                # it was wrong, the seeder never starts, ssh never answers, and the SELF-HEAL below
+                # repeats the four lines from a fresh login. The arbiter of "did sudo take it" is
+                # sshd, asked over ssh, not a re-prompt guessed from a picture.
+                await step.sleep(16)
 
             saw_sudo = False
             # UP TO FORTY SECONDS: nixos resolves the user through a slow PAM stack, and MEASURED
