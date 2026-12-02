@@ -645,7 +645,25 @@ done
 #
 # THE BUILD NEEDS THE NETWORK (nixos fetches the openssh derivation), which the DNS phase above has
 # already made work. If the rebuild fails the ssh attempt at the end still says so plainly.
-if [ "$FAMILY" = "none" ] && command -v nixos-rebuild >/dev/null 2>&1; then
+# = `nixos-rebuild` IS FOUND BY FILE, NOT BY PATH =================================
+#
+# MEASURED on nixos (run 6eb2a90), the console-read of /tmp/l:
+#
+#     easyvm-seed: sshd: /run/current-system/sw/bin/sshd
+#     easyvm-seed: sshd -T stderr: /etc/ssh/sshd_config: No such file or directory
+#     easyvm-seed: sshd unit: inactive    ...    easyvm-seed: keys=4
+#
+# `keys=4` is the GENERIC path's own `ssh-keygen -A` line, which proves the NIXOS BRANCH NEVER RAN. The
+# guard was `command -v nixos-rebuild`, but the seeder runs under `sudo bash` with a minimal PATH that
+# does not include `/run/current-system/sw/bin` - so the binary existed and `command -v` did not see it,
+# and the script fell through to the generic path, which cannot install or start sshd on a declarative
+# nixos. So the test is the FILE, which does not depend on PATH.
+NIXOS_REBUILD=""
+for cand in /run/current-system/sw/bin/nixos-rebuild /nix/var/nix/profiles/default/bin/nixos-rebuild; do
+    [ -x "$cand" ] && NIXOS_REBUILD="$cand" && break
+done
+[ -n "$NIXOS_REBUILD" ] || { command -v nixos-rebuild >/dev/null 2>&1 && NIXOS_REBUILD=$(command -v nixos-rebuild); }
+if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ]; then
     say "nixos: declaring openssh, hostname and the guest agent in configuration.nix, then rebuilding"
     CONF=/etc/nixos/configuration.nix
     if [ -f "$CONF" ]; then
@@ -692,7 +710,9 @@ if [ "$FAMILY" = "none" ] && command -v nixos-rebuild >/dev/null 2>&1; then
   # --- easyvm-seed end ---
 NIXEOF
         say "nixos: configuration.nix updated ($(grep -c 'easyvm-seed begin' "$CONF") block)"
-        if nixos-rebuild switch >>/tmp/easyvm-seed.log 2>&1; then
+        # nixos-rebuild itself shells out to `nix`, so the profile bin dir must be on PATH.
+        export PATH="/run/current-system/sw/bin:$PATH"
+        if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
             say "nixos: nixos-rebuild switch succeeded"
         else
             say "nixos: nixos-rebuild switch FAILED - see the log; ssh may still be unavailable"
@@ -704,7 +724,8 @@ NIXEOF
     # BUT A STALE ssh.socket CAN SHADOW THE SERVICE, so anything listening on 22 is reset and the
     # service restarted once, and the result is reported.
     systemctl stop ssh.socket 2>/dev/null || true
-    systemctl restart sshd.service 2>/dev/null || true
+    systemctl enable sshd.service >/dev/null 2>&1 || true
+    systemctl restart sshd.service 2>/dev/null || systemctl start sshd.service 2>/dev/null || true
     say "sshd unit: $(systemctl is-active sshd.service 2>/dev/null || echo unknown) (after nixos-rebuild)"
     say "sshd listening: $(ss -tlnp 2>/dev/null | grep -c ':22 ' || echo 0) socket(s) on :22"
 fi
