@@ -639,8 +639,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # SO THE PASSWORD IS PUT IN A FILE, AND `sudo -S` READS IT BY REDIRECTION. Neither line
             # carries a pipe or a special character: `echo` to a file, then `<` a file. That is the
             # same stdin `sudo -S` the ssh path proved, only fed from a file a console can create.
-            await say_line("write the password where sudo will read it",
-                           "echo %s >/tmp/p" % pw, 2)
+            # THE PASSWORD FILE IS WRITTEN AT 800 ms - the same rate the login uses for its secret,
+            # because `echo admin1 >/tmp/p` at 320 ms lost a character (MEASURED on nixos: the seeder
+            # command ran and the shell prompt came straight back, which is a `sudo -S` refused a
+            # password read from a file whose contents were not `admin1`).
+            log_step("write the password where sudo will read it")
+            await vm.type("echo %s >/tmp/p" % pw, gap_ms=800)
+            await vm.key("ret")
+            await step.sleep(3)
             seeding = ("sudo -S -p '' bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1' </tmp/p"
                        % (seed_password, user, hostname))
             log_step("run the seeder as root")
