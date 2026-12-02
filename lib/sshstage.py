@@ -144,8 +144,19 @@ async def wait_console(step, vm, hostname: str = "") -> None:
     # THE MACHINE'S OWN NAME IS THE OTHER HALF OF THE PROMPT: a console draws
     # `<hostname> login:` and a greeter never does. `easyvm-` is enough of it to be specific.
     hostname_fragment = (hostname or "easyvm-").split(".")[0].lower()
+    # = THE CHORD IS CYCLED, BECAUSE ONE VT CAN REFUSE IT ============================
+    #
+    # MEASURED on zorin (run 7176186): the frame was BRIGHT (brightness 147.5, ink 0.70) - the
+    # DESKTOP - for the whole seven-minute budget, so `ctrl+alt+f2` never moved the VT. zorin passed on
+    # the same commit in an earlier run, so this is the desktop's display server OCCASIONALLY keeping
+    # the switch. Sending the SAME chord again is not the answer when it is being eaten; cycling tty2,
+    # tty3, tty4 gives the kernel three different switch requests, and whichever VT the getty landed on
+    # answers with a `login:`. The getty is on tty2 on most of these disks, hence its place first.
+    vt = 0
+    vts = ["ctrl+alt+f2", "ctrl+alt+f3", "ctrl+alt+f4"]
     while True:
-        await vm.key("ctrl+alt+f2")
+        await vm.key(vts[vt % len(vts)])
+        vt += 1
         await step.sleep(6)
         frame = await vm.screenshot()
         brightness = await asyncio.to_thread(frame.mean_brightness)
@@ -665,9 +676,30 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                     break
             if not saw_sudo:
                 step.note("no sudo prompt was read; typing the password anyway")
-            await vm.type(pw, gap_ms=320)
+            # = THE SUDO PASSWORD IS TYPED SLOWLY AND RETRIED, LIKE THE LOGIN'S ============
+            #
+            # MEASURED on nixos and endeavour (run 7176186): both sat at `[sudo] password for
+            # vmuser:` for the WHOLE budget. The password went in at 320 ms - the login types at
+            # 600 ms for exactly this reason - and a dropped character there is a `Sorry, try again`
+            # that this code never read. So it is 600 ms here too, and a re-prompt (`Sorry`, or the
+            # box still on screen) gets another try, up to three. `sudo` allows three tries before it
+            # sleeps, so this stays inside its own patience.
+            await vm.type(pw, gap_ms=600)
             await vm.key("ret")
-            await step.sleep(20)
+            await step.sleep(4)
+            for _ in range(2):
+                frame = await vm.screenshot()
+                seen = ((await asyncio.to_thread(_text, frame)).lower()
+                        .replace("passuord", "password").replace("assuord", "password"))
+                lines = [ln for ln in seen.splitlines()]
+                retry = any("sorry" in ln or ("sudo" in ln and "password" in ln) for ln in lines)
+                if not retry:
+                    break
+                step.note("sudo asked again; retyping the password")
+                await vm.type(pw, gap_ms=600)
+                await vm.key("ret")
+                await step.sleep(4)
+            await step.sleep(16)
 
         async def login_now() -> str:
             return await login_tty(step, vm, user, [gui_password, seed_password])
