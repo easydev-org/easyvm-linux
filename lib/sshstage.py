@@ -267,6 +267,17 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
                 raise SystemExit("the console never showed a `login:` prompt; the display manager "
                                  "kept the VT, so nothing typed here would reach a shell")
 
+            # = CLEAR ANY STUCK MODIFIER BEFORE TYPING, OR THE NAME BECOMES `[[[[[[` ======
+            #
+            # MEASURED on ubuntu (run 741a8df): a login frame read `[ [ [ [ [ C` where `vmuser` should
+            # have been - the signature of a MODIFIER HELD DOWN, so ordinary letters arrive as the
+            # shifted/control symbol. The `ctrl+alt+f2` just above is the likely source: if its own
+            # key-up for ctrl or alt is lost by the guest, the next `type()` is typed with that
+            # modifier still on. A bare tap of each modifier sends a DOWN and then an UP for it on its
+            # own, which releases whatever was stuck regardless of what lost it.
+            for mod in ("ctrl", "alt", "shift"):
+                await vm.key(mod)
+                await step.sleep(0.2)
             # THE NAME, WITH NOTHING TYPED BEFORE IT. A line already on the prompt is harmless:
             # `login` reads the whole line and refuses it as an unknown user.
             await vm.type(user, gap_ms=400)
