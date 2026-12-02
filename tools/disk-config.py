@@ -220,6 +220,8 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
         # probes are read-only and use guestfish's own predicates (is-dir / is-symlink / exists), with a
         # leading `-` on any `readlink`/`ls` so a miss does not abort the run.
         listing = _fish(disk, root, [
+            "-is-dir /usr",
+            "-is-symlink /usr",
             "-is-dir /usr/local",
             "-is-symlink /usr/local",
             "-is-dir /usr/local/lib",
@@ -296,17 +298,30 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             installed = True
         elif systemd_exists and systemd_is_symlink:
             # = NIXOS: /etc/systemd/system IS A READ-ONLY SYMLINK INTO /nix/store ====================
-            # MEASURED in CI (nixos, runs 21c7714 and 992ae5c): `/etc/systemd/system` is a symlink to
-            # `/etc/static/systemd/system` (the read-only store), so a unit file cannot be placed there
-            # and `ln` into its .wants fails with `No such file or directory`. systemd's own
-            # `systemd-rc-local-generator` runs an EXECUTABLE /etc/rc.local at boot WITHOUT a unit in
-            # /etc/systemd/system - so that is the hook used here. /etc itself is a real directory on
-            # nixos, so /etc/rc.local is writable (only specific files are store symlinks).
-            if rclocal_exists and rclocal_usable:
-                cmds.append("write-append /etc/rc.local /usr/local/bin/easyvm-bootstrap\n")
-            else:
-                # absent, a symlink into the store, or a directory - replace it with a real file. `-rm`
-                # (leading dash) ignores a missing path so this is safe in every case.
+            #
+            # MEASURED with the read-only probe (CI, run ba37903) on the real nixos disk:
+            #     is-dir /usr/lib/systemd/system        false   (distro units are NOT in /usr/lib)
+            #     is-symlink /etc/systemd/system        true  -> /etc/static/systemd/system (store, ro)
+            #     is-dir /usr/local                     false   (absent, but creatable)
+            #     exists /usr/local/lib/systemd/system  false
+            # So the whole /etc/systemd/system tree is the read-only store, and a unit cannot be put
+            # there. But systemd's COMPILED unit search path always includes /usr/local/lib/systemd/system
+            # (the administrator's directory, man systemd.unit Table 1), and NixOS does not override it.
+            # /usr is a real writable directory on nixos (only specific /etc files are store symlinks),
+            # so the unit and its multi-user.target.wants symlink are placed there. This is a PURE DISK
+            # EDIT: no nixos-rebuild here, and it does NOT rely on systemd-rc-local-generator, which
+            # newer systemd has removed.
+            unitdir = "/usr/local/lib/systemd/system"
+            cmds += [
+                "mkdir-p " + unitdir,
+                "mkdir-p " + unitdir + "/multi-user.target.wants",
+                "upload %s %s/easyvm-bootstrap.service" % (unit, unitdir),
+                "ln-sf %s/easyvm-bootstrap.service %s/multi-user.target.wants/easyvm-bootstrap.service"
+                % (unitdir, unitdir),
+            ]
+            # BELT AND SUSPENDERS: also write /etc/rc.local, in case THIS systemd still has the
+            # rc-local-generator (older ones do). It is harmless when the generator is absent.
+            if not (rclocal_exists and rclocal_usable):
                 cmds.append("-rm /etc/rc.local")
                 cmds.append("upload %s /etc/rc.local" % rclocal)
                 cmds.append("chmod 0755 /etc/rc.local")
