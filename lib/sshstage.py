@@ -831,11 +831,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # (run 4c67c83: seeder READY, every fact but autologin) actually ships, so the next fix
             # is aimed rather than guessed.
             ("greeter config files (diagnostic)",
-             "ls -1 /etc/gdm3/custom.conf /etc/gdm/custom.conf /etc/lightdm/lightdm.conf "
-             "/etc/lightdm/lightdm.conf.d/*.conf /etc/sddm.conf /etc/sddm.conf.d/*.conf "
-             "/etc/greetd/config.toml /etc/lxdm/lxdm.conf 2>/dev/null | tr '\n' ' '; "
-             "echo; echo -n 'DM='; for d in gdm gdm3 lightdm sddm lxdm greetd; do "
-             "command -v $d >/dev/null 2>&1 && echo -n \"$d \"; done; echo", ""),
+             "echo DIRS:; ls -d /etc/gdm3 /etc/gdm /etc/lightdm /etc/sddm.conf* /etc/greetd /etc/lxdm 2>/dev/null; "
+             "echo BINS:; ls -1 /usr/bin/gdm /usr/bin/lightdm /usr/bin/sddm 2>/dev/null; "
+             "echo AUTOLOGIN:; grep -riE 'autologin|^User' /etc/sddm.conf.d /etc/lightdm /etc/gdm3 2>/dev/null", ""),
             ("autologin names " + user,
              "{ grep -i '^AutomaticLogin=' /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null; "
              "grep -i '^autologin-user=' /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf 2>/dev/null; "

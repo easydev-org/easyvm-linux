@@ -625,11 +625,37 @@ done
 # `PasswordAuthentication yes` are: no host keys (it starts and then rejects every client), the drop-in
 # losing to a later `Match` block, and PAM. The first two are checked here.
 install_pkgs openssh-server openssh
+
+# = sshd IS NOT ALWAYS IN /usr/sbin, AND ON NIXOS IT NEVER IS ======================
+#
+# MEASURED on nixos (run 4f62ec5), read from `/tmp/l` on the console:
+#
+#     easyvm-seed: password set for root ...
+#     easyvm-seed: password set for vmuser ...
+#     easyvm-seed: sudo: 0440 NOPASSWD for vmuser, included from /etc/sudoers
+#     easyvm-seed: FAILED: no sshd after installing openssh-server
+#
+# The package installed - but nixos puts every program in `/nix/store` and exposes it through
+# `/run/current-system/sw/bin`, so `/usr/sbin/sshd` does not exist and the loop found nothing. The
+# search is now `command -v` first (which honours PATH and the nix profile) and then the conventional
+# absolute paths, so a distribution's own layout is found by its own PATH rather than assumed to be
+# Debian's.
 SSHD=""
-for cand in /usr/sbin/sshd /usr/local/sbin/sshd; do
-    [ -x "$cand" ] && SSHD="$cand" && break
-done
-[ -n "$SSHD" ] || { say "log tail:"; tail -15 /tmp/easyvm-seed.log 2>/dev/null || true; die "no sshd after installing openssh-server"; }
+if command -v sshd >/dev/null 2>&1; then
+    SSHD=$(command -v sshd)
+fi
+if [ -z "$SSHD" ]; then
+    for cand in /usr/sbin/sshd /usr/local/sbin/sshd /run/current-system/sw/bin/sshd \
+                /usr/bin/sshd /sbin/sshd; do
+        [ -x "$cand" ] && SSHD="$cand" && break
+    done
+fi
+# LAST RESORT, BECAUSE `/nix/store/<hash>-openssh/bin/sshd` IS A REAL PATH AND `find` FINDS IT.
+if [ -z "$SSHD" ] && command -v find >/dev/null 2>&1; then
+    SSHD=$(find /nix/store -maxdepth 3 -name sshd -type f 2>/dev/null | head -1)
+fi
+[ -n "$SSHD" ] || { say "log tail:"; tail -15 /tmp/easyvm-seed.log 2>/dev/null || true; die "no sshd after installing openssh-server (searched PATH, /usr/sbin, /run/current-system/sw/bin, /nix/store)"; }
+say "sshd: $SSHD"
 
 mkdir -p /etc/ssh/sshd_config.d
 cat >/etc/ssh/sshd_config.d/99-easyvm.conf <<'EOF'
