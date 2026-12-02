@@ -793,7 +793,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
 
     async with budget(PROVE_BUDGET * 5, "prove the disk over ssh") as step:
-        checks: list[tuple[str, str, str]] = [
+        # expected is a str to require, or None for a diagnostic (logged, not asserted)
+        checks: list[tuple[str, str, "str | None"]] = [
             ("uname", "uname -s", "Linux"),
             ("session user", "id -un", user),
             ("hostname", "hostname", hostname),
@@ -833,7 +834,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             ("greeter config files (diagnostic)",
              "echo DIRS:; ls -d /etc/gdm3 /etc/gdm /etc/lightdm /etc/sddm.conf* /etc/greetd /etc/lxdm 2>/dev/null; "
              "echo BINS:; ls -1 /usr/bin/gdm /usr/bin/lightdm /usr/bin/sddm 2>/dev/null; "
-             "echo AUTOLOGIN:; grep -riE 'autologin|^User' /etc/sddm.conf.d /etc/lightdm /etc/gdm3 2>/dev/null", ""),
+             "echo AUTOLOGIN:; grep -riE 'autologin|^User' /etc/sddm.conf.d /etc/lightdm /etc/gdm3 2>/dev/null; true", None),
             ("autologin names " + user,
              "{ grep -i '^AutomaticLogin=' /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null; "
              "grep -i '^autologin-user=' /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf 2>/dev/null; "
@@ -850,6 +851,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             result = await vm.ssh(command, ssh=creds)
             got = result.output.strip()
             step.note("%s -> %r" % (requirement, got[:120]))
+            # = `expected is None` IS A DIAGNOSTIC, NOT A CHECK ===========================
+            # Its output is logged and nothing is asserted: `grep` returns 1 when a pattern does not
+            # match, which made a diagnostic FAIL a leg that was fine (mint, run b66612b: twelve facts
+            # right, and `AUTOLOGIN:` with one non-matching grep turned `result.ok` false). A check
+            # names a string that must be present; a diagnostic only names what to look at.
+            if expected is None:
+                continue
             assert result.ok and expected in got, \
                 "%s is wrong: expected %r in %r" % (requirement, expected, got[:300])
 
