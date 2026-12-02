@@ -624,6 +624,55 @@ done
 # INSTALLED, CONFIGURED, AND THEN ASKED. The three ways a stock sshd refuses a password even with
 # `PasswordAuthentication yes` are: no host keys (it starts and then rejects every client), the drop-in
 # losing to a later `Match` block, and PAM. The first two are checked here.
+
+# = NIXOS IS DECLARATIVE: THERE IS NO `apt install`, AND `systemctl enable sshd` DOES NOTHING =====
+#
+# MEASURED on nixos (runs b66612b and earlier), from `/tmp/l` on the console:
+#
+#     easyvm-seed: sshd unit: inactive  inactive  unknown
+#     easyvm-seed: WARNING: no qemu-guest-agent unit in this tree
+#
+# and there is NO `openssh` install at all: `FAMILY=none` on nixos (no apt/pacman/dnf/zypper/apk), so
+# `install_pkgs` fell through its `*)` branch and returned without doing anything. A nixos system
+# cannot `systemctl enable` a service whose unit does not exist; its programs and services come from
+# `/etc/nixos/configuration.nix` and `nixos-rebuild switch`. That is exactly how this repository's OWN
+# nixos `vm-configure` stage configures the disk (`nixos/steps/vm-configure.py`), so the same mechanism
+# is used here: append the declarations and rebuild.
+#
+# THE BUILD NEEDS THE NETWORK (nixos fetches the openssh derivation), which the DNS phase above has
+# already made work. If the rebuild fails the ssh attempt at the end still says so plainly.
+if [ "$FAMILY" = "none" ] && command -v nixos-rebuild >/dev/null 2>&1; then
+    say "nixos: declaring openssh, hostname and the guest agent in configuration.nix, then rebuilding"
+    CONF=/etc/nixos/configuration.nix
+    if [ -f "$CONF" ]; then
+        # Append a small module-style block; nixos merges repeated attribute definitions in some cases
+        # but `services.openssh.enable` and `networking.hostName` are safest set once. Remove any prior
+        # easyvm block first so a re-run does not stack them.
+        sed -i '/# --- easyvm-seed begin ---/,/# --- easyvm-seed end ---/d' "$CONF" 2>/dev/null || true
+        cat >>"$CONF" <<NIXEOF
+  # --- easyvm-seed begin ---
+  networking.hostName = "$TARGET_HOST";
+  services.openssh.enable = true;
+  services.openssh.settings.PasswordAuthentication = true;
+  services.openssh.settings.PermitRootLogin = "yes";
+  security.sudo.wheelNeedsPassword = false;
+  services.qemuGuest.enable = true;
+  # --- easyvm-seed end ---
+NIXEOF
+        say "nixos: configuration.nix updated ($(grep -c 'easyvm-seed begin' "$CONF") block)"
+        if nixos-rebuild switch >>/tmp/easyvm-seed.log 2>&1; then
+            say "nixos: nixos-rebuild switch succeeded"
+        else
+            say "nixos: nixos-rebuild switch FAILED - see the log; ssh may still be unavailable"
+        fi
+    else
+        say "nixos: no $CONF to edit; falling back to the generic sshd path"
+    fi
+    # `nixos-rebuild switch` STARTS the unit it declared; do not fight it with systemctl enable.
+    say "sshd unit: $(systemctl is-active sshd.service 2>/dev/null || echo unknown) (after nixos-rebuild)"
+fi
+
+# = THE GENERIC PACKAGE INSTALL (a no-op on nixos, which uses nixos-rebuild above) ==================
 install_pkgs openssh-server openssh
 
 # = sshd IS NOT ALWAYS IN /usr/sbin, AND ON NIXOS IT NEVER IS ======================
@@ -781,7 +830,18 @@ fi
 #                    name; it needs dbus, which is why it is allowed to fail
 #   `hostname NAME`  the kernel name directly, the one `hostname` reports - no dbus, no systemd
 #   the file         what the NEXT boot reads
-printf '%s\n' "$TARGET_HOST" >/etc/hostname
+# = `/etc/hostname` IS READ-ONLY ON NIXOS, AND WRITING IT MUST NOT KILL THE SCRIPT ====
+#
+# MEASURED on nixos (run b66612b), read from `/tmp/l` on the console:
+#
+#     /tmp/s: line 784: /etc/hostname: Read-only file system
+#
+# nixos generates `/etc/hostname` from `networking.hostName` and mounts the file read-only; a plain
+# `>` fails and `set -e` ends the seeder there - AFTER sshd was enabled, which is why the leg then
+# looked like "seeded but ssh never came up". So the write is allowed to fail: `hostnamectl` (the
+# systemd front end) sets the running name, and on nixos the FILE is set by the nixos-rebuild in its
+# own branch below.
+printf '%s\n' "$TARGET_HOST" >/etc/hostname 2>/dev/null || true
 hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1 || true
 command -v hostname >/dev/null 2>&1 && hostname "$TARGET_HOST" 2>/dev/null || true
 if [ -f /etc/hosts ]; then
