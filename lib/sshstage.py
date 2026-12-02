@@ -484,7 +484,8 @@ def console_state(text: str) -> str:
     return ""
 
 
-async def _wait_sshd_with_bootstrap_log(vm, step, creds, bootstrap_name: str) -> None:
+async def _wait_sshd_with_bootstrap_log(vm, step, creds, bootstrap_name: str,
+                                        console_path=None) -> None:
     """Wait for sshd by dialling, and every ~30 s print the tail of the log the oneshot uploads.
 
     WHY NOT vm.wait_ssh: it loops internally and prints only its own `waiting for sshd` note, so a
@@ -517,6 +518,21 @@ async def _wait_sshd_with_bootstrap_log(vm, step, creds, bootstrap_name: str) ->
                     say("  " + line)
             if "easyvm-seed: FAILED" in log:
                 raise SystemExit("the bootstrap FAILED (its uploaded log ends):\n%s" % log[-1500:])
+        # THE GUEST'S SERIAL CONSOLE (`-serial file:console.log`) SHOWS WHAT BOOT ITSELF DID - whether
+        # the oneshot even ran, and nixos-rebuild's own output. It is the one view that works while
+        # ssh is down. Print its tail whenever it grows, so a nixos rc.local that never fires (or a
+        # rebuild that fails) is visible from the console, not silent for 25 minutes.
+        if console_path is not None:
+            try:
+                text = await asyncio.to_thread(console_path.read_text, "utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                text = ""
+            if text and len(text) != getattr(_wait_sshd_with_bootstrap_log, "_clen", 0):
+                _wait_sshd_with_bootstrap_log._clen = len(text)
+                say("=== guest serial console, last lines ===")
+                for line in text.splitlines()[-15:]:
+                    if line.strip():
+                        say("  " + line)
         if "no route to host" in dial_err:
             if no_route_since is None:
                 no_route_since = _time.monotonic()
@@ -1016,7 +1032,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # The sshd dial itself is exactly what vm.wait_ssh does (dial with the creds), so this is the
         # same measurement, just with the log alongside it.
         async with budget(ssh_budget, "wait for sshd") as step:
-            await _wait_sshd_with_bootstrap_log(vm, step, creds, bootstrap_name)
+            await _wait_sshd_with_bootstrap_log(vm, step, creds, bootstrap_name,
+                                                work / "console.log")
     else:
         async with budget(ssh_budget, "wait for sshd") as step:
             await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
