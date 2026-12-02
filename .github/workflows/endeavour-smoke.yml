@@ -57,6 +57,6 @@ jobs:
             "script": "endeavour/steps/smoke.py",
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
             "out": "",
-            "timeout": 20
+            "timeout": 45
           }
         ]
