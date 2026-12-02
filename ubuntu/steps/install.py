@@ -409,12 +409,41 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # THE USERNAME BOX REFORMATS AS IT IS TYPED: `vmuser` becomes `vm-user`, because this installer
         # will not accept a name without a separator. That is the installer's rule, not a fault, and
         # the account it creates is `vm-user` - which is what every later ssh must dial.
+        # = THE COORDINATES ARE THE NEW FLUTTER INSTALLER'S, MEASURED FROM ITS OWN VIDEO ==========
+        #
+        # MEASURED from the install recording (artifact linux-ubuntu-install-video, frames t≈160-174,
+        # ubuntu 26.04's Flutter installer) at 1920x1080, the five field centres are:
+        #
+        #     Your name            y 391
+        #     Your computer's name y 443
+        #     Your username        y 495
+        #     Password             y 555
+        #     Confirm password     y 615
+        #
+        # The OLD points were 380/432/485/575/628 - and they were a screen generation out of date: the
+        # password click at 575 MISSED the Password box (555) and the confirm click at 628 missed its
+        # box (615), which the video shows directly - Password got `•••••` but Confirm stayed EMPTY,
+        # the page said "The passwords do not match", and Next stayed grey. A click 20-30 px low lands
+        # on the GAP between fields, which the focus does not accept, so the value is lost.
+        #
+        # AND THE USERNAME: the installer derives it from `Your name` (`VM User` -> `vm-user`) and
+        # REFORMATS a typed separator-free name the same way. The field is CLEARED then typed, so the
+        # account ends up exactly what is typed here - which must be `vmuser` (one word) for the ssh
+        # stage. If the installer still rewrites it, that is a fact to see in the next video, but the
+        # COORDINATES being wrong is proven now and is fixed first.
         for label, point, value in (
-                ("full name", (1139, 380), "VM User"),
-                ("computer name", (1139, 432), "%s-desktop" % user),
-                ("username", (1139, 485), user),
-                ("password", (1100, 575), password),
-                ("confirm password", (1100, 628), password)):
+                # = YOUR NAME IS `vmuser`, NOT `VM User`, ON PURPOSE =====================
+                # The installer DERIVES `Your username` from `Your name`: `VM User` -> `vm-user`
+                # (a space becomes a hyphen). Typing `vmuser` into the username box afterwards was
+                # measured NOT to stick (the video's frame t=171 still showed `vm-user`), so the
+                # account kept the hyphen and the ssh stage's `vmuser` login failed. Setting the
+                # DISPLAY name to `vmuser` (one word, no space) makes the DERIVED username `vmuser`
+                # too - the account name the whole pipeline expects. The display name is cosmetic.
+                ("full name", (1139, 391), user),   # `vmuser`, so the derived username has no hyphen
+                ("computer name", (1139, 443), "%s-desktop" % user),
+                ("username", (1139, 495), user),
+                ("password", (1100, 555), password),
+                ("confirm password", (1100, 615), password)):
             log_step("  account - %s at %r" % (label, point))
             await walk.type_into(vm, point, value)
 
