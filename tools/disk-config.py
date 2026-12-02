@@ -160,8 +160,26 @@ def need(*tools: str) -> None:
 
 def find_root(disk: pathlib.Path) -> str:
     r = _run(["virt-filesystems", "-a", str(disk), "--filesystems", "--long", "--no-title"], capture=True)
+    lines = r.stdout.splitlines()
+    # = A BTRFS ROOT IS A SUBVOLUME, NOT THE WHOLE DEVICE =============================
+    # MEASURED on manjaro/anduinos (CI, run 36366e6): virt-filesystems lists
+    #     /dev/sda2                  btrfs  -  <size>
+    #     btrfsvol:/dev/sda2/@       btrfs  -  -      <- the real root subvolume
+    #     btrfsvol:/dev/sda2/@home   btrfs  -  -      <- not the root
+    # Mounting the whole `/dev/sda2` mounts the DEFAULT subvolume, which on these disks is NOT `@`, so
+    # /etc is missing and the probe finds no init hook. The root subvolume `.../@` (or `@root`/`root`) is
+    # the one whose /etc is the system's. So a btrfs root subvolume is preferred when one is named.
+    for want in ("@", "@root", "root", "@nixos"):
+        for line in lines:
+            parts = line.split()
+            if not parts:
+                continue
+            name = parts[0]
+            if name.startswith("btrfsvol:") and name.endswith("/" + want):
+                print("root filesystem: %s" % name)
+                return name
     best, best_size = None, -1
-    for line in r.stdout.splitlines():
+    for line in lines:
         parts = line.split()
         if not parts:
             continue
