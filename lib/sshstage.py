@@ -1012,10 +1012,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # command, which is the seeder's. What the requirement is about is a document, a download,
             # a shell history or an ssh key that a previous owner left behind.
             ("no user content in /home/" + user,
+             # = `.ssh` IS NOT BLANKET-WHITELISTED: AN EMPTY ONE IS SESSION NOISE, A KEY IS NOT ===
+             # MEASURED (ubuntu, bootstrap-mode CI): the proof found `LEFT:.ssh`. The autologin session
+             # that starts during provisioning creates `~/.ssh` (the desktop's own session does it), so
+             # the DIRECTORY itself is not a previous owner's leftover - but a PRIVATE KEY inside it
+             # would be exactly what this check exists to catch. So `.ssh` is allowed only when it holds
+             # NO private key (id_*/identity), which is what `ls /home/<u>/.ssh/id_* 2>/dev/null` tests.
+             "sshkey=$(ls /home/" + user + "/.ssh/id_* /home/" + user + "/.ssh/identity 2>/dev/null); "
              "n=$(ls -A /home/" + user + " 2>/dev/null "
              "| grep -vxE '\\.cache|\\.config|\\.local|Desktop|Documents|Downloads|Music|"
              "Pictures|Public|Templates|Videos|\\.sudo_as_admin_successful|\\.Xauthority|"
-             "\\.ICEauthority|\\.bash_history|\\.profile|\\.bashrc' | tr '\\n' ' '); "
+             "\\.ICEauthority|\\.bash_history|\\.profile|\\.bashrc|\\.ssh' | tr '\\n' ' '); "
+             "[ -z \"$sshkey\" ] || n=\"$n SSH-PRIVATE-KEY\"; "
              "[ -z \"$n\" ] && echo EMPTY || echo \"LEFT:$n\"", "EMPTY"),
             ("no user content in /root",
              "n=$(ls -A /root 2>/dev/null | tr '\\n' ' '); "
