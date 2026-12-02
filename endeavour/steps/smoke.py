@@ -95,18 +95,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             (work / ("boot-%d.png" % n)).write_bytes(frame.png)
             mean = frame.mean_brightness()
             drawn = mean >= DRAWN_MEAN
-            # A SECOND WITNESS: the serial console. A boot that got as far as the graphical target prints
-            # `Reached target Graphical Interface`/`Started ... Login Manager` - if that is present and
-            # the frame is still black, the desktop RAN but did not draw to virtio-vga.
+            # = THE SECOND WITNESS IS THE FRAMEBUFFER ITSELF, NOT THE SERIAL CONSOLE =========
+            # systemd's boot log goes to the FRAMEBUFFER console (tty0, virtio-vga), NOT to the serial
+            # port - so grepping `console.log` for "graphical"/"login manager" reads the wrong stream and
+            # is always empty. What is actually ON virtio-vga is the FRAME, so it is OCR'd: a drawn
+            # greeter says `Password`/the user name (SDDM) or `login:` (a text getty), and a black screen
+            # says nothing.
             try:
-                text = console.read_text(errors="replace")
-            except FileNotFoundError:
-                text = ""
-            reached_gfx = ("graphical" in text.lower() or "login manager" in text.lower()
-                           or "display manager" in text.lower())
+                seen = (frame.read_text() or "").lower()
+            except Exception:  # noqa: BLE001 - an unreadable frame is just "no text"
+                seen = ""
+            shows_login = ("password" in seen or "passuord" in seen or "login" in seen
+                           or "vm user" in seen or "vmuser" in seen or "umuser" in seen)
             results.append((n, mean, drawn))
-            log_step("boot %d: mean_brightness=%.1f drawn=%s graphical_target_reached=%s"
-                     % (n, mean, drawn, reached_gfx))
+            log_step("boot %d: mean_brightness=%.1f drawn=%s shows_login=%s (frame text %r)"
+                     % (n, mean, drawn, shows_login, seen[-60:].replace("\n", " ")))
         except Exception as e:  # noqa: BLE001 - a boot that fails is a RESULT, not a crash
             results.append((n, -1.0, False))
             log_step("boot %d FAILED: %s" % (n, e))
