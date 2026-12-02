@@ -676,8 +676,23 @@ eff=$("$SSHD" -T 2>/tmp/easyvm-sshd-T.err | grep -E '^(passwordauthentication|us
 efferr=$(cat /tmp/easyvm-sshd-T.err 2>/dev/null)
 say "sshd -T: $(printf '%s' "$eff" | tr '\n' ' ')"
 [ -z "$efferr" ] || say "sshd -T stderr: $(printf '%s' "$efferr" | tr '\n' ' ')"
-printf '%s\n' "$eff" | grep -q '^passwordauthentication yes$' \
-    || die "sshd will NOT accept a password (sshd -T said: '$(printf '%s' "$eff" | tr '\n' ' ')'; stderr: '$(printf '%s' "$efferr" | tr '\n' ' ')')"
+
+# = `sshd -T` IS ADVICE; THE REAL VERDICT IS ssh AT THE END, SO THIS DOES NOT `die` ==========
+#
+# MEASURED on nixos and endeavour (run 9c97f64): the seeder ran the WHOLE of sudo, openssh-server and
+# `sshd -T`, then died at the check below with `sshd will NOT accept a password (sshd -T said: ...;
+# stderr: ...)` - and because it died, sshd was never ENABLED, ssh never started, and the whole leg
+# hung out its budget with no way to see why (the reason was in `/tmp/l`, a file only ssh could read).
+#
+# `sshd -T` can fail for reasons that DO NOT stop sshd serving: an unreadable host key, a `Match` block
+# that needs a network address, a PAM module that a chroot lacks at CONFIG-PARSE time. The stage's own
+# PROOF at the end - a real `ssh -o PreferredAuthentications=password` login - is the ground truth, and
+# it runs AFTER sshd is enabled and started. So a failed `sshd -T` is a WARNING here, not a death: the
+# seeder carries on, enables sshd, and lets the ssh wait decide. If sshd truly will not take a password,
+# the proof fails with a real handshake error, which is a far better message than a config dump.
+if ! printf '%s\n' "$eff" | grep -q '^passwordauthentication yes$'; then
+    say "WARNING: sshd -T did not report passwordauthentication yes; enabling anyway and letting ssh decide"
+fi
 
 # ENABLE AND START. The socket unit is preferred where it exists because it starts on the first
 # connection, before the desktop is ready; the service unit is the fallback.
