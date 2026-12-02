@@ -706,6 +706,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         log_step("wait for the seeder to finish (asked over ssh)")
         retried = 0
         quiet = 0
+        last_text = ""
         while True:
             # A SHORT per-attempt timeout: sshd comes up DURING the seeder, so a refusal is expected
             # for the first minute or two and must not be reported as an error.
@@ -765,7 +766,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # got to `sshd`. The chicken-and-egg is that the FAILURE is in `/tmp/l`, a file only ssh
             # can read, and ssh is precisely what never came up. So after a few silent polls with the
             # prompt back, `/tmp/l` is `cat`-ed ON THE CONSOLE and its tail logged.
-            if quiet >= 3 and console_state(text) in ("shell", "") and "easyvm-seed" not in text.lower():
+            # FIRE ON A FRAME THAT HAS NOT CHANGED, whatever it says: a seeder that is installing
+            # scrolls (its output is tee'd nowhere here, but sudo's own lines move); a seeder that never
+            # started leaves the SAME frame replaying. MEASURED on nixos (run 9a26d8c): four identical
+            # frames across four minutes, no `easyvm-seed` line, and the console-state was neither
+            # `shell` nor `""` because the typed command scrolled the prompt off - so the old gate
+            # never fired. Comparing the last frame is the honest test of "nothing is happening".
+            if quiet >= 3 and "easyvm-seed" not in text.lower() and (text == last_text or console_state(text) in ("shell", "")):
                 quiet = 0
                 await vm.type("tail -5 /tmp/l", gap_ms=320)
                 await vm.key("ret")
@@ -777,6 +784,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                     raise SystemExit("the seeder FAILED (read from the console); its log ends:\n%s"
                                      % (tail or "")[-800:])
             quiet += 1
+            last_text = text
             step.note("seeder working (console: %r)"
                       % (text[-90:].replace("\n", " ") if text else "(nothing readable)"))
             await step.sleep(20)
