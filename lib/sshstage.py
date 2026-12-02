@@ -602,7 +602,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # fresh login. The truth is sshd's answer, not a picture of a console.
         # `current_password` is the account password the console currently has (updated when we have
         # to log in again), so the seeder's sudo answer is always the one that just worked.
-        state = {"pw": pw}
+        state = {"pw": console_password}
 
         async def ensure_shell() -> None:
             """TYPE INTO A SHELL, NOT A `login:` PROMPT - re-logging in if the shell exited.
@@ -649,6 +649,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             login: prompt". The FIRST run takes the password the login already returned; ONLY THE
             RETRY logs in again.
             """
+            state["pw"] = pw
             await say_line("name the seeder's URL", "u=" + fetch_url, 3)
             await say_line("fetch it", "curl -fsSL -o /tmp/s $u", 10)
             await say_line("check the fetch", "wc -c /tmp/s", 4)
