@@ -724,7 +724,50 @@ NIXEOF
         if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
             say "nixos: nixos-rebuild switch succeeded"
         else
-            say "nixos: nixos-rebuild switch FAILED - see the log; ssh may still be unavailable"
+            # = A FAILED REBUILD IS PRINTED TO STDOUT, NOT SWALLOWED ============================
+            # MEASURED on nixos (run 4b505ae): the summary showed `timezone` EMPTY - and the rebuild is
+            # what sets `time.timeZone = "UTC"` - which proves `nixos-rebuild switch` did NOT apply, yet
+            # the log said READY and the host only ever saw `connection refused`. The rebuild's own
+            # reason lived in /tmp/easyvm-seed.log, which the heartbeat never uploads, so it was
+            # invisible. Print its tail to stdout (which IS uploaded) so the cause is named.
+            say "nixos: nixos-rebuild switch FAILED; last lines of its log follow:"
+            tail -25 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
+        fi
+        # = REBUILD-INDEPENDENT sshd, SO A FAILED REBUILD DOES NOT MEAN NO SSH ==================
+        # The sshd BINARY and the host keys exist on the disk already; only the systemd UNIT that runs
+        # it comes from the rebuild. If the rebuild failed (e.g. it cannot fetch the openssh derivation
+        # offline), sshd never starts - the host sees `connection refused`. So a minimal listening sshd
+        # unit is written to /usr/local/lib/systemd/system (which systemd DOES search, proven by the
+        # bootstrap oneshot working from the same directory) and started directly. It is created ONLY
+        # when sshd is not already listening after the rebuild, so a successful rebuild is untouched.
+        if ! ss -tlnp 2>/dev/null | grep -q ':22 '; then
+            say "nixos: sshd is not listening after the rebuild; installing a direct sshd unit"
+            mkdir -p /run/sshd /usr/local/lib/systemd/system
+            cat >/usr/local/lib/systemd/system/easyvm-sshd.service <<'SSHDUNIT'
+[Unit]
+Description=easyvm direct sshd (rebuild-independent)
+After=network.target
+[Service]
+ExecStart=/run/current-system/sw/bin/sshd -D
+ExecReload=/run/current-system/sw/bin/sshd -t
+RuntimeDirectory=sshd
+[Install]
+WantedBy=multi-user.target
+SSHDUNIT
+            # The binary path varies; point ExecStart at the sshd we actually found.
+            ssh-keygen -A >/dev/null 2>&1 || true
+            _sshd=""
+            for _c in "$(command -v sshd 2>/dev/null)" /run/current-system/sw/bin/sshd /usr/sbin/sshd; do
+                [ -n "$_c" ] && [ -x "$_c" ] && _sshd="$_c" && break
+            done
+            [ -n "$_sshd" ] || _sshd=$(find /nix/store -maxdepth 3 -name sshd -type f 2>/dev/null | head -1)
+            [ -n "$_sshd" ] || _sshd=/run/current-system/sw/bin/sshd
+            sed -i "s#/run/current-system/sw/bin/sshd#$_sshd#g" /usr/local/lib/systemd/system/easyvm-sshd.service
+            say "nixos: direct sshd binary = $_sshd"
+            systemctl daemon-reload 2>/dev/null || true
+            systemctl enable --now easyvm-sshd.service 2>/dev/null || true
+            sleep 1
+            say "nixos: direct sshd unit: $(systemctl is-active easyvm-sshd.service 2>/dev/null || echo unknown); :22 listeners: $(ss -tlnp 2>/dev/null | grep -c ':22 ' || echo 0)"
         fi
     else
         say "nixos: no $CONF to edit; falling back to the generic sshd path"
@@ -1189,6 +1232,22 @@ echo "-----------------------------"
 #
 # /run IS DELIBERATELY NOT PERSISTENT: a published disk must not carry a "seeded" marker into its next
 # boot, where it would describe work this boot did not do.
+#
+# = READY MEANS sshd IS ACTUALLY LISTENING, NOT MERELY CONFIGURED =====================
+# MEASURED on nixos (run 4b505ae): the summary said `sshd passwordauthentication=yes` and READY was
+# printed, but nothing listened on :22 (`connection refused` for the host) because `nixos-rebuild
+# switch` had failed and no sshd unit was ever started. A marker that says READY for a guest with no
+# sshd is a lie the host then pays a full budget for. So the LAST check before the marker is that some
+# process REALLY listens on :22; if not, print the listener/unit state and die, so the reason is in the
+# uploaded log instead of a silent timeout.
+_ssh_listeners=$(ss -tln 2>/dev/null | grep -c ':22 ' || echo 0)
+if [ "${_ssh_listeners:-0}" -lt 1 ]; then
+    say "sshd is NOT listening on :22; unit states and rebuild log follow"
+    say "  ssh.service=$(systemctl is-active ssh.service 2>/dev/null || echo n/a) sshd.service=$(systemctl is-active sshd.service 2>/dev/null || echo n/a) easyvm-sshd.service=$(systemctl is-active easyvm-sshd.service 2>/dev/null || echo n/a)"
+    tail -15 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
+    die "no sshd listening on :22 after configuration; a listening daemon is required"
+fi
+say "sshd is listening on :22 ($_ssh_listeners socket(s))"
 mkdir -p /run
 printf '%s %s %s\n' "READY" "$TARGET_USER" "$(cat /etc/hostname 2>/dev/null)" \
     >/run/easyvm-seed-done
