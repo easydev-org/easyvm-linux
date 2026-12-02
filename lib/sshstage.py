@@ -248,7 +248,7 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
         return await asyncio.to_thread(_text, await vm.screenshot())
 
     for password in passwords:
-        for attempt in range(1, 5):
+        for attempt in range(1, 6):
             log_step("log in at the console as %s (try %d)" % (user, attempt))
             # THE SWITCH IS RE-ASSERTED BEFORE EVERY ATTEMPT: the desktop's display manager can keep
             # the VT and answer the keystrokes itself (`Invalid password` is LIGHTDM's sentence).
@@ -320,8 +320,16 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             # typed right after a Return while `login` is still hashing, is the fragile one. So the
             # password waits two seconds after the prompt is seen, then types at 800 ms - slow enough
             # that a six-character secret is five seconds, which this budget affords.
-            await step.sleep(2)
-            await vm.type(password, gap_ms=800)
+            # = 1 s PER CHARACTER AND A 3 s SETTLE: ubuntu's getty is the slowest here =====
+            # MEASURED on ubuntu (run aadbd6d): the name `vmuser` arrived intact EVERY time (six
+            # characters, at 400 ms), but `admin1` was refused repeatedly - so the console is not
+            # corrupting everything, it is corrupting the PASSWORD burst specifically, which is typed
+            # after a Return while `login` hashes. Two seconds was not enough settle and 800 ms not
+            # enough gap on this disk, so it is three and one thousand: a six-character secret is six
+            # seconds, still inside the budget, and the two levers that are known to matter are both
+            # pushed further.
+            await step.sleep(3)
+            await vm.type(password, gap_ms=1000)
             await vm.key("ret")
             await step.sleep(4)
 
