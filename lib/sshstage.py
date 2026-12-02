@@ -946,6 +946,42 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
     async with budget(ssh_budget, "wait for sshd") as step:
         await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
 
+    # = IN BOOTSTRAP MODE, sshd ANSWERING IS NOT "THE BOOTSTRAP FINISHED" ==================
+    #
+    # MEASURED (ubuntu, first bootstrap-mode run): sshd answered ~60 s in - the bootstrap installs
+    # openssh-server EARLY, so the port is open long before the script reaches hostname/locale/autologin
+    # and writes its marker. The proof then ran against a half-configured disk and failed on
+    # `hostname is wrong: expected easyvm-ubuntu in vmuser-desktop` - the hostname step had not run yet.
+    #
+    # SO THE STAGE WAITS FOR THE MARKER THE BOOTSTRAP WRITES LAST (`/run/easyvm-seed-done` = `READY
+    # <user> <host>`), over ssh. That file is the bootstrap's own "I finished every required phase",
+    # and it is a fact on the guest's disk, not a guess from a picture or a port. Only then is the disk
+    # proven - so the thirteen assertions run against a disk that is actually configured.
+    if bootstrap:
+        async with budget(CONFIGURE_BUDGET, "wait for the bootstrap to finish (marker over ssh)") as step:
+            while True:
+                try:
+                    r = await vm.ssh("cat /run/easyvm-seed-done 2>/dev/null", ssh=creds, timeout=20)
+                    marker = (r.output or "").strip()
+                except Exception:  # noqa: BLE001
+                    marker = ""
+                if marker.split()[:1] == ["READY"]:
+                    step.note("the bootstrap's marker says %r" % marker)
+                    break
+                # a FAILED bootstrap writes that too; surface the reason instead of waiting out the budget
+                try:
+                    tail = await vm.ssh("tail -6 /var/log/easyvm-bootstrap.log 2>/dev/null",
+                                        ssh=creds, timeout=20)
+                    if "easyvm-seed: FAILED" in (tail.output or ""):
+                        raise SystemExit("the bootstrap FAILED; its log ends:\n%s"
+                                         % (tail.output or "")[-900:])
+                except SystemExit:
+                    raise
+                except Exception:  # noqa: BLE001
+                    pass
+                step.note("bootstrap still running (marker %r)" % (marker or "(not yet)"))
+                await step.sleep(20)
+
     async with budget(PROVE_BUDGET * 5, "prove the disk over ssh") as step:
         # expected is a str to require, or None for a diagnostic (logged, not asserted)
         checks: list[tuple[str, str, "str | None"]] = [
