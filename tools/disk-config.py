@@ -62,6 +62,18 @@ URL="__URL__"
 LOGURL="$URL.log"
 MARK=/run/easyvm-bootstrap.done
 [ -e "$MARK" ] && exit 0
+# = PROVE THE ONESHOT ITSELF RAN, BEFORE ANY FETCH ==========================================
+# The first thing it does is POST a one-line "started" to the share, so the CI host can tell two
+# very different failures apart: (a) the oneshot never ran at all (rc.local not executed by this
+# init), or (b) it ran but could not fetch the bootstrap (network). Without this, a 25-minute
+# `i/o timeout` looks the same whether the script started or not. It retries ~60 s while the network
+# comes up; if the file appears on the share, the oneshot ran.
+i=0
+while [ $i -lt 30 ]; do
+    echo "easyvm oneshot: started on $(uname -n 2>/dev/null) at $(date -u 2>/dev/null)" \
+        | curl -fsS --data-binary @- "$LOGURL" >/dev/null 2>&1 && break
+    i=$((i+1)); sleep 2
+done
 # wait for the network (the host bridge resolver 172.30.0.1) - up to ~3 minutes
 i=0
 while [ $i -lt 90 ]; do
