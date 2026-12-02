@@ -705,6 +705,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # early and to put something in the log while ssh is not yet up.
         log_step("wait for the seeder to finish (asked over ssh)")
         retried = 0
+        quiet = 0
         while True:
             # A SHORT per-attempt timeout: sshd comes up DURING the seeder, so a refusal is expected
             # for the first minute or two and must not be reported as an error.
@@ -756,6 +757,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                           % (text[-80:].replace("\n", " ") if text else "(nothing readable)"))
                 await configure(await login_now())
                 continue
+            # = IF THE SHELL PROMPT IS BACK AND ssh IS STILL SILENT, THE SEEDER DIED EARLY =====
+            #
+            # MEASURED on nixos and endeavour (run 04cad8e): the seeder command was typed, the shell
+            # prompt came straight back, the console never scrolled - because `>/tmp/l 2>&1` sent the
+            # seeder's output to the file - and ssh never answered, because the seeder died BEFORE it
+            # got to `sshd`. The chicken-and-egg is that the FAILURE is in `/tmp/l`, a file only ssh
+            # can read, and ssh is precisely what never came up. So after a few silent polls with the
+            # prompt back, `/tmp/l` is `cat`-ed ON THE CONSOLE and its tail logged.
+            if quiet >= 3 and console_state(text) in ("shell", "") and "easyvm-seed" not in text.lower():
+                quiet = 0
+                await vm.type("tail -5 /tmp/l", gap_ms=320)
+                await vm.key("ret")
+                await step.sleep(4)
+                tail = await asyncio.to_thread(_text, await vm.screenshot())
+                step.note("seeder log tail (from the console): %r"
+                          % (tail[-400:].replace("\n", " ") if tail else "(nothing readable)"))
+                if "easyvm-seed: FAILED" in (tail or ""):
+                    raise SystemExit("the seeder FAILED (read from the console); its log ends:\n%s"
+                                     % (tail or "")[-800:])
+            quiet += 1
             step.note("seeder working (console: %r)"
                       % (text[-90:].replace("\n", " ") if text else "(nothing readable)"))
             await step.sleep(20)
