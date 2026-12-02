@@ -781,7 +781,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # ONCE, AND ONLY AFTER ~5 MINUTES OF QUIET: nixos-rebuild legitimately runs 8+ minutes with
             # its output in /tmp/l, so a still console is NOT proof of death. Typing while the seeder
             # runs would fill its tty; so this probe fires a single time, late, and never again.
-            if quiet >= 15 and not console_probed and "easyvm-seed" not in text.lower():
+            # SIX POLLS IS ~8 MINUTES (each poll is ~80 s): long enough that a nixos-rebuild is still
+            # legitimately running its output into /tmp/l, short enough to catch a real hang inside the
+            # budget. 15 polls (~20 min) exceeded SSH_BUDGET and the probe never ran at all.
+            if quiet >= 6 and not console_probed and "easyvm-seed" not in text.lower():
                 quiet = 0
                 console_probed = True
                 await vm.type("tail -5 /tmp/l", gap_ms=320)
