@@ -787,7 +787,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             if quiet >= 6 and not console_probed and "easyvm-seed" not in text.lower():
                 quiet = 0
                 console_probed = True
-                await vm.type("tail -5 /tmp/l", gap_ms=320)
+                await vm.type("grep -a sshd /tmp/l; tail -3 /tmp/l", gap_ms=320)
                 await vm.key("ret")
                 await step.sleep(4)
                 tail = await asyncio.to_thread(_text, await vm.screenshot())
@@ -796,6 +796,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                 if "easyvm-seed: FAILED" in (tail or ""):
                     raise SystemExit("the seeder FAILED (read from the console); its log ends:\n%s"
                                      % (tail or "")[-800:])
+                # = READY ON THE CONSOLE IS READY, EVEN IF ssh IS STILL SILENT ==========
+                #
+                # MEASURED on nixos (run c6c27e9): `/tmp/l` read `easyvm-seed: READY` on the console,
+                # but the stage kept polling for the marker OVER SSH - which was not answering - and
+                # would sit out the whole CONFIGURE_BUDGET despite the seeder having finished. The
+                # marker is a fact on the guest's disk; that it is normally read over ssh does not
+                # make a console-side READY a different fact. So READY here ends the wait and the
+                # PROOF runs, which tries ssh for real and reports the true connection error if any.
+                if "easyvm-seed: ready" in (tail or "").lower() or "easyvm-seed: READY" in (tail or ""):
+                    step.note("the seeder's log is READY on the console (ssh was silent)")
+                    break
             quiet += 1
             last_text = text
             step.note("seeder working (console: %r)"
