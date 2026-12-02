@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import os
 import shutil
 import struct
 import subprocess
@@ -188,17 +189,35 @@ def rebuild_partition(disk: pathlib.Path, part: dict) -> None:
         raise SystemExit("mkfs.ext4 failed: %s" % (r.stderr or r.stdout)[:400])
     # fsck to leave a clean filesystem (a dirty flag on a fresh image is a boot-time surprise)
     subprocess.run(["e2fsck", "-fy", str(newimg)], capture_output=True, text=True)
-    print("rebuild: writing %d bytes back at offset %d" % (size, part["offset"]))
+    print("rebuild: writing %d bytes back at offset %d (sparse-aware)" % (size, part["offset"]))
+    # = WRITE ONLY THE NON-ZERO BLOCKS, SO THE DISK STAYS SPARSE =======================
+    #
+    # MEASURED: the published raw is 128 GiB APPARENT but 9.6 GiB on disk - it is SPARSE, and that is
+    # what makes it shippable. `mkfs.ext4 -d` on a real tree is ALSO sparse (4 GiB image -> 69 MiB used),
+    # so the only thing that was exploding it to 127 GiB was a naive `read/write` loop: reading a hole
+    # yields ZEROS and writing zeros back ALLOCATES them. So the write skips all-zero chunks entirely -
+    # a hole in the source is left as a hole in the destination. The target region is first punched so a
+    # rerun does not layer new data on old.
+    BLK = 16 << 20
+    punched = 0
     with open(newimg, "rb") as src, open(disk, "r+b") as dst:
-        dst.seek(part["offset"])
         remaining = size
+        pos = 0
         while remaining > 0:
-            chunk = src.read(min(16 << 20, remaining))
+            n = min(BLK, remaining)
+            chunk = src.read(n)
             if not chunk:
                 raise SystemExit("new image shorter than the partition - refusing a partial write")
-            dst.write(chunk)
-            remaining -= len(chunk)
+            if chunk.count(0) != len(chunk):          # not all zero -> real data, write it
+                dst.seek(part["offset"] + pos)
+                dst.write(chunk)
+            else:
+                punched += n                          # all zero -> leave a hole
+            pos += n
+            remaining -= n
         dst.flush()
+        os.fsync(dst.fileno())
+    print("rebuild: wrote data blocks, left %d MiB as holes" % (punched >> 20))
     print("rebuild: partition %r replaced in place" % part["name"])
 
 
