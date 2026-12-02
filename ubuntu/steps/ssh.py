@@ -84,10 +84,15 @@ OUT = "linux-ubuntu-ssh.raw"
 # bootstrap.sh and runs it as root), so the stage does NOT log in at a console or type a seeder - it
 # boots, waits for sshd, and proves. Set False to fall back to the console/OCR path.
 BOOTSTRAP = True
+# THE NAME THE ONESHOT PUBLISHED THIS LEG'S BOOTSTRAP UNDER in the daemon's share (`<leg>-bootstrap.sh`,
+# see .github/workflows/ubuntu-ssh.yml). The stage reads `<name>.log` back from the same share when the
+# bootstrap fails before sshd comes up (nixos), so its reason is visible instead of only a timeout.
+BOOTSTRAP_NAME = "ubuntu-bootstrap.sh"
 
 
 async def run(vm, work: pathlib.Path) -> None:
-    await run_stage(vm, work, BOOT_ARGS, HOSTNAME, OUT, bootstrap=BOOTSTRAP)
+    await run_stage(vm, work, BOOT_ARGS, HOSTNAME, OUT, bootstrap=BOOTSTRAP,
+                    bootstrap_name=BOOTSTRAP_NAME)
 
 
 if __name__ == "__main__":

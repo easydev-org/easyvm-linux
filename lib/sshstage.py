@@ -93,6 +93,23 @@ CONSOLE_MAX_BRIGHTNESS = 90
 CONSOLE_MIN_INK = 0.0002      # the fraction of the frame that is a lit glyph
 
 
+def fetch_share(daemon: str, name: str) -> str:
+    """GET a file the guest pushed into the daemon's share (e.g. `<leg>-bootstrap.sh.log`). Returns
+    "" when it is not there yet. A bootstrap that cannot bring sshd up (nixos) still POSTs its log
+    back here, so the CI host can show WHY instead of just timing out.
+
+    MEASURED (nixos, run 20323ed): sshd never answered for 1500 s (`i/o timeout` = a firewall DROP),
+    and the guest's own /var/log/easyvm-bootstrap.log was unreadable because ssh was down. The oneshot
+    now uploads the log to this share while it runs, and this reads it back.
+    """
+    url = "%s/shared/%s" % (daemon.rstrip("/"), urllib.parse.quote(name))
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return r.read().decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def put_share(daemon: str, name: str, body: bytes) -> str:
     """PUT a file in the daemon's share; return the URL a GUEST fetches it from.
 
@@ -468,7 +485,7 @@ def console_state(text: str) -> str:
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostname: str,
-              out_name: str, bootstrap: bool = False) -> None:
+              out_name: str, bootstrap: bool = False, bootstrap_name: str = "") -> None:
     disk = work / "disk.raw"
     if not disk.exists():
         raise SystemExit("no disk at %s - the pull step must have unpacked it from the tag" % disk)
@@ -943,8 +960,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
     # the 5-minute SSH budget: the oneshot is still running `apt-get install openssh-server` while the
     # console path would have been typing. In console mode sshd is already there after the seeder.
     ssh_budget = CONFIGURE_BUDGET if bootstrap else SSH_BUDGET
-    async with budget(ssh_budget, "wait for sshd") as step:
-        await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
+    try:
+        async with budget(ssh_budget, "wait for sshd") as step:
+            await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
+    except Exception:
+        # = A BOOTSTRAP THAT NEVER BROUGHT sshd UP STILL UPLOADED ITS LOG ===================
+        # MEASURED on nixos (run 20323ed): sshd never answered for 1500 s (`i/o timeout` = a firewall
+        # DROP), and the guest's own /var/log/easyvm-bootstrap.log was unreadable because ssh was
+        # down. The oneshot now POSTs that log to `<bootstrap>.log` on the daemon's share WHILE it
+        # runs, so on a timeout we read it back and print WHY the bootstrap did not finish, instead
+        # of only ever showing the ssh dial error. Re-raised afterwards so the real failure stands.
+        if bootstrap and bootstrap_name:
+            log = await asyncio.to_thread(fetch_share, vm.base, bootstrap_name + ".log")
+            if log.strip():
+                say("=== the bootstrap's own log (uploaded to the share), last 60 lines ===")
+                for line in log.splitlines()[-60:]:
+                    say("  " + line)
+            else:
+                say("(the bootstrap uploaded no log; the guest may not have reached the network)")
+        raise
 
     # = IN BOOTSTRAP MODE, sshd ANSWERING IS NOT "THE BOOTSTRAP FINISHED" ==================
     #

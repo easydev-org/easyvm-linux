@@ -53,6 +53,13 @@ ONESHOT = r"""#!/bin/sh
 # easyvm bootstrap oneshot: fetch easyvm-bootstrap.sh from the host share and run it as root, once.
 set -u
 URL="__URL__"
+# THE LOG IS PUSHED BACK TO THE SHARE WHILE THE BOOTSTRAP RUNS, because on a disk whose bootstrap
+# FAILS to bring sshd up (nixos, when nixos-rebuild fails) the guest is unreachable and its own
+# /var/log/easyvm-bootstrap.log cannot be read at all. POSTing the log to `<URL>.log` on the same
+# share the script was fetched from means the CI host can read it back at http://.../shared/... .log
+# no matter what the guest's ssh does. The POST is the SAME endpoint the disk-config step already uses
+# to publish the bootstrap (daemon:8080/shared/<name>), so nothing new is required of the daemon.
+LOGURL="$URL.log"
 MARK=/run/easyvm-bootstrap.done
 [ -e "$MARK" ] && exit 0
 # wait for the network (the host bridge resolver 172.30.0.1) - up to ~3 minutes
@@ -64,10 +71,20 @@ while [ $i -lt 90 ]; do
 done
 [ -s /tmp/easyvm-bootstrap.sh ] || { echo "easyvm-bootstrap: could not fetch $URL" >&2; exit 1; }
 chmod +x /tmp/easyvm-bootstrap.sh
-# fetch first (done above), then run with its own PATH; output to the console AND a log
 mkdir -p /var/log
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh /tmp/easyvm-bootstrap.sh 2>&1 | tee /var/log/easyvm-bootstrap.log
-rc=$?
+LOG=/var/log/easyvm-bootstrap.log
+: >"$LOG"
+# RUN IT IN THE BACKGROUND SO A HEARTBEAT CAN UPLOAD THE LOG WHILE IT WORKS. `tee -a` to the console
+# keeps the on-screen progress that the recording captures; the file is what the heartbeat sends.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh /tmp/easyvm-bootstrap.sh 2>&1 | tee -a "$LOG" &
+child=$!
+while kill -0 "$child" 2>/dev/null; do
+    curl -fsS --data-binary @"$LOG" "$LOGURL" >/dev/null 2>&1 || true
+    sleep 15
+done
+wait "$child"; rc=$?
+# FINAL UPLOAD, after the run has finished (or died), so the last lines are always on the share.
+curl -fsS --data-binary @"$LOG" "$LOGURL" >/dev/null 2>&1 || true
 touch "$MARK"
 exit $rc
 """
