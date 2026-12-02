@@ -62,6 +62,9 @@ jobs:
             "publish": "linux-nixos-ssh",
             "bootstrap": "nixos-bootstrap.sh",
             "bootstrap_src": "nixos/bootstrap.sh",
+            "configuration": "nixos-configuration.nix",
+            "configuration_src": "nixos/easyvm-configuration.nix",
+            "configuration_hostname": "easyvm-nixos",
             "timeout": 60
           }
         ]

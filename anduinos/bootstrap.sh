@@ -686,49 +686,32 @@ if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ]; then
     say "nixos: declaring openssh, hostname and the guest agent in configuration.nix, then rebuilding"
     CONF=/etc/nixos/configuration.nix
     if [ -f "$CONF" ]; then
-        # Append a small module-style block; nixos merges repeated attribute definitions in some cases
-        # but `services.openssh.enable` and `networking.hostName` are safest set once. Remove any prior
-        # easyvm block first so a re-run does not stack them.
-        sed -i '/# --- easyvm-seed begin ---/,/# --- easyvm-seed end ---/d' "$CONF" 2>/dev/null || true
-        # = THE BLOCK MUST GO INSIDE THE TOP-LEVEL ATTRSET, NOT AFTER IT ==================
-        # MEASURED on nixos (run 93c99f4): appending with `cat >>` put the attributes AFTER the file's
-        # final `}`, i.e. at Nix top level, which is a syntax error:
-        #     error: syntax error, unexpected '=', expecting end of file
-        #     at /etc/nixos/configuration.nix:138:23:  networking.hostName = "easyvm-nixos";
-        # A Calamares nixos configuration.nix is `{ config, pkgs, ... }: { ... }` and ends with `}`.
-        # So the block is INSERTED BEFORE THE LAST LINE THAT IS EXACTLY `}` (the attrset's close), which
-        # keeps it a top-level attribute inside the attrset no matter how many braces precede it.
-        _block=$(cat <<NIXEOF
-  # --- easyvm-seed begin ---
-  networking.hostName = "$TARGET_HOST";
-  networking.nameservers = [ "$BRIDGE_DNS" ];
-  time.timeZone = "UTC";
-  i18n.defaultLocale = "en_US.UTF-8";
-  i18n.extraLocaleSettings = { LC_ALL = "en_US.UTF-8"; };
-  console.keyMap = "us";
-  services.openssh.enable = true;
-  services.openssh.startWhenNeeded = false;
-  services.openssh.settings.PasswordAuthentication = true;
-  services.openssh.settings.PermitRootLogin = "yes";
-  networking.firewall.enable = false;
-  security.sudo.wheelNeedsPassword = false;
-  services.qemuGuest.enable = true;
-  # --- easyvm-seed end ---
-NIXEOF
-)
-        # Find the number of the LAST line that is exactly `}` and insert the block just before it.
-        _lastclose=$(grep -n '^}' "$CONF" | tail -1 | cut -d: -f1)
-        if [ -n "$_lastclose" ]; then
-            awk -v n="$_lastclose" -v blk="$_block" '
-                NR==n { print blk }
-                { print }
-            ' "$CONF" >"$CONF.new" && mv "$CONF.new" "$CONF"
-        else
-            # No bare `}` line to anchor on: fall back to appending (better than doing nothing) and say so.
-            printf '%s\n' "$_block" >>"$CONF"
-            say "nixos: WARNING no closing brace line found; appended block at end (may not be valid)"
+        # = THE COMPLETE configuration.nix IS DOWNLOADED AND PUT IN PLACE, NOT SPLICED IN SHELL ======
+        # MEASURED on nixos across runs 93c99f4 / 7b6f6d3: appending attributes after the attrset was a
+        # syntax error, and inserting them before the final `}` conflicted with the Calamares base file's
+        # own `networking.hostName = "nixos";` (`attribute 'networking.hostName' already defined`). Hand-
+        # splicing a nix file in shell is fragile. So, as directed, the COMPLETE replacement file is
+        # served from the daemon share as `<leg>-configuration.nix`; here it is DOWNLOADED and copied over
+        # /etc/nixos/configuration.nix. The ORIGINAL is first moved to configuration.base.nix, and the
+        # downloaded file `imports = [ ./configuration.base.nix ]` with `lib.mkForce` on the few options
+        # we own - so the boot loader, filesystems and all Calamares decisions are preserved AND there is
+        # no duplicate-definition conflict.
+        if [ -f /etc/nixos/configuration.nix ] && [ ! -f /etc/nixos/configuration.base.nix ]; then
+            cp -f /etc/nixos/configuration.nix /etc/nixos/configuration.base.nix 2>/dev/null || true
         fi
-        say "nixos: configuration.nix updated ($(grep -c 'easyvm-seed begin' "$CONF") block)"
+        _cfg_tmp=/tmp/easyvm-configuration.nix
+        rm -f "$_cfg_tmp"
+        _ci=0
+        while [ "$_ci" -lt 30 ]; do
+            if curl -fsS -o "$_cfg_tmp" "http://172.30.0.1:8080/shared/anduinos-configuration.nix" 2>/dev/null && [ -s "$_cfg_tmp" ]; then break; fi
+            _ci=$((_ci+1)); sleep 2
+        done
+        if [ -s "$_cfg_tmp" ]; then
+            cp -f "$_cfg_tmp" /etc/nixos/configuration.nix
+            say "nixos: configuration.nix REPLACED from share ($(wc -l <"$_cfg_tmp") lines); base kept as configuration.base.nix"
+        else
+            say "nixos: could not download the configuration from http://172.30.0.1:8080/shared/anduinos-configuration.nix; keeping the base file"
+        fi
         # nixos-rebuild itself shells out to `nix`, so the profile bin dir must be on PATH.
         export PATH="/run/current-system/sw/bin:$PATH"
         # = THE REBUILD NEEDS THE NETWORK, SO DNS IS FORCED AND PROVEN BEFORE IT RUNS =========

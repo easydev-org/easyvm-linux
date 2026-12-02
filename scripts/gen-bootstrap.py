@@ -79,6 +79,12 @@ def render(leg: str, host: str) -> str:
     # leave it (it only fills a default when empty). Drop the argument-usage comment at the very top.
     src = src.replace("sh seed.sh [password] [user] [hostname]",
                       "sh bootstrap.sh        (no arguments; this leg's values are built in)")
+    # The URL of this leg's COMPLETE configuration.nix, published to the share by the disk-config step
+    # as `<leg>-configuration.nix`. nixos downloads it and copies it over /etc/nixos/configuration.nix
+    # (the base Calamares file is first moved to configuration.base.nix, which the downloaded file
+    # imports). Only nixos uses it; the other legs ignore the token.
+    src = src.replace("__CONFIG_URL__",
+                      "http://172.30.0.1:8080/shared/%s-configuration.nix" % leg)
     # Replace the template's own shebang/lead comment block with the per-leg header.
     if src.startswith("#!/bin/sh"):
         first_nl = 0
