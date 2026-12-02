@@ -134,6 +134,13 @@ def find_root(disk: pathlib.Path) -> str:
 
 LOCALD = "#!/bin/sh\n/usr/local/bin/easyvm-bootstrap\n"
 
+# A COMPLETE rc.local, for a disk whose /etc/systemd/system CANNOT be written (nixos: it is a symlink
+# into the read-only /nix/store). systemd's built-in `systemd-rc-local-generator` runs an EXECUTABLE
+# /etc/rc.local at boot WITHOUT any unit in /etc/systemd/system - it writes its own transient unit into
+# /run/systemd/generator - so an executable rc.local is a boot hook that works on nixos where a unit file
+# cannot be placed. `exit 0` keeps the generator's contract (rc.local must end with exit 0 for rc-local).
+RCLOCAL = "#!/bin/sh\n/usr/local/bin/easyvm-bootstrap\nexit 0\n"
+
 
 def _fish(disk: pathlib.Path, root: str, cmds: list[str]) -> subprocess.CompletedProcess:
     """Run guestfish with the commands on STDIN, one per line (its native, argv-independent form)."""
@@ -174,6 +181,8 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
         unit.write_text(SYSTEMD_UNIT)
         locald = tmp / "easyvm-bootstrap.start"
         locald.write_text(LOCALD)
+        rclocal = tmp / "rc.local"
+        rclocal.write_text(RCLOCAL)
 
         # = WHICH INIT THIS DISK USES IS ANSWERED BY ASKING IT, NOT BY GUESSING =====================
         # `exists` prints `true`/`false`. The probes do TWO jobs:
@@ -231,24 +240,37 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             "upload %s /usr/local/bin/easyvm-bootstrap" % oneshot,
             "chmod 0755 /usr/local/bin/easyvm-bootstrap",
         ]
-        if systemd_exists:
+        installed = False
+        if systemd_exists and wants_usable:
+            # THE NORMAL CASE (eleven legs): a writable /etc/systemd/system, so install a real unit.
             cmds.append("upload %s /etc/systemd/system/easyvm-bootstrap.service" % unit)
-            wants = "/etc/systemd/system/multi-user.target.wants"
-            if not wants_usable:
-                # `-rm` (leading dash) ignores a missing path; then MAKE the directory real, so the
-                # link below lands in a directory that really exists instead of through a dead symlink.
-                cmds.append("-rm " + wants)
-                cmds.append("mkdir-p " + wants)
             cmds.append("ln-sf /etc/systemd/system/easyvm-bootstrap.service "
-                        + wants + "/easyvm-bootstrap.service")
-        if openrc_exists:
+                        "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service")
+            installed = True
+        elif systemd_exists and not wants_usable:
+            # = NIXOS: /etc/systemd/system IS A READ-ONLY SYMLINK INTO /nix/store ====================
+            # MEASURED in CI (nixos, runs 21c7714 and 992ae5c): `/etc/systemd/system` is a symlink to
+            # `/etc/static/systemd/system` (the read-only store), so a unit file cannot be placed there
+            # and `ln` into its .wants fails with `No such file or directory`. systemd's own
+            # `systemd-rc-local-generator` runs an EXECUTABLE /etc/rc.local at boot WITHOUT a unit in
+            # /etc/systemd/system - so that is the hook used here. /etc itself is a real directory on
+            # nixos, so /etc/rc.local is writable (only specific files are store symlinks).
+            if rclocal_exists:
+                cmds.append("write-append /etc/rc.local /usr/local/bin/easyvm-bootstrap\n")
+            else:
+                cmds.append("upload %s /etc/rc.local" % rclocal)
+                cmds.append("chmod 0755 /etc/rc.local")
+            installed = True
+        elif openrc_exists:
             cmds += [
                 "upload %s /etc/local.d/easyvm-bootstrap.start" % locald,
                 "chmod 0755 /etc/local.d/easyvm-bootstrap.start",
             ]
-        if rclocal_exists:
+            installed = True
+        elif rclocal_exists:
             cmds.append("write-append /etc/rc.local /usr/local/bin/easyvm-bootstrap\n")
-        if not (systemd_exists or openrc_exists or rclocal_exists):
+            installed = True
+        if not installed:
             raise SystemExit(
                 "no init hook found (no /etc/systemd/system, /etc/local.d or /etc/rc.local); "
                 "refusing to publish a disk whose oneshot would never run")
