@@ -212,13 +212,15 @@ def main() -> int:
         #
         # The install script is uploaded and run with `sh` (guestfish's `command` runs a binary in the
         # guest); `--rw` mounts read-write; `-m` is the root we pass, not something discovered.
-        gf = ["guestfish", "--rw", "-a", str(disk), "-m", root]
-        cmds = [
-            "upload %s /tmp/easyvm-install.sh" % path,
-            "command 'sh /tmp/easyvm-install.sh'",
-            "rm /tmp/easyvm-install.sh",
-        ]
-        r = subprocess.run(gf + cmds, capture_output=False, text=True, env=env)
+        # guestfish takes its commands as a sequence of argv words separated by a LITERAL `:` word.
+        # MEASURED: passing the commands as bare consecutive argv words (no `:`) gives
+        # `upload ...: unknown command` and it does nothing. The documented form is
+        #     guestfish --rw -a disk.img -m /dev/sda1 : cmd1 : cmd2
+        gf = ["guestfish", "--rw", "-a", str(disk), "-m", root,
+              "upload %s /tmp/easyvm-install.sh" % path, ":",
+              "command sh /tmp/easyvm-install.sh", ":",
+              "rm /tmp/easyvm-install.sh"]
+        r = subprocess.run(gf, capture_output=False, text=True, env=env)
         if r.returncode != 0:
             raise SystemExit("guestfish failed (%d); the disk was NOT modified" % r.returncode)
     finally:
