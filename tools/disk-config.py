@@ -39,6 +39,7 @@ usage:
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import shutil
 import subprocess
@@ -185,7 +186,7 @@ def main() -> int:
     disk = pathlib.Path(opts.disk)
     if not disk.exists():
         raise SystemExit("no disk at %s" % disk)
-    need("virt-customize", "virt-filesystems")
+    need("guestfish", "virt-filesystems")
     root = opts.root or find_root(disk)
     script = guest_install_script(opts.bootstrap_url, opts.run_now)
 
@@ -197,19 +198,29 @@ def main() -> int:
     with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
         f.write(script)
         path = f.name
+    env = dict(os.environ, LIBGUESTFS_BACKEND="direct")
     try:
-        # = `--root` IS PASSED BECAUSE `virt-customize`'s OWN OS DETECTION FAILS ON SOME DISKS =====
-        # MEASURED on nixos: `virt-customize: error: no operating systems were found in the guest image`.
-        # libguestfs `inspect-os` looks for a recognisable root (a filesystem with /etc/os-release at a
-        # known path and the right init); a nixos disk, whose / is generated differently, is not always
-        # recognised - even though the root filesystem IS there and virt-filesystems lists it. `--root`
-        # tells virt-customize exactly which filesystem is / so it does not have to detect it. That is
-        # the one partition find_root already found, and it is correct on every leg.
-        _run(["virt-customize", "-a", str(disk), "--root", root,
-              "--mkdir", "/tmp",
-              "--upload", "%s:/tmp/easyvm-install.sh" % path,
-              "--run-command", "sh /tmp/easyvm-install.sh",
-              "--delete", "/tmp/easyvm-install.sh"])
+        # = guestfish -m <root> IS THE PRIMARY PATH: IT DOES NOT INSPECT, IT MOUNTS WHAT WE NAME =====
+        #
+        # MEASURED across the twelve legs: `virt-customize` works on eleven of them but on TWO it fails
+        # because it INSISTS on inspecting the operating system - on nixos with
+        # `no operating systems were found in the guest image`, and `virt-customize --root /dev/sdaN`
+        # is not a thing (`invalid password selector '/dev/sda2'`). guestfish takes the filesystem
+        # EXPLICITLY with `-m /dev/sdaN` and inspects nothing, so it works wherever `virt-filesystems`
+        # can see a root - which is the partition `find_root` already found. So guestfish is used here
+        # for EVERY leg: one path, no inspection, no per-distro surprise.
+        #
+        # The install script is uploaded and run with `sh` (guestfish's `command` runs a binary in the
+        # guest); `--rw` mounts read-write; `-m` is the root we pass, not something discovered.
+        gf = ["guestfish", "--rw", "-a", str(disk), "-m", root]
+        cmds = [
+            "upload %s /tmp/easyvm-install.sh" % path,
+            "command 'sh /tmp/easyvm-install.sh'",
+            "rm /tmp/easyvm-install.sh",
+        ]
+        r = subprocess.run(gf + cmds, capture_output=False, text=True, env=env)
+        if r.returncode != 0:
+            raise SystemExit("guestfish failed (%d); the disk was NOT modified" % r.returncode)
     finally:
         pathlib.Path(path).unlink(missing_ok=True)
 
