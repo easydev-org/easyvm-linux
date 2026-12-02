@@ -53,7 +53,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from easyvm import SSH
+from easyvm import SSH, EasyVMError
 from easyvm.asyncvm import AsyncEasyVM, budget
 from easyvm.progress import say, step as log_step
 
@@ -482,6 +482,52 @@ def console_state(text: str) -> str:
         if body in ("$", "#", "~$", "~#") or (body.endswith(("$", "#")) and "@" in body):
             return "shell"
     return ""
+
+
+async def _wait_sshd_with_bootstrap_log(vm, step, creds, bootstrap_name: str) -> None:
+    """Wait for sshd by dialling, and every ~30 s print the tail of the log the oneshot uploads.
+
+    WHY NOT vm.wait_ssh: it loops internally and prints only its own `waiting for sshd` note, so a
+    failing bootstrap (nixos rebuild never opening the firewall: `i/o timeout` from poll one) costs the
+    whole budget to explain. Here each iteration also GETs `<bootstrap>.log` from the share and prints
+    its last lines, so the failure reason is visible immediately. The sshd test is the same dial.
+    """
+    import time as _time
+    no_route_since = None
+    shown = ""          # the log prefix already printed, so each poll prints only NEW lines
+    while True:
+        dial_err = ""
+        try:
+            probe = await vm.ssh("true", ssh=creds, timeout=15)
+            if probe.ok:
+                step.note("sshd answered")
+                return
+            note = "dial status=%r" % probe.status
+        except Exception as e:  # noqa: BLE001 - not up yet is expected
+            dial_err = str(e)
+            note = "dial: %s" % dial_err[:100]
+        # THE BOOTSTRAP'S OWN LOG, as it grows on the share.
+        log = await asyncio.to_thread(fetch_share, vm.base, bootstrap_name + ".log")
+        if log and log != shown:
+            changed = log[len(shown):] if log.startswith(shown) else log
+            shown = log
+            say("=== bootstrap log (uploaded), new lines ===")
+            for line in changed.splitlines()[-12:]:
+                if line.strip():
+                    say("  " + line)
+            if "easyvm-seed: FAILED" in log:
+                raise SystemExit("the bootstrap FAILED (its uploaded log ends):\n%s" % log[-1500:])
+        if "no route to host" in dial_err:
+            if no_route_since is None:
+                no_route_since = _time.monotonic()
+            elif _time.monotonic() - no_route_since >= NETWORK_GRACE:
+                raise EasyVMError(
+                    "the guest has no network: every dial answered `no route to host` for %d s - the "
+                    "tap is absent, not a slow sshd." % NETWORK_GRACE)
+        else:
+            no_route_since = None
+        step.note("waiting for sshd (%s)" % note)
+        await step.sleep(15)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostname: str,
@@ -960,25 +1006,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
     # the 5-minute SSH budget: the oneshot is still running `apt-get install openssh-server` while the
     # console path would have been typing. In console mode sshd is already there after the seeder.
     ssh_budget = CONFIGURE_BUDGET if bootstrap else SSH_BUDGET
-    try:
+    if bootstrap and bootstrap_name:
+        # = WAIT FOR sshd, BUT ALSO SHOW THE BOOTSTRAP'S OWN UPLOADED LOG AS IT GROWS ==========
+        # The oneshot POSTs the bootstrap's log to `<bootstrap>.log` on the daemon's share while it
+        # runs. In bootstrap mode we do our OWN wait here (rather than vm.wait_ssh's opaque loop) so
+        # that, every ~30 s, we print the last few lines of that log. A bootstrap that is failing on
+        # nixos - `i/o timeout` from the very first poll means nixos-rebuild never opened the firewall -
+        # then shows its reason within a minute instead of only after the whole 25-minute budget.
+        # The sshd dial itself is exactly what vm.wait_ssh does (dial with the creds), so this is the
+        # same measurement, just with the log alongside it.
+        async with budget(ssh_budget, "wait for sshd") as step:
+            await _wait_sshd_with_bootstrap_log(vm, step, creds, bootstrap_name)
+    else:
         async with budget(ssh_budget, "wait for sshd") as step:
             await vm.wait_ssh(step, ssh=creds, no_route_grace=NETWORK_GRACE)
-    except Exception:
-        # = A BOOTSTRAP THAT NEVER BROUGHT sshd UP STILL UPLOADED ITS LOG ===================
-        # MEASURED on nixos (run 20323ed): sshd never answered for 1500 s (`i/o timeout` = a firewall
-        # DROP), and the guest's own /var/log/easyvm-bootstrap.log was unreadable because ssh was
-        # down. The oneshot now POSTs that log to `<bootstrap>.log` on the daemon's share WHILE it
-        # runs, so on a timeout we read it back and print WHY the bootstrap did not finish, instead
-        # of only ever showing the ssh dial error. Re-raised afterwards so the real failure stands.
-        if bootstrap and bootstrap_name:
-            log = await asyncio.to_thread(fetch_share, vm.base, bootstrap_name + ".log")
-            if log.strip():
-                say("=== the bootstrap's own log (uploaded to the share), last 60 lines ===")
-                for line in log.splitlines()[-60:]:
-                    say("  " + line)
-            else:
-                say("(the bootstrap uploaded no log; the guest may not have reached the network)")
-        raise
 
     # = IN BOOTSTRAP MODE, sshd ANSWERING IS NOT "THE BOOTSTRAP FINISHED" ==================
     #
