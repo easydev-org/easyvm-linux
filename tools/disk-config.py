@@ -206,6 +206,8 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             "is-symlink /etc/systemd/system/multi-user.target.wants",
             "exists /etc/local.d",
             "exists /etc/rc.local",
+            "is-symlink /etc/rc.local",
+            "is-dir /etc/rc.local",
         ])
         # A SECOND, DIAGNOSTIC-ONLY pass that names WHERE the systemd directories point, so a failure
         # here is aimed rather than guessed (printed to the CI log; nothing is asserted on it).
@@ -229,6 +231,12 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
         wants_is_symlink = ans(3) == "true"
         openrc_exists = ans(4) == "true"
         rclocal_exists = ans(5) == "true"
+        rclocal_is_symlink = ans(6) == "true"
+        rclocal_is_dir = ans(7) == "true"
+        # rc.local is USABLE (we can put a script in it) when it is a plain file or absent - NOT when it
+        # is a symlink (into the read-only store, as nixos would have if rc-local were declared) nor a
+        # directory. An unusable rc.local is replaced by a real file.
+        rclocal_usable = (not rclocal_is_symlink) and (not rclocal_is_dir)
         # A REAL, writable directory is `is-dir true` AND `is-symlink false`. Anything else (a dangling
         # symlink, a symlink into the read-only store, or nothing) is replaced by a real directory.
         wants_usable = wants_is_dir and not wants_is_symlink
@@ -255,9 +263,12 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             # `systemd-rc-local-generator` runs an EXECUTABLE /etc/rc.local at boot WITHOUT a unit in
             # /etc/systemd/system - so that is the hook used here. /etc itself is a real directory on
             # nixos, so /etc/rc.local is writable (only specific files are store symlinks).
-            if rclocal_exists:
+            if rclocal_exists and rclocal_usable:
                 cmds.append("write-append /etc/rc.local /usr/local/bin/easyvm-bootstrap\n")
             else:
+                # absent, a symlink into the store, or a directory - replace it with a real file. `-rm`
+                # (leading dash) ignores a missing path so this is safe in every case.
+                cmds.append("-rm /etc/rc.local")
                 cmds.append("upload %s /etc/rc.local" % rclocal)
                 cmds.append("chmod 0755 /etc/rc.local")
             installed = True
@@ -268,7 +279,12 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             ]
             installed = True
         elif rclocal_exists:
-            cmds.append("write-append /etc/rc.local /usr/local/bin/easyvm-bootstrap\n")
+            if rclocal_usable:
+                cmds.append("write-append /etc/rc.local /usr/local/bin/easyvm-bootstrap\n")
+            else:
+                cmds.append("-rm /etc/rc.local")
+                cmds.append("upload %s /etc/rc.local" % rclocal)
+                cmds.append("chmod 0755 /etc/rc.local")
             installed = True
         if not installed:
             raise SystemExit(
