@@ -777,7 +777,7 @@ SSHDUNIT
             systemctl daemon-reload 2>/dev/null || true
             systemctl enable --now easyvm-sshd.service 2>/dev/null || true
             sleep 1
-            say "nixos: direct sshd unit: $(systemctl is-active easyvm-sshd.service 2>/dev/null || echo unknown); :22 listeners: $(ss -tlnp 2>/dev/null | grep -c ':22 ' || echo 0)"
+            say "nixos: direct sshd unit: $(systemctl is-active easyvm-sshd.service 2>/dev/null || echo unknown); :22 listeners: $(ss -tlnp 2>/dev/null | grep -c ':22 ')"
         fi
     else
         say "nixos: no $CONF to edit; falling back to the generic sshd path"
@@ -789,7 +789,7 @@ SSHDUNIT
     systemctl enable sshd.service >/dev/null 2>&1 || true
     systemctl restart sshd.service 2>/dev/null || systemctl start sshd.service 2>/dev/null || true
     say "sshd unit: $(systemctl is-active sshd.service 2>/dev/null || echo unknown) (after nixos-rebuild)"
-    say "sshd listening: $(ss -tlnp 2>/dev/null | grep -c ':22 ' || echo 0) socket(s) on :22"
+    say "sshd listening: $(ss -tlnp 2>/dev/null | grep -c ':22 ') socket(s) on :22"
 fi
 
 # = THE GENERIC PACKAGE INSTALL (a no-op on nixos, which uses nixos-rebuild above) ==================
@@ -1215,7 +1215,7 @@ command -v iptables >/dev/null 2>&1 && {
     iptables -P FORWARD ACCEPT 2>/dev/null || true
     iptables -P OUTPUT ACCEPT 2>/dev/null || true
 }
-say "firewall: stopped and flushed; sshd listening: $(ss -tlnp 2>/dev/null | grep -c ':22 ' || echo 0) socket(s) on :22"
+say "firewall: stopped and flushed; sshd listening: $(ss -tlnp 2>/dev/null | grep -c ':22 ') socket(s) on :22"
 
 # = 13  THE SUMMARY ============================================================
 #
@@ -1250,7 +1250,7 @@ echo "-----------------------------"
 # sshd is a lie the host then pays a full budget for. So the LAST check before the marker is that some
 # process REALLY listens on :22; if not, print the listener/unit state and die, so the reason is in the
 # uploaded log instead of a silent timeout.
-_ssh_listeners=$(ss -tln 2>/dev/null | grep -c ':22 ' || echo 0)
+_ssh_listeners=$(ss -tln 2>/dev/null | grep -c ':22 ' || true)
 if [ "${_ssh_listeners:-0}" -lt 1 ]; then
     say "sshd is NOT listening on :22; unit states and rebuild log follow"
     say "  ssh.service=$(systemctl is-active ssh.service 2>/dev/null || echo n/a) sshd.service=$(systemctl is-active sshd.service 2>/dev/null || echo n/a) easyvm-sshd.service=$(systemctl is-active easyvm-sshd.service 2>/dev/null || echo n/a)"

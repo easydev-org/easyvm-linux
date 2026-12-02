@@ -275,6 +275,17 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             "-exists /run/current-system/sw/bin/wget",
             "-exists /run/current-system/sw/bin/bash",
             "-readlink /run/current-system",
+            # = DOES THIS nixos DISK EVEN HAVE THE TOOLS THE REBUILD PATH NEEDS? ==================
+            # Calamares-installed nixos may NOT ship /etc/nixos/configuration.nix or nixos-rebuild in
+            # the profile. If so, `nixos-rebuild switch` is IMPOSSIBLE on this disk and the bootstrap
+            # must configure sshd with a directly written unit instead.
+            "-exists /etc/nixos/configuration.nix",
+            "-exists /nix/var/nix/profiles",
+            "-exists /run/current-system",
+            "-exists /run/current-system/sw/bin/nixos-rebuild",
+            "-exists /run/current-system/sw/bin/sshd",
+            "-exists /run/current-system/sw/bin/systemctl",
+            "-ls /nix/var/nix/profiles",
         ])
         print("--- nixos/boot layout probe (raw) ---")
         for ln in listing.stdout.splitlines():
