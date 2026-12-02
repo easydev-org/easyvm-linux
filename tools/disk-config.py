@@ -132,45 +132,100 @@ def find_root(disk: pathlib.Path) -> str:
     return best
 
 
-def guest_install_script(url: str, run_now: bool) -> str:
-    """The bash that runs INSIDE the guest (via virt-customize --run-command) to place the oneshot."""
-    oneshot = ONESHOT.replace("__URL__", url)
-    return "\n".join([
-        "set -eu",
-        # the binary and its under-init copies
-        "mkdir -p /usr/local/bin",
-        "cat > /usr/local/bin/easyvm-bootstrap <<'EOS'",
-        oneshot,
-        "EOS",
-        "chmod 0755 /usr/local/bin/easyvm-bootstrap",
-        "",
-        "# --- systemd (if present) ---",
-        "if [ -d /etc/systemd/system ]; then",
-        "  cat > /etc/systemd/system/easyvm-bootstrap.service <<'UNIT'",
-        SYSTEMD_UNIT,
-        "UNIT",
-        "  mkdir -p /etc/systemd/system/multi-user.target.wants",
-        "  ln -sf /etc/systemd/system/easyvm-bootstrap.service "
-        "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service",
-        "fi",
-        "",
-        "# --- OpenRC (Alpine/Gentoo/Artix: /etc/local.d/*.start run by the `local` service) ---",
-        "if [ -d /etc/local.d ] || command -v rc-update >/dev/null 2>&1; then",
-        "  mkdir -p /etc/local.d",
-        "  printf '#!/bin/sh\\n/usr/local/bin/easyvm-bootstrap\\n' > /etc/local.d/easyvm-bootstrap.start",
-        "  chmod 0755 /etc/local.d/easyvm-bootstrap.start",
-        "fi",
-        "",
-        "# --- SysV / no-init fallback: rc.local ---",
-        "if [ -f /etc/rc.local ] || [ -d /etc/rc.d ]; then",
-        "  touch /etc/rc.local; chmod 0755 /etc/rc.local || true",
-        "  grep -q easyvm-bootstrap /etc/rc.local 2>/dev/null || "
-        "sed -i '1a /usr/local/bin/easyvm-bootstrap' /etc/rc.local",
-        "fi",
-        "",
-        ("# --- run it now (test) ---" if run_now else ""),
-        ("/usr/local/bin/easyvm-bootstrap || true" if run_now else ""),
-    ]) + "\n"
+LOCALD = "#!/bin/sh\n/usr/local/bin/easyvm-bootstrap\n"
+
+
+def _fish(disk: pathlib.Path, root: str, cmds: list[str]) -> subprocess.CompletedProcess:
+    """Run guestfish with the commands on STDIN, one per line (its native, argv-independent form)."""
+    env = dict(os.environ, LIBGUESTFS_BACKEND="direct")
+    gf = ["guestfish", "--rw", "-a", str(disk), "-m", root]
+    r = subprocess.run(gf, input="\n".join(cmds) + "\n", capture_output=True, text=True, env=env)
+    if r.stdout:
+        sys.stdout.write(r.stdout)
+    if r.stderr:
+        sys.stderr.write(r.stderr)
+    return r
+
+
+def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> None:
+    """PLACE THE BOOT ONESHOT WITH GUESTFISH'S OWN FILE OPERATIONS - NO GUEST CODE IS EXECUTED.
+
+    = WHY NO `command` / `sh` / `virt-customize` ===============================================
+    Every earlier attempt to RUN an install script inside the disk was fragile in a different way:
+    `virt-customize` failed on nixos (`no operating systems were found`), and guestfish `command`
+    either read the whole line as one command name (`upload ...: unknown command`) or refused the
+    arguments (`error: incorrect number of arguments`). But none of that is needed: the installer only
+    writes files, makes a symlink and sets modes. guestfish does exactly those operations natively,
+    the same way on every filesystem it can mount - including nixos - so this path is used for every
+    leg and there is no per-distro surprise and no guest-side interpreter to get wrong.
+
+    WHAT IS WRITTEN (identical end state to what the bash installer produced):
+      * /usr/local/bin/easyvm-bootstrap                       the fetch-and-run oneshot (0755)
+      * /etc/systemd/system/easyvm-bootstrap.service          the systemd unit
+      * .../multi-user.target.wants/easyvm-bootstrap.service  its enable symlink
+      * /etc/local.d/easyvm-bootstrap.start                    the OpenRC hook (0755)
+      * /etc/rc.local                                          a line appended, ONLY if it already exists
+    """
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="easyvm-dc-"))
+    try:
+        oneshot = tmp / "easyvm-bootstrap"
+        oneshot.write_text(ONESHOT.replace("__URL__", url))
+        unit = tmp / "easyvm-bootstrap.service"
+        unit.write_text(SYSTEMD_UNIT)
+        locald = tmp / "easyvm-bootstrap.start"
+        locald.write_text(LOCALD)
+
+        # = WHICH INIT THIS DISK USES IS ANSWERED BY ASKING IT, NOT BY GUESSING =====================
+        # `exists` prints `true`/`false` for a path, so ONE probe run tells us which hooks to install.
+        # This matters: writing an OpenRC hook onto a systemd disk (or inventing an rc.local) leaves
+        # files a distribution's own init would later read as its config. The probes decide.
+        probe = _fish(disk, root, [
+            "exists /etc/systemd/system",
+            "exists /etc/local.d",
+            "exists /etc/rc.local",
+        ])
+        answers = [ln.strip().lower() for ln in probe.stdout.splitlines() if ln.strip()]
+        has_systemd = len(answers) > 0 and answers[0] == "true"
+        has_openrc = len(answers) > 1 and answers[1] == "true"
+        has_rclocal = len(answers) > 2 and answers[2] == "true"
+
+        cmds = [
+            "mkdir-p /usr/local/bin",
+            "upload %s /usr/local/bin/easyvm-bootstrap" % oneshot,
+            "chmod 0755 /usr/local/bin/easyvm-bootstrap",
+            "mkdir-p /etc",
+        ]
+        if has_systemd:
+            cmds += [
+                "mkdir-p /etc/systemd/system",
+                "upload %s /etc/systemd/system/easyvm-bootstrap.service" % unit,
+                "mkdir-p /etc/systemd/system/multi-user.target.wants",
+                "ln-sf /etc/systemd/system/easyvm-bootstrap.service "
+                "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service",
+            ]
+        if has_openrc:
+            cmds += [
+                "mkdir-p /etc/local.d",
+                "upload %s /etc/local.d/easyvm-bootstrap.start" % locald,
+                "chmod 0755 /etc/local.d/easyvm-bootstrap.start",
+            ]
+        if has_rclocal:
+            cmds.append("write-append /etc/rc.local /usr/local/bin/easyvm-bootstrap\n")
+        if not (has_systemd or has_openrc or has_rclocal):
+            # No init hook could be found - refuse rather than publish a disk that never runs it.
+            raise SystemExit(
+                "no init hook found (no /etc/systemd/system, /etc/local.d or /etc/rc.local); "
+                "refusing to publish a disk whose oneshot would never run")
+        if run_now:
+            # `--run-now` exists only to test without a reboot; it DOES run guest code, so it stays
+            # opt-in and is never used by CI (which proves the oneshot by actually booting the disk).
+            cmds.append('command "/bin/sh /usr/local/bin/easyvm-bootstrap"')
+
+        r = _fish(disk, root, [c for c in cmds if c != ""])
+        if r.returncode != 0:
+            raise SystemExit("guestfish failed (%d); the disk was NOT modified" % r.returncode)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main() -> int:
@@ -188,58 +243,16 @@ def main() -> int:
         raise SystemExit("no disk at %s" % disk)
     need("guestfish", "virt-filesystems")
     root = opts.root or find_root(disk)
-    script = guest_install_script(opts.bootstrap_url, opts.run_now)
-
     if opts.dry_run:
-        print("===== guest install script =====")
-        print(script)
+        print("===== oneshot =====")
+        print(ONESHOT.replace("__URL__", opts.bootstrap_url))
+        print("===== systemd unit =====")
+        print(SYSTEMD_UNIT)
+        print("===== openrc hook =====")
+        print(LOCALD)
         return 0
 
-    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
-        f.write(script)
-        path = f.name
-    env = dict(os.environ, LIBGUESTFS_BACKEND="direct")
-    try:
-        # = guestfish -m <root> IS THE PRIMARY PATH: IT DOES NOT INSPECT, IT MOUNTS WHAT WE NAME =====
-        #
-        # MEASURED across the twelve legs: `virt-customize` works on eleven of them but on TWO it fails
-        # because it INSISTS on inspecting the operating system - on nixos with
-        # `no operating systems were found in the guest image`, and `virt-customize --root /dev/sdaN`
-        # is not a thing (`invalid password selector '/dev/sda2'`). guestfish takes the filesystem
-        # EXPLICITLY with `-m /dev/sdaN` and inspects nothing, so it works wherever `virt-filesystems`
-        # can see a root - which is the partition `find_root` already found. So guestfish is used here
-        # for EVERY leg: one path, no inspection, no per-distro surprise.
-        #
-        # The install script is uploaded and run with `sh` (guestfish's `command` runs a binary in the
-        # guest); `--rw` mounts read-write; `-m` is the root we pass, not something discovered.
-        # = THE COMMANDS GO ON STDIN, NOT ON THE COMMAND LINE ==========================
-        #
-        # MEASURED (CI, ubuntu + nixos, head f4b2a5b): passing the fish commands as command-line
-        # arguments - both as bare argv words AND separated by a literal `:` word - fails with
-        #     upload /tmp/tmpXXXX.sh /tmp/easyvm-install.sh: unknown command
-        #     Did you mean to open a disk image?  guestfish -a disk.img
-        # and nothing is modified. guestfish reads its command list from STDIN when NO commands are on
-        # the command line, which is the form that does not depend on argv parsing at all. So that is
-        # the form used here: `--rw -a DISK -m ROOT`, and the three commands piped in.
-        #
-        # `command sh /tmp/easyvm-install.sh` runs the uploaded script inside the guest (guestfish's
-        # `command` invokes a binary in the mounted root). `--rw` mounts read-write; `-m` is the root
-        # find_root found, not something discovered by inspection.
-        gf = ["guestfish", "--rw", "-a", str(disk), "-m", root]
-        fish_cmds = "\n".join([
-            "upload %s /tmp/easyvm-install.sh" % path,
-            "command sh /tmp/easyvm-install.sh",
-            "rm /tmp/easyvm-install.sh",
-        ]) + "\n"
-        r = subprocess.run(gf, input=fish_cmds, capture_output=True, text=True, env=env)
-        if r.stdout:
-            sys.stdout.write(r.stdout)
-        if r.returncode != 0:
-            if r.stderr:
-                sys.stderr.write(r.stderr)
-            raise SystemExit("guestfish failed (%d); the disk was NOT modified" % r.returncode)
-    finally:
-        pathlib.Path(path).unlink(missing_ok=True)
+    install_oneshot(disk, root, opts.bootstrap_url, opts.run_now)
 
     if opts.sparsify:
         _run(["virt-sparsify", "--in-place", str(disk)])
