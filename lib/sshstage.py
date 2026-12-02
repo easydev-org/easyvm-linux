@@ -675,16 +675,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             await vm.type(seeding, gap_ms=320)
             await vm.key("ret")
             await step.sleep(20)
-            # A password sudo REJECTED is reported on the console as `Sorry, try again` - and then the
-            # file is still there, so one more attempt costs a Return, not a retyped secret.
-            frame = await vm.screenshot()
-            seen = ((await asyncio.to_thread(_text, frame)).lower()
-                    .replace("passuord", "password").replace("assuord", "password"))
-            if any("sorry" in ln for ln in seen.splitlines()) or console_state(seen) == "password":
-                step.note("sudo asked again after the file-fed password; retrying once")
-                await vm.type(seeding, gap_ms=320)
-                await vm.key("ret")
-                await step.sleep(16)
+            # = NO RETRY: THE PROBE ABOVE ALREADY PROVED SUDO RUNS THE COMMAND =============
+            #
+            # MEASURED on nixos (run d49725a): `sudo -S -p '' id </tmp/p` printed
+            #
+            #     uid=0(root) gid=0(root) groups=0(root)
+            #
+            # - the file-fed password WORKS. The old retry then fired on a `sudo asked again` that
+            # was OCR noise from the scrolling install, and typed the command a second time into
+            # whatever was current. Since the probe already proves sudo accepts the file, the seeder
+            # line needs no retry: if it started, ssh answers; if the console lost a keystroke and it
+            # did not, the SELF-HEAL below repeats all of it. The probe IS the retry, moved earlier.
 
         async def login_now() -> str:
             return await login_tty(step, vm, user, [gui_password, seed_password])
