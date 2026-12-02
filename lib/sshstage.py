@@ -647,6 +647,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             await vm.type("echo %s >/tmp/p" % pw, gap_ms=800)
             await vm.key("ret")
             await step.sleep(3)
+            # PROVE THE FILE BEFORE SPENDING IT: `cat` prints what `sudo -S` will read, so a short
+            # file (a dropped character on the write) is visible here rather than as a silent
+            # `sudo` refusal twenty seconds later. It is also a shell check: if the console is at a
+            # `login:` prompt, `cat` becomes a user name and the self-heal below recovers.
+            await vm.type("cat /tmp/p", gap_ms=320)
+            await vm.key("ret")
+            await step.sleep(3)
             seeding = ("sudo -S -p '' bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1' </tmp/p"
                        % (seed_password, user, hostname))
             log_step("run the seeder as root")
