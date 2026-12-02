@@ -176,43 +176,49 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
         locald.write_text(LOCALD)
 
         # = WHICH INIT THIS DISK USES IS ANSWERED BY ASKING IT, NOT BY GUESSING =====================
-        # `exists` prints `true`/`false` for a path, so ONE probe run tells us which hooks to install.
-        # This matters: writing an OpenRC hook onto a systemd disk (or inventing an rc.local) leaves
-        # files a distribution's own init would later read as its config. The probes decide.
-        probe = _fish(disk, root, [
-            "exists /etc/systemd/system",
-            "exists /etc/local.d",
-            "exists /etc/rc.local",
-        ])
+        # `exists` prints `true`/`false`. The probes do TWO jobs:
+        #   (a) which init hooks to install (so an OpenRC hook is never written onto a systemd disk), and
+        #   (b) WHETHER A DIRECTORY ALREADY EXISTS - because `mkdir-p` FAILS on nixos, whose `/etc/systemd`
+        #       is a SYMLINK into `/nix/store`, with
+        #           mkdir_p: /etc/systemd/system: a path element was not a directory
+        #       `mkdir-p` lstat()s every path element and refuses a symlink even when the final directory
+        #       is there. So a directory is created ONLY when it is absent, and an existing one is left
+        #       exactly as the distribution made it (symlink or not).
+        targets = [
+            "/usr/local/bin",
+            "/etc/systemd/system",
+            "/etc/systemd/system/multi-user.target.wants",
+            "/etc/local.d",
+        ]
+        probe = _fish(disk, root, ["exists " + t for t in targets] + ["exists /etc/rc.local"])
         answers = [ln.strip().lower() for ln in probe.stdout.splitlines() if ln.strip()]
-        has_systemd = len(answers) > 0 and answers[0] == "true"
-        has_openrc = len(answers) > 1 and answers[1] == "true"
-        has_rclocal = len(answers) > 2 and answers[2] == "true"
+        have = {t: (answers[i] == "true") for i, t in enumerate(targets)}
+        has_systemd = have["/etc/systemd/system"]
+        has_openrc = have["/etc/local.d"]
+        has_rclocal = len(answers) > len(targets) and answers[len(targets)] == "true"
 
-        cmds = [
-            "mkdir-p /usr/local/bin",
+        cmds = []
+        for t in targets:
+            if not have.get(t):
+                cmds.append("mkdir-p " + t)
+        cmds += [
             "upload %s /usr/local/bin/easyvm-bootstrap" % oneshot,
             "chmod 0755 /usr/local/bin/easyvm-bootstrap",
-            "mkdir-p /etc",
         ]
         if has_systemd:
             cmds += [
-                "mkdir-p /etc/systemd/system",
                 "upload %s /etc/systemd/system/easyvm-bootstrap.service" % unit,
-                "mkdir-p /etc/systemd/system/multi-user.target.wants",
                 "ln-sf /etc/systemd/system/easyvm-bootstrap.service "
                 "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service",
             ]
         if has_openrc:
             cmds += [
-                "mkdir-p /etc/local.d",
                 "upload %s /etc/local.d/easyvm-bootstrap.start" % locald,
                 "chmod 0755 /etc/local.d/easyvm-bootstrap.start",
             ]
         if has_rclocal:
             cmds.append("write-append /etc/rc.local /usr/local/bin/easyvm-bootstrap\n")
         if not (has_systemd or has_openrc or has_rclocal):
-            # No init hook could be found - refuse rather than publish a disk that never runs it.
             raise SystemExit(
                 "no init hook found (no /etc/systemd/system, /etc/local.d or /etc/rc.local); "
                 "refusing to publish a disk whose oneshot would never run")
