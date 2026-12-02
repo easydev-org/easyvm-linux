@@ -41,9 +41,9 @@ from easyvm.oci import Registry
 from easyvm.progress import Every, human_bytes, progress, step as log_step
 
 # THE CATALOGUE ROW FOR THIS DISTRIBUTION, from artifacts-publish.yml.
-URL = "https://releases.nixos.org/nixos/26.05/nixos-26.05.13627.c56a87d8e41c/nixos-graphical-26.05.13627.c56a87d8e41c-x86_64-linux.iso"
-SHA256 = "62900e47b6bea0917c491ac0a8e18dd4e3b7579d9b60ee8e0bbbd8945162256d"
-SIZE = 3888513024
+URL = "https://releases.nixos.org/nixos/26.11/nixos-26.11.743.3fa8acbc070d/nixos-graphical-26.11.743.3fa8acbc070d-x86_64-linux.iso"
+SHA256 = "c307c91053cacfe1991c1116aaeb0067857a73dc70aca06d8e5403665f770e6f"
+SIZE = 4009754624
 
 # THE FILE THE INSTALL STAGE ASKS FOR, and the tag it lives under. The tag is the ISO's, not a tar's.
 FILENAME = "nixos.iso"
