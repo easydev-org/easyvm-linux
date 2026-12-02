@@ -843,6 +843,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # is aimed rather than guessed.
             ("greeter config files (diagnostic)",
              "echo DIRS:; ls -d /etc/gdm3 /etc/gdm /etc/lightdm /etc/sddm.conf* /etc/greetd /etc/lxdm 2>/dev/null; "
+             "echo XSESS:; ls /usr/share/xsessions /usr/share/wayland-sessions 2>/dev/null; "
+             "echo DMBIN:; ls /usr/bin/*dm* /usr/sbin/*dm* 2>/dev/null; "
+             "echo SYSTEMD:; systemctl list-unit-files 2>/dev/null | grep -iE 'sddm|gdm|lightdm|greetd|display-manager' | head; "
              "echo BINS:; ls -1 /usr/bin/gdm /usr/bin/lightdm /usr/bin/sddm 2>/dev/null; "
              "echo AUTOLOGIN:; grep -riE 'autologin|^User' /etc/sddm.conf.d /etc/lightdm /etc/gdm3 2>/dev/null; true", None),
             ("autologin names " + user,
