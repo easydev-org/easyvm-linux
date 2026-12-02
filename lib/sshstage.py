@@ -1115,6 +1115,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
              # the DIRECTORY itself is not a previous owner's leftover - but a PRIVATE KEY inside it
              # would be exactly what this check exists to catch. So `.ssh` is allowed only when it holds
              # NO private key (id_*/identity), which is what `ls /home/<u>/.ssh/id_* 2>/dev/null` tests.
+             # = `.ssh` ALLOWED ONLY WITH NO PRIVATE KEY; POSIX sh, run via `sh -c` (the loop wraps
+             # every command in `sh -c`, because a login shell like fish rejects `$(...)`).
              "sshkey=$(ls /home/" + user + "/.ssh/id_* /home/" + user + "/.ssh/identity 2>/dev/null); "
              "n=$(ls -A /home/" + user + " 2>/dev/null "
              "| grep -vxE '\\.cache|\\.config|\\.local|Desktop|Documents|Downloads|Music|"
@@ -1155,8 +1157,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
              + "\"{u=$2} END{print (r==u && r!=\"\" && r!=\"!\") ? \"same\" : \"different\"}' "
              "/etc/shadow", "same"),
         ]
+        import shlex as _shlex
         for requirement, command, expected in checks:
-            result = await vm.ssh(command, ssh=creds)
+            # = RUN EVERY PROOF COMMAND UNDER `sh -c` ====================================
+            # MEASURED on cachyos (run 46951463017): vmuser's login shell is FISH, and ssh runs the
+            # command through it, so POSIX `$(...)` and `[ ]` are syntax errors there. Every command
+            # here is POSIX sh, so it is handed to `sh -c` explicitly - correct on sh/bash/zsh/fish
+            # alike. shlex.quote keeps the command a single, unchanged shell string.
+            result = await vm.ssh("sh -c " + _shlex.quote(command), ssh=creds)
             got = result.output.strip()
             step.note("%s -> %r" % (requirement, got[:120]))
             # = `expected is None` IS A DIAGNOSTIC, NOT A CHECK ===========================
