@@ -664,8 +664,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # normalised the way `console_state` normalises it, and the test asks whether the line is
             # sudo's password prompt in ANY of its measured spellings.
             saw_sudo = False
-            # UP TO THIRTY SECONDS: nixos resolves the user through a slow PAM stack.
-            for _ in range(15):
+            # UP TO FORTY SECONDS: nixos resolves the user through a slow PAM stack, and MEASURED
+            # (run 918f34d) a blind password typed before the prompt is ready is rejected and then
+            # the REAL prompt appears - the retry that follows is what has to answer it, so this wait
+            # being long enough is the difference between one clean answer and a rejected first try.
+            for _ in range(20):
                 await step.sleep(2)
                 frame = await vm.screenshot()
                 seen = ((await asyncio.to_thread(_text, frame)).lower()
@@ -700,7 +703,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # is no longer the LAST line. So the retry asks `console_state` - which reads the BOTTOM of
             # the frame - and retypes only when the CURRENT prompt is still a password prompt, or the
             # last line carries sudo's `Sorry, try again`.
-            for _ in range(2):
+            for _ in range(4):
+                await step.sleep(3)
                 frame = await vm.screenshot()
                 seen = ((await asyncio.to_thread(_text, frame)).lower()
                         .replace("passuord", "password").replace("assuord", "password"))
