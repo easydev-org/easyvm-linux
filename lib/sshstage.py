@@ -707,6 +707,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         retried = 0
         quiet = 0
         last_text = ""
+        console_probed = False
         while True:
             # A SHORT per-attempt timeout: sshd comes up DURING the seeder, so a refusal is expected
             # for the first minute or two and must not be reported as an error.
@@ -772,8 +773,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # frames across four minutes, no `easyvm-seed` line, and the console-state was neither
             # `shell` nor `""` because the typed command scrolled the prompt off - so the old gate
             # never fired. Comparing the last frame is the honest test of "nothing is happening".
-            if quiet >= 3 and "easyvm-seed" not in text.lower() and (text == last_text or console_state(text) in ("shell", "")):
+            # FIRE ON FOUR QUIET POLLS, regardless of exact frame equality: OCR flickers on a
+            # blinking cursor and a still screen is never byte-identical twice. The only thing that
+            # must NOT have happened is a visible `easyvm-seed` line (the seeder is printing), and it
+            # has had 80+ seconds. MEASURED on nixos (run df94b6c): nine identical minutes and no
+            # diagnostic fired, because `text == last_text` was never true under OCR.
+            # ONCE, AND ONLY AFTER ~5 MINUTES OF QUIET: nixos-rebuild legitimately runs 8+ minutes with
+            # its output in /tmp/l, so a still console is NOT proof of death. Typing while the seeder
+            # runs would fill its tty; so this probe fires a single time, late, and never again.
+            if quiet >= 15 and not console_probed and "easyvm-seed" not in text.lower():
                 quiet = 0
+                console_probed = True
                 await vm.type("tail -5 /tmp/l", gap_ms=320)
                 await vm.key("ret")
                 await step.sleep(4)
