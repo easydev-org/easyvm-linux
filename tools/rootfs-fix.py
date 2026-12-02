@@ -68,6 +68,36 @@ def gpt_partitions(disk: pathlib.Path) -> list[dict]:
     return parts
 
 
+def fs_uuid(disk: pathlib.Path, offset: int) -> str:
+    """The ext4 filesystem UUID (s_uuid, superblock+0x68), formatted as the 8-4-4-4-12 string."""
+    import uuid as _uuid
+    with open(disk, "rb") as f:
+        f.seek(offset + 1024 + 104)
+        raw = f.read(16)
+    return str(_uuid.UUID(bytes=raw))
+
+
+def extract_kernel(disk: pathlib.Path, part: dict, tree: pathlib.Path) -> dict:
+    """Copy /boot/vmlinuz and /boot/initrd out of the extracted tree, for a `-kernel` boot."""
+    boot = tree / "boot"
+    if not boot.is_dir():
+        return {}
+    def newest(prefix):
+        cands = [p for p in boot.iterdir() if p.name.startswith(prefix) and p.is_file()]
+        # prefer a versioned file (has a dash) over the bare symlink name
+        versioned = [p for p in cands if "-" in p.name]
+        pick = sorted(versioned or cands)[-1] if cands else None
+        return pick
+    v = newest("vmlinuz")
+    i = newest("initrd.img")
+    out = {}
+    if v:
+        out["kernel"] = v
+    if i:
+        out["initrd"] = i
+    return out
+
+
 def fs_kind(disk: pathlib.Path, offset: int) -> str:
     """Sniff the filesystem at `offset` by its superblock magic."""
     with open(disk, "rb") as f:
@@ -91,6 +121,7 @@ def find_root_ext4(disk: pathlib.Path) -> dict:
         k = fs_kind(disk, p["offset"])
         p["fs"] = k
         if k == "ext4":
+            p["_uuid"] = fs_uuid(disk, p["offset"])
             ext4s.append(p)
         print("  partition %-2d %-12s fs=%-6s off=%d size=%.2f GiB"
               % (p["index"], p["name"][:12], k, p["offset"], p["size"] / 2**30))
@@ -125,6 +156,12 @@ def extract_partition(disk: pathlib.Path, part: dict, tree: pathlib.Path) -> Non
     print("extract: rdump done (%d files/dirs at root)" % len(list(out.iterdir())))
     part["_img"] = img
     part["_rootfs"] = out
+    k = extract_kernel(disk, part, out)
+    if k:
+        part["_kernel"] = k.get("kernel")
+        part["_initrd"] = k.get("initrd")
+        print("extract: kernel=%s initrd=%s"
+              % (k.get("kernel") and k["kernel"].name, k.get("initrd") and k["initrd"].name))
 
 
 def rebuild_partition(disk: pathlib.Path, part: dict) -> None:
@@ -132,14 +169,21 @@ def rebuild_partition(disk: pathlib.Path, part: dict) -> None:
     rootfs = part["_rootfs"]
     newimg = rootfs.parent / "new.img"
     size = part["size"]
-    print("rebuild: mkfs.ext4 -d %s -> %d bytes" % (rootfs, size))
+    orig_uuid = part.get("_uuid")
+    print("rebuild: mkfs.ext4 -d %s -> %d bytes (keep UUID %s)" % (rootfs, size, orig_uuid))
     with open(newimg, "wb") as f:
         f.truncate(size)
     # -d populates from the tree; -F forces past the zeroed image; -m 0 keeps root reserve out of the
     # data budget (this is a test guest, not a server); -O ^has_journal is NOT set - keep the journal,
     # the disk is a normal root. Keep default features so the guest's own e2fsprogs understands it.
-    r = subprocess.run(["mkfs.ext4", "-q", "-F", "-m", "0", "-d", str(rootfs), str(newimg)],
-                       capture_output=True, text=True)
+    # -U <uuid> PRESERVES THE FILESYSTEM UUID. /etc/fstab mounts the root by UUID, and GRUB passes
+    # root=UUID=... - a fresh random UUID would make the disk unbootable. Keeping the original means the
+    # EXISTING ESP and GRUB still find the root and nothing about boot has to change.
+    mkfs = ["mkfs.ext4", "-q", "-F", "-m", "0", "-d", str(rootfs)]
+    if orig_uuid:
+        mkfs += ["-U", orig_uuid]
+    mkfs.append(str(newimg))
+    r = subprocess.run(mkfs, capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit("mkfs.ext4 failed: %s" % (r.stderr or r.stdout)[:400])
     # fsck to leave a clean filesystem (a dirty flag on a fresh image is a boot-time surprise)
@@ -180,6 +224,9 @@ def main() -> int:
     disk = pathlib.Path(sys.argv[1])
     fixer = load_fixer(sys.argv[2])
     dry = "--dry-run" in sys.argv[3:]
+    out_kernel = None
+    if "--out-kernel" in sys.argv:
+        out_kernel = pathlib.Path(sys.argv[sys.argv.index("--out-kernel") + 1])
 
     print("disk: %s (%.1f GiB)" % (disk, disk.stat().st_size / 2**30))
     print("partitions:")
@@ -194,6 +241,14 @@ def main() -> int:
             print("DRY RUN: not writing back. the fixed tree is at %s" % part["_rootfs"])
             return 0
         rebuild_partition(disk, part)
+        if out_kernel and part.get("_kernel"):
+            out_kernel.mkdir(parents=True, exist_ok=True)
+            import shutil as _sh
+            _sh.copy2(part["_kernel"], out_kernel / "vmlinuz")
+            if part.get("_initrd"):
+                _sh.copy2(part["_initrd"], out_kernel / "initrd.img")
+            print("kernel/initrd written to %s (use qemu -kernel/-initrd/-append root=/dev/vda2)"
+                  % out_kernel)
         print("DONE: %s's root filesystem was rebuilt with the fix" % disk)
     finally:
         if not dry:

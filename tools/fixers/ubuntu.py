@@ -22,13 +22,14 @@ autologin, and the same root password - all of which this fixer establishes on t
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import pathlib
-import pwd
 import subprocess
 
-USER = "vmuser"
-PASSWORD = "admin1"
+USER = os.environ.get("SEED_USER", "vmuser")
+PASSWORD = os.environ.get("SEED_PASSWORD", "admin1")
+HOSTNAME = os.environ.get("SEED_HOSTNAME", "easyvm-ubuntu")
 UID = 1000
 GID = 1000
 
@@ -177,4 +178,9 @@ def fix(root: pathlib.Path) -> None:
     print("  fixer: sudoers"); _sudoers(root)
     print("  fixer: sshd config + enable"); _sshd(root)
     print("  fixer: home dir"); _home(root)
+    print("  fixer: boot seeder (systemd oneshot, no tty)")
+    _spec = importlib.util.spec_from_file_location(
+        "_bootseed", pathlib.Path(__file__).with_name("_bootseed.py"))
+    _m = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_m)
+    _m.install(root, user=USER, password=PASSWORD, hostname=HOSTNAME)
     print("  fixer: done")
