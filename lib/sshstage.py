@@ -301,7 +301,16 @@ async def login_tty(step, vm, user: str, passwords: list[str]) -> str:
             # burst on these consoles. A password has no warm-up that is safe (a leading key becomes
             # part of it), so the only lever is SPEED: 600 ms per character is slower than any gap
             # measured to drop one, and a six-character password is still under four seconds.
-            await vm.type(password, gap_ms=600)
+            # = 800 ms PER CHARACTER, AND A SETTLE BEFORE THE FIRST ONE ==================
+            #
+            # MEASURED (runs 1845fae, 86b97c3): a burst sometimes arrives MUTILATED - one frame read
+            # `[ [ [ [ [ [ | | | | i a` where `admin1` should have been - which is a keyboard BURST
+            # corrupted, not a single lost key. The username at 400 ms arrives intact; the password,
+            # typed right after a Return while `login` is still hashing, is the fragile one. So the
+            # password waits two seconds after the prompt is seen, then types at 800 ms - slow enough
+            # that a six-character secret is five seconds, which this budget affords.
+            await step.sleep(2)
+            await vm.type(password, gap_ms=800)
             await vm.key("ret")
             await step.sleep(4)
 
@@ -664,7 +673,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # sudo's password prompt in ANY of its measured spellings.
             async def _answer_sudo() -> None:
                 """TYPE THE PASSWORD AT SUDO'S PROMPT, SLOWLY, AND ONCE MORE IF IT ASKS AGAIN."""
-                await vm.type(pw, gap_ms=600)
+                await vm.type(pw, gap_ms=800)
                 await vm.key("ret")
                 await step.sleep(6)
                 # = ONE ANSWER, THEN THE OUTCOME IS READ FROM SSH, NOT FROM A RE-PROMPT =====
