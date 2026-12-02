@@ -787,7 +787,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             if quiet >= 6 and not console_probed and "easyvm-seed" not in text.lower():
                 quiet = 0
                 console_probed = True
-                await vm.type("grep -a sshd /tmp/l; tail -3 /tmp/l", gap_ms=320)
+                await vm.type("grep -a -E 'nixos|family=' /tmp/l | head -12", gap_ms=320)
                 await vm.key("ret")
                 await step.sleep(4)
                 tail = await asyncio.to_thread(_text, await vm.screenshot())
