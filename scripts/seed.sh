@@ -676,6 +676,11 @@ if [ "$FAMILY" = "none" ] && command -v nixos-rebuild >/dev/null 2>&1; then
   services.openssh.enable = true;
   services.openssh.settings.PasswordAuthentication = true;
   services.openssh.settings.PermitRootLogin = "yes";
+  # NIXOS SHIPS ITS FIREWALL ON, AND IT DROPS INBOUND 22. MEASURED (run 559bbce): the seeder reached
+  # READY - sshd declared and started by the rebuild - but ssh never answered, because `networking.
+  # firewall` was still blocking the port. The stage's whole contract needs ssh reachable, so the
+  # firewall is opened: this is a test guest on the daemon's own bridge, not an exposed host.
+  networking.firewall.enable = false;
   security.sudo.wheelNeedsPassword = false;
   services.qemuGuest.enable = true;
   # --- easyvm-seed end ---
