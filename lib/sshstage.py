@@ -600,8 +600,40 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
         # OCR frame whether "the shell is still there" (OCR has been wrong in BOTH directions), the
         # lines are simply typed, and if ssh never comes up the whole sequence is typed AGAIN from a
         # fresh login. The truth is sshd's answer, not a picture of a console.
+        # `current_password` is the account password the console currently has (updated when we have
+        # to log in again), so the seeder's sudo answer is always the one that just worked.
+        state = {"pw": pw}
+
+        async def ensure_shell() -> None:
+            """TYPE INTO A SHELL, NOT A `login:` PROMPT - re-logging in if the shell exited.
+
+            = UBUUNTU'S LOGIN SHELL EXITS BETWEEN SHORT LINES =============================
+            MEASURED on ubuntu (run 34fbfa4): the console cycled `login:` -> name -> password ->
+            `login:` between the short lines - the login shell exits as soon as its foreground command
+            is done, so `u=` then `curl` then `wc` each sometimes landed on a fresh `login:` prompt
+            (`the short lines did not reach a shell ('... login: ')`). mint/kubuntu keep the shell;
+            ubuntu does not. So before EACH short line, the console is read, and if it is at a
+            `login:` prompt the stage logs in again - using the password that works - and the line is
+            typed into the NEW shell. No accumulated state is relied on between lines.
+            """
+            for _ in range(6):
+                text = await asyncio.to_thread(_text, await vm.screenshot())
+                st = console_state(text)
+                if st == "login":
+                    state["pw"] = await login_tty(step, vm, user, [state["pw"], gui_password,
+                                                                    seed_password])
+                    continue
+                if st == "password":
+                    await vm.type(state["pw"], gap_ms=1000)
+                    await vm.key("ret")
+                    await step.sleep(4)
+                    continue
+                return
+                # at a shell prompt (or an unreadable frame) -> type the line into it
+
         async def say_line(label: str, line: str, settle: int) -> None:
             log_step(label)
+            await ensure_shell()
             await vm.type(line, gap_ms=320)
             await vm.key("ret")
             await step.sleep(settle)
@@ -663,7 +695,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # command ran and the shell prompt came straight back, which is a `sudo -S` refused a
             # password read from a file whose contents were not `admin1`).
             log_step("write the password where sudo will read it")
-            await vm.type("echo %s >/tmp/p" % pw, gap_ms=800)
+            await ensure_shell()
+            await vm.type("echo %s >/tmp/p" % state["pw"], gap_ms=800)
             await vm.key("ret")
             await step.sleep(3)
             # = PROVE THE FILE, THEN PROVE SUDO TAKES IT, BEFORE THE LONG JOB ============
@@ -676,6 +709,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             #
             #     cat /tmp/p                       <- is the file the secret, byte for byte?
             #     sudo -S -p '' id </tmp/p         <- does sudo take it? `uid=0(root)` or `Sorry`
+            await ensure_shell()
             await vm.type("cat /tmp/p", gap_ms=320)
             await vm.key("ret")
             await step.sleep(3)
@@ -691,6 +725,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             seeding = ("sudo -S -p '' bash -c 'bash /tmp/s %s %s %s >/tmp/l 2>&1' </tmp/p"
                        % (seed_password, user, hostname))
             log_step("run the seeder as root")
+            await ensure_shell()
             await vm.type(seeding, gap_ms=320)
             await vm.key("ret")
             await step.sleep(20)
