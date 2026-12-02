@@ -1002,9 +1002,36 @@ if [ -d /etc/lightdm ]; then
     set_kv /etc/lightdm/lightdm.conf Seat:* autologin-user-timeout 0
     say "autologin: /etc/lightdm/lightdm.conf"
 fi
-if [ -d /etc/sddm.conf.d ] || [ -e /etc/sddm.conf ]; then
+# = SDDM IS WRITTEN WHEN KDE/PLASMA IS PRESENT, EVEN WITHOUT ITS CONFIG DIR =============
+#
+# MEASURED on endeavour (run 61ac396), its greeter diagnostic:
+#
+#     DIRS:
+#     XSESS: /usr/share/xsessions:plasmax11.desktop  /usr/share/wayland-sessions:plasma.desktop
+#     DMBIN: /usr/bin/sddm-...   (a display manager, but NO /etc/sddm.conf.d directory)
+#
+# endeavour installs KDE Plasma (the sessions prove it) yet ships neither `/etc/gdm3`, `/etc/lightdm`
+# nor `/etc/sddm.conf.d` - so the previous `-d` test skipped it and `autologin names vmuser` was `''`.
+# SDDM READS `/etc/sddm.conf.d/*.conf` WHENEVER THEY EXIST, so the directory is created and the drop-in
+# written whenever a PLASMA SESSION is installed (which is the fact that a KDE greeter will run). The
+# session name is filled in so SDDM knows which session to start.
+if [ -d /etc/sddm.conf.d ] || [ -e /etc/sddm.conf ] \
+    || [ -f /usr/share/xsessions/plasmax11.desktop ] || [ -f /usr/share/xsessions/plasma.desktop ] \
+    || [ -f /usr/share/wayland-sessions/plasma.desktop ]; then
+    SDDM_SESSION=""
+    for s in /usr/share/xsessions/plasmax11.desktop /usr/share/xsessions/plasma.desktop \
+             /usr/share/wayland-sessions/plasma.desktop; do
+        [ -f "$s" ] && SDDM_SESSION=$(basename "$s" .desktop) && break
+    done
     set_kv /etc/sddm.conf.d/50-easyvm.conf Autologin User "$TARGET_USER"
-    say "autologin: /etc/sddm.conf.d/50-easyvm.conf"
+    [ -n "$SDDM_SESSION" ] && set_kv /etc/sddm.conf.d/50-easyvm.conf Autologin Session "$SDDM_SESSION"
+    say "autologin: /etc/sddm.conf.d/50-easyvm.conf (session ${SDDM_SESSION:-none})"
+    # AND IT MUST BE THE ENABLED DISPLAY MANAGER, or the config is never read. On a KDE disk the greeter
+    # is sddm; enable it (pacman/Arch, where endeavour's own install may leave it inactive) so the line
+    # we just wrote is what boots. `|| true`: on the distros whose DM is already active this is a no-op.
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable sddm.service >/dev/null 2>&1 || true
+    fi
 fi
 # COSMIC / greetd, which Pop!_OS 24+ uses: `[initial_session] command="..." user="..."`.
 if [ -d /etc/greetd ]; then
