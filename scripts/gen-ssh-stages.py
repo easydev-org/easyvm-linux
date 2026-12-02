@@ -130,9 +130,16 @@ def boot_args_of(leg: str) -> list[str]:
         m = re.search(r'^BOOT_ARGS = \[(.*?)^\]', p.read_text(), re.S | re.M)
         if m:
             items = re.findall(r'"([^"]*)"', m.group(1))
+            # = A LEG THAT NEEDS ITS OWN CPU KEEPS ITS OWN VECTOR ==================
+            #
+            # MEASURED: pearos ships a CachyOS kernel built for x86-64-v4 and goes BLACK without
+            # `-cpu Skylake-Client-v4 -smp 4` (the flags its INSTALL booted with); every other ext4
+            # leg is fine on the shared vector. So pearos is exempt from the force-to-mint rule and
+            # keeps the BOOT_ARGS in its own file, which are those flags.
+            KEEPS_OWN_VECTOR = {"pearos"}
             # THE STANDARD IS WHATEVER MINT HAS, because mint is the leg that passes end to end.
             mint = pathlib.Path("mint/steps/ssh.py")
-            if mint.exists() and leg != "mint":
+            if mint.exists() and leg != "mint" and leg not in KEEPS_OWN_VECTOR:
                 mm = re.search(r'^BOOT_ARGS = \[(.*?)^\]', mint.read_text(), re.S | re.M)
                 if mm:
                     return re.findall(r'"([^"]*)"', mm.group(1))

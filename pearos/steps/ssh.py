@@ -4,7 +4,7 @@
 = THE STAGE IS SHARED, AND THIS FILE IS THE THREE THINGS THAT ARE NOT ===================
 
 `lib/sshstage.py` is the whole stage: boot, wait for the qemu guest agent, fetch `scripts/seed.sh`
-over the daemon's HTTP share, run it as root from its own console, wait for the marker it writes, prove
+over the daemon's HTTP share, run it as root with one `qga exec`, wait for the marker it writes, prove
 twelve facts over ssh, power off, publish.
 
 WHAT IS HERE IS WHAT DIFFERS: the qemu argv this guest boots with, the hostname smoke-ssh checks, and
@@ -40,6 +40,10 @@ from lib.sshstage import run as run_stage   # noqa: E402
 BOOT_ARGS = [
     "-machine",
     "q35,accel=kvm,vmport=off",
+    "-cpu",
+    "Skylake-Client-v4",
+    "-smp",
+    "4",
     "-serial",
     "file:console.log",
     "-drive",
