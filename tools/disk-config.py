@@ -193,53 +193,37 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
         #       `mkdir-p` lstat()s every path element and refuses a symlink even when the final directory
         #       is there. So a directory is created ONLY when it is absent, and an existing one is left
         #       exactly as the distribution made it (symlink or not).
-        # PROBE: for each directory, whether it must be created. `exists` is lstat-based and returns
-        # true for a SYMLINK even when its target is absent, which is not enough to know we can write
-        # INTO it. For the systemd wants directory we need `is-dir` (real directory) and `is-symlink`,
-        # because MEASURED on nixos (CI, 21c7714):
-        #     ln_sf: ... multi-user.target.wants ...: No such file or directory
-        # while `exists` said true - i.e. it is a symlink that does not resolve to a usable directory.
+        # = WHAT THE PROBE ASKS, AND WHY ==========================================================
+        # The decisive fact is whether /etc/systemd/system ITSELF is a symlink. MEASURED on nixos (CI,
+        # 16013ab): `is-dir .wants` is TRUE and `is-symlink .wants` is FALSE - because .wants is a real
+        # directory INSIDE the store - but `/etc/systemd/system` is a symlink to /etc/static/systemd/system
+        # (the read-only store). So `.wants` looks writable while writing into it fails:
+        #     ln_sf: ... No such file or directory
+        # The right test is therefore `is-symlink /etc/systemd/system`: a symlink there means the whole
+        # systemd unit tree is store-managed and cannot take a unit, so the rc.local hook is used instead.
         probe = _fish(disk, root, [
             "exists /usr/local/bin",
-            "exists /etc/systemd/system",
-            "is-dir /etc/systemd/system/multi-user.target.wants",
-            "is-symlink /etc/systemd/system/multi-user.target.wants",
-            "exists /etc/local.d",
-            "exists /etc/rc.local",
-            "is-symlink /etc/rc.local",
-            "is-dir /etc/rc.local",
+            "is-symlink /etc/systemd/system",     # 1: store-managed systemd tree? (nixos: true)
+            "exists /etc/systemd/system",          # 2: is there a systemd at all?
+            "exists /etc/local.d",                 # 3: OpenRC
+            "exists /etc/rc.local",                # 4: rc.local present?
+            "is-symlink /etc/rc.local",            # 5: rc.local a store symlink?
+            "is-dir /etc/rc.local",                # 6: rc.local a directory?
         ])
-        # A SECOND, DIAGNOSTIC-ONLY pass that names WHERE the systemd directories point, so a failure
-        # here is aimed rather than guessed (printed to the CI log; nothing is asserted on it).
-        # EVERY DIAGNOSTIC LINE IS PREFIXED WITH `-` (guestfish: "do not exit if this command fails")
-        # because `readlink` on a non-symlink is an error, and in stdin mode the FIRST error exits.
-        diag = _fish(disk, root, [
-            "-is-dir /etc/systemd/system",
-            "-is-symlink /etc/systemd/system",
-            "-readlink /etc/systemd/system",
-            "-readlink /etc/systemd/system/multi-user.target.wants",
-        ])
-        print("--- systemd layout probe ---")
-        for ln in diag.stdout.splitlines():
-            print("  " + ln)
         a = [ln.strip().lower() for ln in probe.stdout.splitlines() if ln.strip()]
         def ans(i, default="false"):
             return a[i] if len(a) > i else default
         local_bin_exists = ans(0) == "true"
-        systemd_exists = ans(1) == "true"
-        wants_is_dir = ans(2) == "true"
-        wants_is_symlink = ans(3) == "true"
-        openrc_exists = ans(4) == "true"
-        rclocal_exists = ans(5) == "true"
-        rclocal_is_symlink = ans(6) == "true"
-        rclocal_is_dir = ans(7) == "true"
-        # rc.local is USABLE (we can put a script in it) when it is a plain file or absent - NOT when it
-        # is a symlink (into the read-only store, as nixos would have if rc-local were declared) nor a
-        # directory. An unusable rc.local is replaced by a real file.
+        systemd_is_symlink = ans(1) == "true"
+        systemd_exists = ans(2) == "true"
+        openrc_exists = ans(3) == "true"
+        rclocal_exists = ans(4) == "true"
+        rclocal_is_symlink = ans(5) == "true"
+        rclocal_is_dir = ans(6) == "true"
+        # A systemd tree we may write a unit into: present, and NOT a store symlink.
+        systemd_writable = systemd_exists and not systemd_is_symlink
+        # rc.local is usable when it is a plain file or absent - not a symlink nor a directory.
         rclocal_usable = (not rclocal_is_symlink) and (not rclocal_is_dir)
-        # A REAL, writable directory is `is-dir true` AND `is-symlink false`. Anything else (a dangling
-        # symlink, a symlink into the read-only store, or nothing) is replaced by a real directory.
-        wants_usable = wants_is_dir and not wants_is_symlink
 
         cmds = []
         if not local_bin_exists:
@@ -249,13 +233,13 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             "chmod 0755 /usr/local/bin/easyvm-bootstrap",
         ]
         installed = False
-        if systemd_exists and wants_usable:
+        if systemd_writable:
             # THE NORMAL CASE (eleven legs): a writable /etc/systemd/system, so install a real unit.
             cmds.append("upload %s /etc/systemd/system/easyvm-bootstrap.service" % unit)
             cmds.append("ln-sf /etc/systemd/system/easyvm-bootstrap.service "
                         "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service")
             installed = True
-        elif systemd_exists and not wants_usable:
+        elif systemd_exists and systemd_is_symlink:
             # = NIXOS: /etc/systemd/system IS A READ-ONLY SYMLINK INTO /nix/store ====================
             # MEASURED in CI (nixos, runs 21c7714 and 992ae5c): `/etc/systemd/system` is a symlink to
             # `/etc/static/systemd/system` (the read-only store), so a unit file cannot be placed there
