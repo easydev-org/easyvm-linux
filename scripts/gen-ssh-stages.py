@@ -145,7 +145,7 @@ def boot_args_of(leg: str) -> list[str]:
             # `-cpu Skylake-Client-v4 -smp 4` (the flags its INSTALL booted with); every other ext4
             # leg is fine on the shared vector. So pearos is exempt from the force-to-mint rule and
             # keeps the BOOT_ARGS in its own file, which are those flags.
-            KEEPS_OWN_VECTOR = {"pearos"}
+            KEEPS_OWN_VECTOR = {"pearos", "cachyos"}
             # THE STANDARD IS WHATEVER MINT HAS, because mint is the leg that passes end to end.
             mint = pathlib.Path("mint/steps/ssh.py")
             if mint.exists() and leg != "mint" and leg not in KEEPS_OWN_VECTOR:
