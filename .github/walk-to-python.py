@@ -330,7 +330,7 @@ BOOT_TIMEOUT = {boot_timeout}
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + {args!r}
+ARGS = ["-machine", MACHINE] + ["-cpu", "Skylake-Client-v4", "-smp", "4"] + {args!r}
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = {waits!r}

@@ -78,7 +78,7 @@ STEPS = pathlib.Path(__file__).resolve().parent
 
 MACHINE = {machine!r}
 
-ARGS = ["-machine", MACHINE] + [
+ARGS = ["-machine", MACHINE] + ["-cpu", "Skylake-Client-v4", "-smp", "4"] + [
 {args}]
 
 # THE NEXT BUTTON, the point every page's own `Next` is at.

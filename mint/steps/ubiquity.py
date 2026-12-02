@@ -43,7 +43,7 @@ CONTINUE = (1306, 727)
 
 # THE WALK'S OWN VECTOR, with `-machine` and `-display none` carried here: a verbatim launch adds
 # neither, and `-serial` remains the engine's on the `/api/state.console` contract.
-ARGS = ["-machine", MACHINE] + [
+ARGS = ["-machine", MACHINE] + ["-cpu", "Skylake-Client-v4", "-smp", "4"] + [
     "-display", "none",
     "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
     "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",

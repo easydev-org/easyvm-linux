@@ -139,19 +139,13 @@ def boot_args_of(leg: str) -> list[str]:
         m = re.search(r'^BOOT_ARGS = \[(.*?)^\]', p.read_text(), re.S | re.M)
         if m:
             items = re.findall(r'"([^"]*)"', m.group(1))
-            # = A LEG THAT NEEDS ITS OWN CPU KEEPS ITS OWN VECTOR ==================
+            # = EVERY LEG KEEPS ITS OWN VECTOR; `normalise` ADDS THE SHARED CPU ============
             #
-            # MEASURED: pearos ships a CachyOS kernel built for x86-64-v4 and goes BLACK without
-            # `-cpu Skylake-Client-v4 -smp 4` (the flags its INSTALL booted with); every other ext4
-            # leg is fine on the shared vector. So pearos is exempt from the force-to-mint rule and
-            # keeps the BOOT_ARGS in its own file, which are those flags.
-            KEEPS_OWN_VECTOR = {"pearos", "cachyos"}
-            # THE STANDARD IS WHATEVER MINT HAS, because mint is the leg that passes end to end.
-            mint = pathlib.Path("mint/steps/ssh.py")
-            if mint.exists() and leg != "mint" and leg not in KEEPS_OWN_VECTOR:
-                mm = re.search(r'^BOOT_ARGS = \[(.*?)^\]', mint.read_text(), re.S | re.M)
-                if mm:
-                    return re.findall(r'"([^"]*)"', mm.group(1))
+            # An earlier version forced every leg onto mint's vector because anduinos/cachyos reported
+            # `No bootable option` with their own - but that was the missing/wrong `-cpu` and device
+            # wiring, not the vector itself. The CPU is now added uniformly by `normalise` (every boot
+            # uses `-cpu Skylake-Client-v4 -smp 4`), so each leg keeps its own disk/device wiring and
+            # only the CPU is standardised. This removes the special-casing that let cachyos drift.
             return items
     # A leg with no ssh.py yet: the vector every ext4 desktop leg shares, which is the one measured on
     # seven of them (the other three are the btrfs legs with their own `-display none`).
@@ -194,6 +188,19 @@ def normalise(args: list[str]) -> tuple[list[str], list[str]]:
             notes.append("disk `format=qcow2` -> `format=raw` (the pipeline publishes raw)")
         out.append(a)
         i += 1
+    # = EVERY SSH BOOT USES THE SAME CPU AS INSTALL AND SMOKE ==============================
+    # MEASURED on cachyos (CI videos, runs 46935811785 and 46948294892 on a FRESHLY INSTALLED disk): the
+    # guest kernel-panics at boot (`Attempted to kill init exitcode=0x00000004`) when booted WITHOUT the
+    # CPU it was installed on. cachyos/install.py and smoke.py boot with `-cpu Skylake-Client-v4 -smp 4`;
+    # the ssh vectors had no -cpu. So the rule is now: EVERY boot - install, smoke, ssh, vm-configure -
+    # runs on `-cpu Skylake-Client-v4 -smp 4`. This inserts it right after the `-machine` value when a
+    # vector does not already carry it (idempotent: a vector that has -cpu is left alone).
+    if "-cpu" not in out:
+        for j in range(len(out) - 1):
+            if out[j] == "-machine":
+                out[j + 2:j + 2] = ["-cpu", "Skylake-Client-v4", "-smp", "4"]
+                notes.append("added -cpu Skylake-Client-v4 -smp 4 (same CPU as install/smoke)")
+                break
     return out, notes
 
 

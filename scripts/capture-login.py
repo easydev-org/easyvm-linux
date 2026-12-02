@@ -36,6 +36,8 @@ SETTLE = 6 * 60
 # THE SAME ARGV THE LEG USES, so this photographs the machine the leg will drive.
 BOOT_ARGS = [
     "-machine", "q35,accel=kvm,vmport=off",
+    "-cpu", "Skylake-Client-v4",
+    "-smp", "4",
     "-serial", "file:console.log",
     "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
     "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",

@@ -118,7 +118,7 @@ BOOT_TIMEOUT = {boot_timeout}
 # `launch` takes a verbatim vector. MEASURED on run 46182730862: without it qemu picked a default
 # machine with no accelerator, booted under TCG, and never reached a QMP socket in the budget.
 MACHINE = {machine!r}
-ARGS = ["-machine", MACHINE] + {args!r}
+ARGS = ["-machine", MACHINE] + ["-cpu", "Skylake-Client-v4", "-smp", "4"] + {args!r}
 
 HOSTNAME = os.environ.get("hostname", "{hostname}")
 TIMEZONE = os.environ.get("timezone", "{timezone}")

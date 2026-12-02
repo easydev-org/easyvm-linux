@@ -594,7 +594,7 @@ FAILURE_WORDS = ("could not", "failed", "error", "unable to", "no space")
 DONE_WORDS = ("all done", "installation completed", "has been installed", "you may now",
               "instalación completada", "instalacion completada", "ya puede")
 
-ARGS = ["-machine", MACHINE] + [
+ARGS = ["-machine", MACHINE] + ["-cpu", "Skylake-Client-v4", "-smp", "4"] + [
     "-display", "none",
 {args}]
 

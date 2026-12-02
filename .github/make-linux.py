@@ -121,7 +121,7 @@ MACHINE = {machine!r}
 # `-machine` FIRST, THEN THE DEVICES. `-serial` IS NOT HERE: the engine adds
 # `-serial file:<work>/console.log` to a verbatim vector that has none, because `/api/state` promises
 # that file. A script naming the path would be a second copy of a fact the daemon owns.
-ARGS = ["-machine", MACHINE] + {args!r}
+ARGS = ["-machine", MACHINE] + ["-cpu", "Skylake-Client-v4", "-smp", "4"] + {args!r}
 
 # THE FIRMWARE'S OWN SENTENCE. A disk it cannot start answers
 # `BdsDxe: failed to load ... : Not Found` / `No bootable option or device was found`.

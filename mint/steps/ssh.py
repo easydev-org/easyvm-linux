@@ -40,6 +40,10 @@ from lib.sshstage import run as run_stage   # noqa: E402
 BOOT_ARGS = [
     "-machine",
     "q35,accel=kvm,vmport=off",
+    "-cpu",
+    "Skylake-Client-v4",
+    "-smp",
+    "4",
     "-serial",
     "file:console.log",
     "-drive",
