@@ -255,6 +255,8 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
             ("systemctl in profile", "exists /run/current-system/sw/bin/systemctl"),
             ("curl in profile", "exists /run/current-system/sw/bin/curl"),
             ("ls /nix/var/nix/profiles/system/bin", "ls /nix/var/nix/profiles/system/bin"),
+            ("head configuration.nix 30", "head-n 30 /etc/nixos/configuration.nix"),
+            ("grep hostName in config", "grep networking.hostName /etc/nixos/configuration.nix"),
             # = WHERE IS nixpkgs? `nixos-rebuild switch` failed with `file 'nixpkgs/nixos' was not found
             # in the Nix search path`, so the channel / nixpkgs source must be found and named in NIX_PATH.
             ("channels dir", "exists /nix/var/nix/profiles/per-user/root/channels"),
