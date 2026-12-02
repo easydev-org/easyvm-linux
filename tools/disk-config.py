@@ -64,7 +64,8 @@ done
 [ -s /tmp/easyvm-bootstrap.sh ] || { echo "easyvm-bootstrap: could not fetch $URL" >&2; exit 1; }
 chmod +x /tmp/easyvm-bootstrap.sh
 # fetch first (done above), then run with its own PATH; output to the console AND a log
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh /tmp/easyvm-bootstrap.sh 2>&1 | tee /tmp/easyvm-bootstrap.log
+mkdir -p /var/log
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh /tmp/easyvm-bootstrap.sh 2>&1 | tee /var/log/easyvm-bootstrap.log
 rc=$?
 touch "$MARK"
 exit $rc
