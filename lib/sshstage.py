@@ -685,41 +685,40 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
                 # "sudo asked two minutes ago", because OCR of a scrolling console is not a state
                 # machine.
                 #
-                # = BUT nixos ASKS TWICE, AND THE FIRST ASK IS EATEN BY ITS LECTURE ==========
+                # = ONE ANSWER, AND IT IS TYPED ONLY AFTER THE LECTURE HAS SETTLED ==========
                 #
-                # MEASURED on nixos (run e899839): the console showed sudo's first-use lecture
+                # MEASURED on nixos (runs e899839, e2c460f): sudo prints a first-use lecture
                 #
                 #     We trust you have received the usual lecture...
                 #     The password you type will not be visible.
                 #     [sudo] password for vmuser:
                 #
-                # and the password typed under that lecture never reached the prompt - the display was
-                # still drawing it. So ONE retry is allowed, gated ONLY on `console_state` (the BOTTOM
-                # of the frame): the prompt is CURRENT if it is the last thing on screen, and a prompt
-                # that has been answered never is. This cannot fire on scrollback, which is what made
-                # the old retries type into the shell and the seeder.
-                await step.sleep(8)
-                frame = await vm.screenshot()
-                seen = ((await asyncio.to_thread(_text, frame)).lower()
-                        .replace("passuord", "password").replace("assuord", "password"))
-                if console_state(seen) == "password":
-                    step.note("sudo's prompt is still current after the lecture; answering once more")
-                    await vm.type(pw, gap_ms=800)
-                    await vm.key("ret")
-                await step.sleep(14)
+                # and it RETURNS THE PASSWORD PROMPT. The password must be typed AFTER that prompt is
+                # fully drawn - a password sent while the lecture is still printing is consumed by the
+                # display and never reaches the prompt. An earlier attempt at a "retry if the prompt is
+                # still there" fired on the prompt that the FIRST answer had already satisfied and
+                # typed `admin1` into the shell (`-bash: admin1: command not found`), so there is no
+                # retry: the prompt is waited for STABLY (three reads in a row agree it is a password
+                # prompt, so the lecture has stopped changing the frame), then answered once.
+                await step.sleep(16)
 
             saw_sudo = False
             # UP TO FORTY SECONDS: nixos resolves the user through a slow PAM stack, and MEASURED
             # (run 918f34d) a blind password typed before the prompt is ready is rejected and then
             # the REAL prompt appears - the retry that follows is what has to answer it, so this wait
             # being long enough is the difference between one clean answer and a rejected first try.
-            for _ in range(20):
+            # STABLE MEANS THREE READS IN A ROW: a lecture is still PRINTING while its lines are
+            # still appearing, so the prompt is only settled once the frame stops changing.
+            stable = 0
+            for _ in range(24):
                 await step.sleep(2)
                 frame = await vm.screenshot()
                 seen = ((await asyncio.to_thread(_text, frame)).lower()
                         .replace("passuord", "password").replace("assuord", "password"))
-                if any("sudo" in ln and "password" in ln for ln in seen.splitlines()) \
-                        or console_state(seen) == "password":
+                is_pw = (any("sudo" in ln and "password" in ln for ln in seen.splitlines())
+                         or console_state(seen) == "password")
+                stable = stable + 1 if is_pw else 0
+                if stable >= 3:
                     saw_sudo = True
                     break
             # = NO PROMPT MEANS SUDO DID NOT ASK, SO NO PASSWORD IS TYPED ================
