@@ -34,7 +34,11 @@ MACHINE = 'q35,accel=kvm,vmport=off'
 # THE SSH STAGE'S VECTOR.
 ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd', '-drive', 'if=pflash,format=raw,file=OVMF_VARS.fd', '-m', '4096', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-device', 'virtio-vga,xres=1920,yres=1080', '-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0', '-device', 'usb-kbd,bus=xhci.0', '-drive', 'file=disk.raw,if=none,format=raw,discard=unmap,id=target', '-device', 'virtio-blk-pci,drive=target,bootindex=0', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450']
 
-USER = os.environ.get("SMOKE_USER", "vmuser")
+# = THE INSTALLER MAY RENAME THE ACCOUNT. `ubuntu/steps/install.py` records that THIS installer
+# REFORMATS `vmuser` to `vm-user` (it will not accept a name without a separator), so the account the
+# disk actually has might be `vm-user`, not `vmuser` - which would explain a login that echoes the name
+# and then refuses the password: `vmuser` is not an account at all. So BOTH are tried.
+USERS = [u for u in os.environ.get("SMOKE_USERS", "vmuser:vm-user").split(":") if u]
 # THE CANDIDATES, MOST LIKELY FIRST. `admin1` is what the install types; `vmpass` is what the seeder
 # sets; the rest are common defaults, in case the install's account page set something else.
 PASSWORDS = [p for p in os.environ.get(
@@ -99,71 +103,69 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         if _state(text):
             break
 
-    # = TRY EACH PASSWORD, EACH UP TO TRIES_PER_PASSWORD TIMES ===================================
+    # = TRY EACH USER x PASSWORD, EACH UP TO TRIES_PER_PASSWORD TIMES ===========================
     outcomes: dict[str, str] = {}
-    for pw in PASSWORDS:
-        got_in = False
-        for attempt in range(1, TRIES_PER_PASSWORD + 1):
-            # get back to a login prompt
-            for _ in range(4):
-                cur = _state(text)
-                if cur == "login":
-                    break
-                if cur == "" or cur == "shell":
-                    # try to reach login: ctrl-c then return
-                    await vm.key("ctrl+c")
-                    await asyncio.sleep(1)
-                    await vm.key("ret")
-                    await asyncio.sleep(2)
-                text = _text(await vm.screenshot())
-            # clear modifiers, type user, return
-            for mod in ("ctrl", "alt", "shift"):
-                await vm.key(mod)
-                await asyncio.sleep(0.2)
-            await vm.type(USER, gap_ms=400)
-            await vm.key("ret")
-            await asyncio.sleep(3)
-            # wait for password prompt then type it slowly
-            for _ in range(6):
-                if _state(_text(await vm.screenshot())) == "password":
-                    break
-                await asyncio.sleep(2)
-            await asyncio.sleep(3)
-            await vm.type(pw, gap_ms=1000)
-            await vm.key("ret")
-            await asyncio.sleep(4)
-            frame = await vm.screenshot()
-            text = _text(frame)
-            (work / ("try-%s-%d.png" % (pw, attempt))).write_bytes(frame.png)
-            low = text.lower()
-            if "login incorrect" in low:
-                log_step("password %r try %d: Login incorrect (text %r)"
-                         % (pw, attempt, text[-60:].replace("\n", " ")))
-                continue
-            # no "Login incorrect": ask whether a shell answers
-            await vm.type("echo SMOKE_OK_%s" % pw, gap_ms=200)
-            await vm.key("ret")
-            await asyncio.sleep(3)
-            text = _text(await vm.screenshot())
-            if ("SMOKE_OK" in text.upper()) or _state(text) == "shell":
-                log_step("password %r try %d: LOGGED IN" % (pw, attempt))
-                got_in = True
+    winner = None
+    for user in USERS:
+        for pw in PASSWORDS:
+            if winner:
                 break
-            log_step("password %r try %d: no clear refusal, no shell (text %r)"
-                     % (pw, attempt, text[-60:].replace("\n", " ")))
-        outcomes[pw] = "IN" if got_in else "rejected"
-        if got_in:
-            break
+            got_in = False
+            for attempt in range(1, TRIES_PER_PASSWORD + 1):
+                # get back to a login prompt
+                for _ in range(4):
+                    cur = _state(text)
+                    if cur == "login":
+                        break
+                    if cur in ("", "shell"):
+                        await vm.key("ctrl+c")
+                        await asyncio.sleep(1)
+                        await vm.key("ret")
+                        await asyncio.sleep(2)
+                    text = _text(await vm.screenshot())
+                for mod in ("ctrl", "alt", "shift"):
+                    await vm.key(mod)
+                    await asyncio.sleep(0.2)
+                await vm.type(user, gap_ms=400)
+                await vm.key("ret")
+                await asyncio.sleep(3)
+                for _ in range(6):
+                    if _state(_text(await vm.screenshot())) == "password":
+                        break
+                    await asyncio.sleep(2)
+                await asyncio.sleep(3)
+                await vm.type(pw, gap_ms=1000)
+                await vm.key("ret")
+                await asyncio.sleep(4)
+                frame = await vm.screenshot()
+                text = _text(frame)
+                (work / ("try-%s-%s-%d.png" % (user, pw, attempt))).write_bytes(frame.png)
+                if "login incorrect" in text.lower():
+                    log_step("user %r pw %r try %d: Login incorrect (text %r)"
+                             % (user, pw, attempt, text[-60:].replace("\n", " ")))
+                    continue
+                await vm.type("echo SMOKE_OK", gap_ms=200)
+                await vm.key("ret")
+                await asyncio.sleep(3)
+                text = _text(await vm.screenshot())
+                if ("SMOKE_OK" in text.upper()) or _state(text) == "shell":
+                    log_step("user %r pw %r try %d: LOGGED IN" % (user, pw, attempt))
+                    got_in = True
+                    winner = (user, pw)
+                    break
+                log_step("user %r pw %r try %d: no refusal, no shell (text %r)"
+                         % (user, pw, attempt, text[-60:].replace("\n", " ")))
+            outcomes["%s / %s" % (user, pw)] = "IN" if got_in else "rejected"
 
     log_step("SUMMARY of console logins:")
-    for pw, res in outcomes.items():
-        log_step("  %-10s %s" % (pw, res))
-    good = [pw for pw, r in outcomes.items() if r == "IN"]
+    for label, res in outcomes.items():
+        log_step("  %-20s %s" % (label, res))
+    good = [k for k, r in outcomes.items() if r == "IN"]
     if not good:
-        raise SystemExit("NO candidate password logged in at the console - the disk's account does not "
-                         "take any of %r; this is not keystroke loss (the name arrived), it is the "
-                         "account's password" % PASSWORDS)
-    log_step("RESULT: the console logs in with %r" % good)
+        raise SystemExit("NO user x password logged in - tried users %r, passwords %r; the disk's "
+                         "account takes none (not keystroke loss - the name echoes). The account name "
+                         "or password itself is wrong." % (USERS, PASSWORDS))
+    log_step("RESULT: the console logs in with user/password = %s" % (winner,))
 
     try:
         await vm.stop()
