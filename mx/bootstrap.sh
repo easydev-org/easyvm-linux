@@ -690,19 +690,15 @@ if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ]; then
         # but `services.openssh.enable` and `networking.hostName` are safest set once. Remove any prior
         # easyvm block first so a re-run does not stack them.
         sed -i '/# --- easyvm-seed begin ---/,/# --- easyvm-seed end ---/d' "$CONF" 2>/dev/null || true
-        # = EVERY PERSISTENT FACT IS DECLARED HERE, NOT WRITTEN AS A FILE ==================
-        #
-        # MEASURED on nixos (run 559bbce): with only openssh/hostname declared, the seeder got past
-        # the sshd stage and then reached `timezone locale LANG=...` - and those phases write
-        # `/etc/localtime`, `/etc/timezone`, `/etc/locale.conf`, all of which on nixos are SYMLINKS
-        # INTO `/nix/store` and READ-ONLY (the same reason `/etc/hostname` failed earlier). A file
-        # write there either fails under `set -e` or is silently reverted on the next rebuild.
-        #
-        # THE FIX IS THE NIXOS WAY: time zone, locale, and the DNS resolver are DECLARED, so one
-        # `nixos-rebuild switch` sets them persistently and correctly. `networking.nameservers` is
-        # the declarative form of `/etc/resolv.conf`, and the bridge resolver is the only one a guest
-        # may use (the daemon's own name table), so it is named here.
-        cat >>"$CONF" <<NIXEOF
+        # = THE BLOCK MUST GO INSIDE THE TOP-LEVEL ATTRSET, NOT AFTER IT ==================
+        # MEASURED on nixos (run 93c99f4): appending with `cat >>` put the attributes AFTER the file's
+        # final `}`, i.e. at Nix top level, which is a syntax error:
+        #     error: syntax error, unexpected '=', expecting end of file
+        #     at /etc/nixos/configuration.nix:138:23:  networking.hostName = "easyvm-nixos";
+        # A Calamares nixos configuration.nix is `{ config, pkgs, ... }: { ... }` and ends with `}`.
+        # So the block is INSERTED BEFORE THE LAST LINE THAT IS EXACTLY `}` (the attrset's close), which
+        # keeps it a top-level attribute inside the attrset no matter how many braces precede it.
+        _block=$(cat <<NIXEOF
   # --- easyvm-seed begin ---
   networking.hostName = "$TARGET_HOST";
   networking.nameservers = [ "$BRIDGE_DNS" ];
@@ -711,23 +707,27 @@ if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ]; then
   i18n.extraLocaleSettings = { LC_ALL = "en_US.UTF-8"; };
   console.keyMap = "us";
   services.openssh.enable = true;
-  # = A PLAIN LISTENING DAEMON, NOT SOCKET ACTIVATION ================================
-  # MEASURED (run 559bbce): with only `enable = true`, nixos may use `ssh.socket` (systemd socket
-  # activation), and the daemon only spawns on the FIRST connection - which the daemon's own short
-  # probe can miss, leaving the ssh wait with no answer. `startWhenNeeded = false` makes it a
-  # traditional always-listening sshd, which is what every other leg's ssh expects.
   services.openssh.startWhenNeeded = false;
   services.openssh.settings.PasswordAuthentication = true;
   services.openssh.settings.PermitRootLogin = "yes";
-  # NIXOS SHIPS ITS FIREWALL ON, AND IT DROPS INBOUND 22. MEASURED (run 559bbce): the seeder reached
-  # READY - sshd declared and started by the rebuild - but ssh never answered, because `networking.
-  # firewall` was still blocking the port. The stage's whole contract needs ssh reachable, so the
-  # firewall is opened: this is a test guest on the daemon's own bridge, not an exposed host.
   networking.firewall.enable = false;
   security.sudo.wheelNeedsPassword = false;
   services.qemuGuest.enable = true;
   # --- easyvm-seed end ---
 NIXEOF
+)
+        # Find the number of the LAST line that is exactly `}` and insert the block just before it.
+        _lastclose=$(grep -n '^}' "$CONF" | tail -1 | cut -d: -f1)
+        if [ -n "$_lastclose" ]; then
+            awk -v n="$_lastclose" -v blk="$_block" '
+                NR==n { print blk }
+                { print }
+            ' "$CONF" >"$CONF.new" && mv "$CONF.new" "$CONF"
+        else
+            # No bare `}` line to anchor on: fall back to appending (better than doing nothing) and say so.
+            printf '%s\n' "$_block" >>"$CONF"
+            say "nixos: WARNING no closing brace line found; appended block at end (may not be valid)"
+        fi
         say "nixos: configuration.nix updated ($(grep -c 'easyvm-seed begin' "$CONF") block)"
         # nixos-rebuild itself shells out to `nix`, so the profile bin dir must be on PATH.
         export PATH="/run/current-system/sw/bin:$PATH"
