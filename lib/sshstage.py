@@ -686,20 +686,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
             # sleeps, so this stays inside its own patience.
             await vm.type(pw, gap_ms=600)
             await vm.key("ret")
-            await step.sleep(4)
+            await step.sleep(6)
+            # = RETRY ONLY IF SUDO IS *ASKING NOW*, NOT IF IT EVER ASKED =================
+            #
+            # MEASURED on nixos and endeavour (run 5c3a65d): after a password that sudo ACCEPTED,
+            # the console showed
+            #
+            #     [vmuser@nixos ~]$ admin1
+            #     -bash: admin1: command not found
+            #
+            # - the retry typed `admin1` again into the SHELL, because the test found `sudo password`
+            # in the SCROLLBACK, where the answered prompt still sat. A prompt that has been answered
+            # is no longer the LAST line. So the retry asks `console_state` - which reads the BOTTOM of
+            # the frame - and retypes only when the CURRENT prompt is still a password prompt, or the
+            # last line carries sudo's `Sorry, try again`.
             for _ in range(2):
                 frame = await vm.screenshot()
                 seen = ((await asyncio.to_thread(_text, frame)).lower()
                         .replace("passuord", "password").replace("assuord", "password"))
-                lines = [ln for ln in seen.splitlines()]
-                retry = any("sorry" in ln or ("sudo" in ln and "password" in ln) for ln in lines)
-                if not retry:
+                tail = [ln for ln in seen.splitlines() if ln.strip()][-3:]
+                if console_state(seen) != "password" and not any("sorry" in ln for ln in tail):
                     break
                 step.note("sudo asked again; retyping the password")
                 await vm.type(pw, gap_ms=600)
                 await vm.key("ret")
-                await step.sleep(4)
-            await step.sleep(16)
+                await step.sleep(6)
+            await step.sleep(14)
 
         async def login_now() -> str:
             return await login_tty(step, vm, user, [gui_password, seed_password])
