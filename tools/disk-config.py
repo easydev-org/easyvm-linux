@@ -184,41 +184,71 @@ def install_oneshot(disk: pathlib.Path, root: str, url: str, run_now: bool) -> N
         #       `mkdir-p` lstat()s every path element and refuses a symlink even when the final directory
         #       is there. So a directory is created ONLY when it is absent, and an existing one is left
         #       exactly as the distribution made it (symlink or not).
-        targets = [
-            "/usr/local/bin",
-            "/etc/systemd/system",
-            "/etc/systemd/system/multi-user.target.wants",
-            "/etc/local.d",
-        ]
-        probe = _fish(disk, root, ["exists " + t for t in targets] + ["exists /etc/rc.local"])
-        answers = [ln.strip().lower() for ln in probe.stdout.splitlines() if ln.strip()]
-        have = {t: (answers[i] == "true") for i, t in enumerate(targets)}
-        has_systemd = have["/etc/systemd/system"]
-        has_openrc = have["/etc/local.d"]
-        has_rclocal = len(answers) > len(targets) and answers[len(targets)] == "true"
+        # PROBE: for each directory, whether it must be created. `exists` is lstat-based and returns
+        # true for a SYMLINK even when its target is absent, which is not enough to know we can write
+        # INTO it. For the systemd wants directory we need `is-dir` (real directory) and `is-symlink`,
+        # because MEASURED on nixos (CI, 21c7714):
+        #     ln_sf: ... multi-user.target.wants ...: No such file or directory
+        # while `exists` said true - i.e. it is a symlink that does not resolve to a usable directory.
+        probe = _fish(disk, root, [
+            "exists /usr/local/bin",
+            "exists /etc/systemd/system",
+            "is-dir /etc/systemd/system/multi-user.target.wants",
+            "is-symlink /etc/systemd/system/multi-user.target.wants",
+            "exists /etc/local.d",
+            "exists /etc/rc.local",
+        ])
+        # A SECOND, DIAGNOSTIC-ONLY pass that names WHERE the systemd directories point, so a failure
+        # here is aimed rather than guessed (printed to the CI log; nothing is asserted on it).
+        # EVERY DIAGNOSTIC LINE IS PREFIXED WITH `-` (guestfish: "do not exit if this command fails")
+        # because `readlink` on a non-symlink is an error, and in stdin mode the FIRST error exits.
+        diag = _fish(disk, root, [
+            "-is-dir /etc/systemd/system",
+            "-is-symlink /etc/systemd/system",
+            "-readlink /etc/systemd/system",
+            "-readlink /etc/systemd/system/multi-user.target.wants",
+        ])
+        print("--- systemd layout probe ---")
+        for ln in diag.stdout.splitlines():
+            print("  " + ln)
+        a = [ln.strip().lower() for ln in probe.stdout.splitlines() if ln.strip()]
+        def ans(i, default="false"):
+            return a[i] if len(a) > i else default
+        local_bin_exists = ans(0) == "true"
+        systemd_exists = ans(1) == "true"
+        wants_is_dir = ans(2) == "true"
+        wants_is_symlink = ans(3) == "true"
+        openrc_exists = ans(4) == "true"
+        rclocal_exists = ans(5) == "true"
+        # A REAL, writable directory is `is-dir true` AND `is-symlink false`. Anything else (a dangling
+        # symlink, a symlink into the read-only store, or nothing) is replaced by a real directory.
+        wants_usable = wants_is_dir and not wants_is_symlink
 
         cmds = []
-        for t in targets:
-            if not have.get(t):
-                cmds.append("mkdir-p " + t)
+        if not local_bin_exists:
+            cmds.append("mkdir-p /usr/local/bin")
         cmds += [
             "upload %s /usr/local/bin/easyvm-bootstrap" % oneshot,
             "chmod 0755 /usr/local/bin/easyvm-bootstrap",
         ]
-        if has_systemd:
-            cmds += [
-                "upload %s /etc/systemd/system/easyvm-bootstrap.service" % unit,
-                "ln-sf /etc/systemd/system/easyvm-bootstrap.service "
-                "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service",
-            ]
-        if has_openrc:
+        if systemd_exists:
+            cmds.append("upload %s /etc/systemd/system/easyvm-bootstrap.service" % unit)
+            wants = "/etc/systemd/system/multi-user.target.wants"
+            if not wants_usable:
+                # `-rm` (leading dash) ignores a missing path; then MAKE the directory real, so the
+                # link below lands in a directory that really exists instead of through a dead symlink.
+                cmds.append("-rm " + wants)
+                cmds.append("mkdir-p " + wants)
+            cmds.append("ln-sf /etc/systemd/system/easyvm-bootstrap.service "
+                        + wants + "/easyvm-bootstrap.service")
+        if openrc_exists:
             cmds += [
                 "upload %s /etc/local.d/easyvm-bootstrap.start" % locald,
                 "chmod 0755 /etc/local.d/easyvm-bootstrap.start",
             ]
-        if has_rclocal:
+        if rclocal_exists:
             cmds.append("write-append /etc/rc.local /usr/local/bin/easyvm-bootstrap\n")
-        if not (has_systemd or has_openrc or has_rclocal):
+        if not (systemd_exists or openrc_exists or rclocal_exists):
             raise SystemExit(
                 "no init hook found (no /etc/systemd/system, /etc/local.d or /etc/rc.local); "
                 "refusing to publish a disk whose oneshot would never run")
