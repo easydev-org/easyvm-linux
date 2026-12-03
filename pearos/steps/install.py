@@ -207,14 +207,31 @@ CARD_RECT = (780, 390, 1140, 700)
 FULL_RECT = (0, 0, 1920, 1040)
 CARD_PAGES = ("language", "recovery")
 
+# = THE LOCATION PAGE CARRIES THE RUNNER'S OWN IP-DERIVED ZONE, SO IT IS NOT COMPARED WHOLE ===
+# MEASURED on pearos (install runs 47020952532 vs 47024425296, same commit): the SAME reference
+# matched the location page at 0.0068 in one run and failed at 0.0235 in the next. The cause is not
+# rendering drift but the page's OWN CONTENT: the `Region: ... Zone: ...` row shows the installer's
+# AUTO-DETECTED time zone, which follows the observing IP - `Asia / Tokyo` in the pod the reference
+# was cut on, `America / Denver` on a GitHub runner. Comparing the whole frame therefore compares a
+# value that changes with where the run executes.
+#
+# The two "The system language will be set to ... Change..." lines are STABLE (always American
+# English) and sit at the same rows in both (MEASURED: y 846 and 884 in the reference AND the
+# runner). So the location page is compared over those two lines only - everything the page must
+# prove, nothing that depends on the IP.
+LOCATION_RECT = (0, 828, 1920, 912)
+
 
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture.
 
-    The rectangle depends on which kind of screen the page is; see CARD_RECT / FULL_RECT for the
-    measurement that says why one is not enough.
+    The rectangle depends on which kind of screen the page is; see CARD_RECT / FULL_RECT /
+    LOCATION_RECT for the measurement that says why one is not enough.
     """
-    rect = CARD_RECT if name in CARD_PAGES else FULL_RECT
+    if name == "location":
+        rect = LOCATION_RECT
+    else:
+        rect = CARD_RECT if name in CARD_PAGES else FULL_RECT
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
                               rect, threshold=PIXEL_THRESHOLD)
 
