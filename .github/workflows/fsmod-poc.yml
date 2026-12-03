@@ -1,0 +1,93 @@
+name: fsmod poc
+
+# A THROWAWAY PROOF that easyfsmod can edit the filesystems our disks really use - INCLUDING a btrfs
+# whose root is the `@` subvolume (the case manjaro/cachyos/anduinos boot from, and the one a plain
+# `mount /dev/vdb /mnt` gets wrong).
+#
+# THIS IS THE REPLACEMENT FOR tools/disk-config.py's HAND-WRITTEN guestfish CALLS: if this passes,
+# `Editor` covers every operation disk-config needs (write a file with a mode, mkdir, symlink, run a
+# command, mount a subvolume) without us maintaining a guestfish command sequence.
+#
+# EVERYTHING (seed build AND edit) happens INSIDE easyfsmod's Debian appliance - no host loop-mount, no
+# privileges beyond /dev/kvm, nothing written to the runner outside /tmp.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  poc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:v0.0.5-raw
+      options: --device /dev/kvm
+    steps:
+      - name: install qemu-system + easyfsmod, prove btrfs @ editing
+        run: |
+          set -eux
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              qemu-system-x86 qemu-utils
+          pip install --no-cache-dir "git+https://github.com/easydev-org/easyeditfs.git"
+          echo "=== kvm present? ==="; ls -l /dev/kvm || echo "no /dev/kvm (TCG fallback)"
+          python3 -c "import easyfsmod; print('easyfsmod', easyfsmod.__version__)"
+
+          python3 - <<'PY'
+          import pathlib
+          from easyfsmod import Editor
+
+          work = pathlib.Path("/tmp/fsmodpoc"); work.mkdir(parents=True, exist_ok=True)
+          seed = work / "seed.qcow2"
+          # a 2 GiB blank disk; easyfsmod's appliance mkfs's it btrfs and we build @ / @home with btrfs
+          # subvolume commands INSIDE the appliance (no host mount at all).
+          import subprocess
+          subprocess.run(["qemu-img", "create", "-f", "qcow2", str(seed), "2G"], check=True)
+
+          with Editor(str(work), fs="btrfs") as ed:
+              ed.open(str(seed)).mkfs()          # mkfs.btrfs -f /dev/vdb, inside the appliance
+              ed.run("mkdir -p /mnt")
+              assert ed.run("mount /dev/vdb /mnt")[0] == 0
+              # THE REAL DISK SHAPE: root is subvolume @, plus @home; /etc lives inside @.
+              for sub in ("@", "@home"):
+                  st, o = ed.run("btrfs subvolume create /mnt/%s" % sub)
+                  assert st == 0, "subvol create %s: %r" % (sub, o)
+              st, o = ed.run("btrfs subvolume set-default /mnt/@")   # a plain mount then lands on @
+              assert st == 0, "set-default @: %r" % o
+              ed.run("umount /mnt")
+              ed.close(str(work / "seeded.raw"), format="raw", sparse=True)
+          print("seed built: btrfs with @ / @home")
+
+          # EDIT the seeded disk, mounting the `@` subvolume EXPLICITLY (not ed.mount(), whose plain
+          # `mount /dev/vdb /mnt` is exactly the bug for a disk rooted in @).
+          with Editor(str(work), fs="btrfs") as ed:
+              ed.open(str(work / "seeded.raw"), format="raw")
+              ed.run("mkdir -p /mnt")
+              st, o = ed.run("mount -o subvol=@ /dev/vdb /mnt")
+              assert st == 0, "mount subvol=@ failed: %r" % o
+              ed.run("mkdir -p /mnt/etc")
+              ed.write("/etc/easyvm-probe", "EDITED-VIA-EASYFSMOD\n", mode=0o755)
+              ed.run("mkdir -p /mnt/etc/systemd/system/multi-user.target.wants")
+              ed.run("ln -sf /etc/easyvm-probe /mnt/etc/systemd/system/multi-user.target.wants/easyvm.service")
+              got = ed.read("/etc/easyvm-probe").decode()
+              assert got == "EDITED-VIA-EASYFSMOD\n", "read-back mismatch: %r" % got
+              mode = ed.run("stat -c %a /mnt/etc/easyvm-probe")[1].strip()
+              link = ed.run("readlink /mnt/etc/systemd/system/multi-user.target.wants/easyvm.service")[1].strip()
+              ed.run("sync; umount /mnt")
+              ed.close(str(work / "edited.raw"), format="raw", sparse=True)
+          print("in-guest read-back OK:", repr(got), "mode:", mode, "link:", link)
+
+          # RE-OPEN the EDITED image: the change must be on disk in @ and survive a fresh appliance.
+          with Editor(str(work), fs="btrfs") as ed:
+              ed.open(str(work / "edited.raw"), format="raw")
+              ed.run("mkdir -p /mnt")
+              st, o = ed.run("mount -o subvol=@ /dev/vdb /mnt")
+              assert st == 0, "re-mount subvol=@ failed: %r" % o
+              probe = ed.read("/etc/easyvm-probe").decode()
+              mode2 = ed.run("stat -c %a /mnt/etc/easyvm-probe")[1].strip()
+              link2 = ed.run("readlink /mnt/etc/systemd/system/multi-user.target.wants/easyvm.service")[1].strip()
+              ed.run("sync; umount /mnt")
+          assert probe == "EDITED-VIA-EASYFSMOD\n", "edit did not persist: %r" % probe
+          assert mode2 == mode == "755", "mode wrong: %r/%r" % (mode, mode2)
+          assert link2 == "/etc/easyvm-probe", "symlink wrong: %r" % link2
+          print("POC PASSED: btrfs @ edited via easyfsmod; file+mode+symlink persisted across a fresh boot.")
+          PY
