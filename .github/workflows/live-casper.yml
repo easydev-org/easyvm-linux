@@ -1,0 +1,129 @@
+name: live casper family
+
+# THE CASPER FAMILY, ALL AT ONCE: can route 2 be built+proven for EVERY distro whose live ISO uses
+# casper (Ubuntu's persistence machinery)?
+#
+# = WHY A MATRIX AND NOT A DISPATCH INPUT ===============================================
+#
+# `workflow_dispatch` inputs are validated against the workflow file as GitHub has indexed it on the
+# default branch, and a freshly-pushed input list is not accepted until that index catches up - a
+# dispatch with `-f from_tag=...` answered `"from_tag" is not a permitted key` (422) right after the
+# file gained it. A MATRIX has no such moving part: the tag list is IN the file, so editing the file is
+# the whole interface.
+#
+# = WHAT IS IN THE FAMILY, MEASURED FROM THE REAL ISOs =================================
+#
+# The live-boot mechanism is visible in each ISO's root directory (read from the first MiB of the real
+# ISO - see the table in lib/livedisk.py's history):
+#
+#   ubuntu  kubuntu  mint  zorin  popos        CASPER/   <- casper; route 2's casper-rw applies
+#   manjaro cachyos endeavour pearos           ARCH/     <- archiso; NOT casper
+#   anduinos                                   LIVEOS/   <- Debian live-boot; NOT casper
+#   mx                                         ANTIX/    <- antiX live; NOT casper
+#   nixos                                      (own)     <- NixOS; NOT casper
+#
+# So route 2 as built (a `casper-rw` partition read by casper) covers the CASPER ROW only. This workflow
+# builds and proves exactly that row - the honest answer to "can all 12 do it": the 5 casper distros
+# can with THIS build; the other 7 need their own live-boot mechanism.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: ubuntu,  iso: iso-ubuntu-desktop, out: live-ubuntu }
+          - { leg: kubuntu, iso: iso-kubuntu-desktop, out: live-kubuntu }
+          - { leg: mint,    iso: iso-mint-cinnamon,   out: live-mint }
+          - { leg: zorin,   iso: iso-zorin-core,      out: live-zorin }
+          - { leg: popos,   iso: iso-popos-desktop,   out: live-popos }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      # A PLAIN DEBIAN: build only, no machine driven. No root, no CAP_SYS_ADMIN needed.
+      image: debian:bookworm-slim
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install the build tools
+        run: |
+          set -eux
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            gdisk e2fsprogs xorriso curl ca-certificates python3 python3-pip git zstd
+
+      - name: pull the live ISO from ghcr
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          python3 -m pip install --quiet --break-system-packages \
+            "git+https://github.com/easydev-org/easyvm-client.git@main"
+          mkdir -p out
+          python3 - <<'PY'
+          import os
+          from easyvm.oci import Registry
+          reg = Registry("ghcr.io", "easydev-org/easyvm-linux", token=os.environ["GITHUB_TOKEN"])
+          got = reg.pull("${{ matrix.iso }}", "out/iso")
+          print("iso ->", got, got.stat().st_size, "bytes")
+          PY
+
+      - name: fetch the easyvm-agent release binary
+        env:
+          AGENT: easyvm-agent-linux-amd64
+        run: |
+          set -eux
+          url="https://github.com/easydev-org/easyvm-agent/releases/download/v0.1.0/${AGENT}"
+          curl -fL --retry 4 -o out/agent "$url"
+          ls -l out/agent
+          head -c 4 out/agent | od -An -tx1 | grep -q "7f 45 4c 46"
+
+      - name: build the persistent live disk, and let it verify itself
+        run: |
+          set -eux
+          python3 scripts/build-live-disk.py \
+            --iso out/iso --out disk.raw --agent out/agent --tail-mib 4096 --work out/work
+
+      - name: publish the disk
+        uses: easydev-org/easyactions/oci-push@main
+        with:
+          token: ${{ github.token }}
+          repository: easydev-org/easyvm-linux
+          tag: ${{ matrix.out }}
+          path: disk.raw
+          compress: zstd
+
+  prove:
+    needs: build
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5-raw
+      group: live-casper
+      disks_repository: easydev-org/easyvm-linux
+      user: vmuser
+      password: admin1
+      # ONE CALL, FIVE STAGES: stage-python runs them as its own matrix. Each boots its tag with
+      # `ubuntu/steps/live_poc.py`, which reads the guest's own proof back from the casper-rw upper/.
+      stages: |
+        [
+          {"name": "live-ubuntu",  "script": "ubuntu/steps/live_poc.py",
+           "assets": {"disk.raw": "live-ubuntu"},  "out": "live-ubuntu-proof.raw",  "timeout": 30},
+          {"name": "live-kubuntu", "script": "ubuntu/steps/live_poc.py",
+           "assets": {"disk.raw": "live-kubuntu"}, "out": "live-kubuntu-proof.raw", "timeout": 30},
+          {"name": "live-mint",    "script": "ubuntu/steps/live_poc.py",
+           "assets": {"disk.raw": "live-mint"},    "out": "live-mint-proof.raw",    "timeout": 30},
+          {"name": "live-zorin",   "script": "ubuntu/steps/live_poc.py",
+           "assets": {"disk.raw": "live-zorin"},   "out": "live-zorin-proof.raw",   "timeout": 30},
+          {"name": "live-popos",   "script": "ubuntu/steps/live_poc.py",
+           "assets": {"disk.raw": "live-popos"},   "out": "live-popos-proof.raw",   "timeout": 30}
+        ]
