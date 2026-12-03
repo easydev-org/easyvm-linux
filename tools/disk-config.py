@@ -214,6 +214,20 @@ LOCALD = "#!/bin/sh\n/usr/local/bin/easyvm-bootstrap\n"
 RCLOCAL = "#!/bin/sh\n/usr/local/bin/easyvm-bootstrap\nexit 0\n"
 
 
+def _disk_fs(disk: pathlib.Path) -> str:
+    """The root filesystem TYPE (ext4/btrfs/xfs) from virt-filesystems; ext4 if it cannot tell."""
+    try:
+        r = _run(["virt-filesystems", "-a", str(disk), "--filesystems", "--long", "--no-title"],
+                 capture=True)
+    except SystemExit:
+        return "ext4"
+    for line in r.stdout.splitlines():
+        for tok in line.split()[1:]:
+            if tok in ("ext4", "ext3", "ext2", "btrfs", "xfs"):
+                return {"ext3": "ext4", "ext2": "ext4"}.get(tok, tok)
+    return "ext4"
+
+
 def _have_easyfsmod() -> bool:
     """True when the `easyfsmod` LIBRARY imports - the appliance is pulled at run time, not baked.
 
@@ -554,8 +568,8 @@ def main() -> int:
     ap.add_argument("--sparsify", action="store_true", help="virt-sparsify --in-place after (only if it grew)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--fs", default="", help="root filesystem type for easyfsmod (ext4/btrfs/xfs); auto-detected")
-    ap.add_argument("--backend", default="auto", choices=["auto", "docker", "fsmod", "guestfish"],
-                    help="disk-edit backend: auto (docker runtime image -> in-process easyfsmod -> guestfish)")
+    ap.add_argument("--backend", default="auto", choices=["auto", "docker", "guestfish"],
+                    help="disk-edit backend: auto (docker runtime image -> guestfish)")
     ap.add_argument("--image", default=os.environ.get("EASYFSMOD_IMAGE", "ghcr.io/easydev-org/easyfsmod:debian"),
                     help="the easyfsmod runtime image used by the docker backend")
     opts = ap.parse_args()
@@ -593,16 +607,6 @@ def main() -> int:
         return 0
     if opts.backend == "docker":
         raise SystemExit("--backend docker requested but docker/image %s is unavailable" % opts.image)
-
-    use_fsmod = _have_easyfsmod() and opts.backend in ("auto", "fsmod")
-    if use_fsmod:
-        fs = opts.fs or _disk_fs(disk)
-        print("disk-config: editing %s with easyfsmod (fs=%s, partition auto)" % (disk, fs))
-        install_oneshot_fsmod(disk, fs, opts.bootstrap_url, opts.run_now)
-        print("OK: %s now runs easyvm-bootstrap.sh at boot from %s (easyfsmod)" % (disk, opts.bootstrap_url))
-        return 0
-    if opts.backend == "fsmod":
-        raise SystemExit("--backend fsmod requested but easyfsmod/appliance is unavailable")
 
     need("guestfish", "virt-filesystems")
     root = opts.root or find_root(disk)
