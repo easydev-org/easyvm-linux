@@ -65,11 +65,16 @@ jobs:
           printf 'EDITED-BY-EASYFSMOD-RUNTIME\n' > "$W/oneshot.txt"
           # btrfs leg: the image AUTO-detects the @ root subvolume. We --put a file with a mode and make
           # a systemd-style symlink, then --get it back - all through the CLI, target disk via -v.
-          docker run --rm --device /dev/kvm \
+          # UPSTREAM IMAGE BUG: easyfsmod looks for /opt/easyfsmod/debian/easyfsmod-debian.raw but the
+          # runtime-image build shipped it as easyfsmod-debian-disk.raw.zst (its mv missed). We align the
+          # name inside the container with an --entrypoint wrapper, then exec the real CLI.
+          FIX='[ -e /opt/easyfsmod/debian/easyfsmod-debian.raw ] || (cd /opt/easyfsmod/debian && for f in easyfsmod-debian-disk.raw easyfsmod-debian-disk.raw.zst; do [ -e "$f" ] && ln -sf "$f" easyfsmod-debian.raw && break; done); exec easyfsmod "$@"'
+          docker run --rm --device /dev/kvm --entrypoint sh \
             -v "$W/disk.raw":/work/in.raw \
             -v "$W/out":/work/out \
             -v "$W/oneshot.txt":/work/oneshot.txt:ro \
             ghcr.io/easydev-org/easyfsmod:debian \
+            -c "$FIX" -- \
               --fs btrfs --source-format raw --source /work/in.raw \
               --put /work/oneshot.txt:/etc/easyvm-runtime-probe \
               --op 'chmod 0755 /etc/easyvm-runtime-probe' \
@@ -86,10 +91,12 @@ jobs:
       - name: RE-OPEN the edited raw disk and prove the edit persisted in @
         run: |
           set -eux
-          docker run --rm --device /dev/kvm \
+          FIX='[ -e /opt/easyfsmod/debian/easyfsmod-debian.raw ] || (cd /opt/easyfsmod/debian && for f in easyfsmod-debian-disk.raw easyfsmod-debian-disk.raw.zst; do [ -e "$f" ] && ln -sf "$f" easyfsmod-debian.raw && break; done); exec easyfsmod "$@"'
+          docker run --rm --device /dev/kvm --entrypoint sh \
             -v "$W/out/disk.raw":/work/in.raw \
             -v "$W/out":/work/out \
             ghcr.io/easydev-org/easyfsmod:debian \
+            -c "$FIX" -- \
               --fs btrfs --source-format raw --source /work/in.raw \
               --op 'echo "PROBE=$(cat /etc/easyvm-runtime-probe) MODE=$(stat -c %a /etc/easyvm-runtime-probe) LINK=$(readlink /etc/systemd/system/multi-user.target.wants/easyvm.service)"' \
               --output /work/out/disk2.raw \
