@@ -192,7 +192,27 @@ async def prepare(work: pathlib.Path) -> None:
     repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "easydev-org/easyvm-linux")
     registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""))
     log_step("publish", "%s -> %s" % (dest.name, TAG))
-    digests = await push_many(registry, [(TAG, dest)])
+    # = PUSHING A 6 GiB BLOB TO ghcr IS INTERMITTENT, SO IT IS RETRIED ==================
+    # MEASURED (ubuntu prepare, 2026-12-03, three runs in a row): the download and the sha256 check both
+    # succeed, then the PUSH fails with
+    #     RuntimeError: <urlopen error The write operation timed out>
+    # `Registry.timeout` is 120 s, a SOCKET-inactivity timeout, so this is the upload connection stalling
+    # for over two minutes mid-blob - a flaky link, not a bad file or bad code. A retry re-sends the blob
+    # (the ISO is already on disk and verified), which is what a large upload over a resetting connection
+    # needs. Three attempts; the ISO itself is untouched, only the upload repeats.
+    digests = None
+    last = None
+    for attempt in range(1, 4):
+        try:
+            digests = await push_many(registry, [(TAG, dest)])
+            break
+        except Exception as e:  # noqa: BLE001 - any push failure is worth one more try
+            last = e
+            if attempt < 3:
+                log_step("publish failed (attempt %d): %s; retrying" % (attempt, e))
+                await asyncio.sleep(10)
+    if digests is None:
+        raise SystemExit("publishing %s failed after 3 attempts: %s" % (dest.name, last))
     for tag, digest in digests.items():
         log_step("published", "%s -> %s" % (tag, digest))
 
