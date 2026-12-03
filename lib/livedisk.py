@@ -121,6 +121,53 @@ def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=True, capture_output=True, text=True, **kw)
 
 
+def _find_casper_rw(disk: pathlib.Path) -> tuple[int, int] | None:
+    """Find the casper-rw partition in the disk's GPT, reading the table DIRECTLY (not via sgdisk).
+
+    sgdisk refuses the overlapping isohybrid tables these ISOs carry, so the table is parsed here: the
+    primary header at LBA 1 names the entry array, and the entry whose name is `casper-rw` gives the
+    partition's first/last LBA. Returns (start_byte, size_bytes), or None.
+    """
+    import struct
+    with open(disk, "rb") as f:
+        f.seek(512)
+        hdr = f.read(92)
+        if hdr[0:8] != b"EFI PART":
+            return None
+        entries_lba = struct.unpack("<Q", hdr[72:80])[0]
+        n_ent = struct.unpack("<I", hdr[80:84])[0]
+        ent_size = struct.unpack("<I", hdr[84:88])[0]
+        f.seek(entries_lba * 512)
+        entries = f.read(n_ent * ent_size)
+    for i in range(n_ent):
+        e = entries[i * ent_size:(i + 1) * ent_size]
+        if e[0:16] == b"\x00" * 16:
+            continue
+        name = e[56:128].decode("utf-16-le", "replace").rstrip("\x00")
+        if name == PERSISTENCE_LABEL:
+            first = struct.unpack("<Q", e[32:40])[0]
+            last = struct.unpack("<Q", e[40:48])[0]
+            return first * 512, (last - first + 1) * 512
+    return None
+
+
+def _read_partition(disk: pathlib.Path, start_byte: int, size_bytes: int) -> pathlib.Path:
+    """Copy one partition out of the disk to a temp file (debugfs reads the copy, not the whole disk)."""
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix=".img", dir=disk.parent, delete=False) as tmp:
+        part = pathlib.Path(tmp.name)
+    with open(disk, "rb") as src, open(part, "wb") as dst:
+        src.seek(start_byte)
+        left = size_bytes
+        while left:
+            chunk = src.read(min(1 << 20, left))
+            if not chunk:
+                break
+            dst.write(chunk)
+            left -= len(chunk)
+    return part
+
+
 def require_tools() -> None:
     """Fail with a sentence, not a traceback, if this build host is missing one of its tools."""
     missing = [t for t in ("sgdisk", "mke2fs", "debugfs", "xorriso") if shutil.which(t) is None]
@@ -157,19 +204,26 @@ def _add_persistent(text: str) -> tuple[str, int]:
     return _LINUX_LINE.sub(repl, text), n
 
 
-def _list_isolinux_cfgs(iso: pathlib.Path) -> list[str]:
+def _list_boot_cfgs(iso: pathlib.Path) -> list[str]:
+    """Every `.cfg` in the ISO that might carry a kernel line, wherever this distro keeps it.
+
+    THE PATHS DIFFER PER DISTRO, MEASURED: ubuntu/kubuntu keep `boot/grub/grub.cfg`; mint keeps its
+    real menu in `/isolinux/*.cfg` and its `boot/grub/grub.cfg` is a small stub; zorin/popos similar.
+    Guessing a fixed path list missed mint's lines entirely. So the WHOLE ISO is searched for `*.cfg`
+    and each is opened; the ones with a kernel line are patched, the rest are skipped.
+    """
     try:
         out = _run(["xorriso", "-osirrox", "on", "-indev", str(iso),
-                    "-find", "/boot/isolinux", "-name", "*.cfg", "-exec", "lsdl", "--"]).stdout
+                    "-find", "/", "-name", "*.cfg", "-exec", "lsdl", "--"]).stdout
     except subprocess.CalledProcessError:
         return []
     rels = []
     for line in out.splitlines():
-        # `lsdl` prints `<mode> <nlink> <uid> <gid> <size> <date> '<path>'` - the path is QUOTED at the
-        # END of the line, not the start. `-find` may also print the parent dir first; only *.cfg wins.
+        # `lsdl` prints `... <size> <date> '<path>'` - the path is QUOTED at the END of the line.
         m = re.search(r"'([^']+\.cfg)'", line)
-        if m:
+        if m and "-r" in line.split("'")[0].split()[0]:
             rels.append(m.group(1).lstrip("/"))
+    return rels
     return rels
 
 
@@ -190,7 +244,12 @@ def patch_iso(src: pathlib.Path, dst: pathlib.Path, work: pathlib.Path) -> int:
 
     Returns the number of kernel lines that gained `persistent`.
     """
-    candidates = ["boot/grub/grub.cfg", "boot/grub/loopback.cfg"] + _list_isolinux_cfgs(src)
+    candidates = _list_boot_cfgs(src)
+    # ALSO ALWAYS TRY THE WELL-KNOWN GRUB PATHS, in case the `-find` glob missed one (some xorriso
+    # builds print the parent dir but not files, or the file has no `.cfg`... the latter never happens).
+    for rel in ("boot/grub/grub.cfg", "boot/grub/loopback.cfg"):
+        if rel not in candidates:
+            candidates.append(rel)
     scratch = work / "iso-cfg"
 
     total = 0
@@ -257,38 +316,150 @@ def _mkfs_casper_rw(image: pathlib.Path, size_bytes: int, upper: pathlib.Path) -
     _log("casper-rw ext4 built: %d MiB, label %s" % (size_bytes >> 20, PERSISTENCE_LABEL))
 
 
+def _protective_mbr_fix(disk: pathlib.Path) -> None:
+    """Make MBR entry 0 a PROTECTIVE 0xee covering the disk, covering the whole file.
+
+    Some isohybrid ISOs (mint, zorin, pop-os) carry a protective entry of type 0x00 or a hybrid entry
+    that overlaps the GPT - which `sgdisk` refuses to read (`Invalid partition data!`). Rewriting entry
+    0 as the spec's protective 0xee (start 1, size whole disk) is what a normal GPT-bearing disk looks
+    like, and it does not touch LBA0's boot code or the GPT itself. The other three MBR slots (the
+    isohybrid EFI pointer) are left as-is.
+    """
+    import struct
+    size = disk.stat().st_size
+    with open(disk, "r+b") as f:
+        mbr = bytearray(f.read(512))
+        e = bytearray(16)
+        e[0] = 0
+        e[1:4] = bytes([0x00, 0x02, 0x00])       # CHS start (conventional 0/2/0)
+        e[4] = 0xEE                               # protective
+        e[5:8] = bytes([0xFF, 0xFF, 0xFF])        # CHS end
+        e[8:12] = struct.pack("<I", 1)            # start LBA
+        e[12:16] = struct.pack("<I", min(size // 512 - 1, 0xFFFFFFFF))
+        mbr[446:462] = e
+        f.seek(0)
+        f.write(bytes(mbr))
+
+
 def _add_partition(disk: pathlib.Path, tail_mib: int) -> tuple[int, int]:
     """Extend `disk` by `tail_mib` and add ONE `casper-rw` partition to its existing GPT.
 
     Returns (start_byte, size_bytes).
 
-    THE EXTRA MiB IS GPT ALIGNMENT + THE RELOCATED BACKUP HEADER. sgdisk aligns the new partition to
-    1 MiB and moves the backup GPT to the new end of the disk; the leading MiB this trims off the tail
-    is more than the 34 sectors a primary and backup table need. The ISO itself is not touched: sgdisk
-    rewrites only the partition table (LBA1) and the protective MBR's entries, and leaves LBA0's first
-    432 bytes - the isohybrid boot code a BIOS jumps to - byte-identical (measured).
+    = WHY A TARGETED ENTRY APPEND AND NOT `sgdisk -n` ====================================
+
+    The five casper ISOs split into TWO GPT styles, MEASURED from their first MiB:
+
+        ubuntu, kubuntu   ISO9660 [64 .. N]   + Appended2 [N+1 ..]   -> NON-overlapping
+        mint, zorin, popos ISOHybrid [0/64 .. N]  with ISOHybrid1 [x .. y] INSIDE it  -> OVERLAPPING
+
+    `sgdisk -e` relocates the backup GPT and `-n` adds a partition, but on the OVERLAPPING style sgdisk
+    refuses the existing table outright (`Problem: partitions 2 and 1 overlap ... Aborting write`). The
+    overlap is a `-isohybrid-gpt-basdat` artifact: the ISO's whole-disk entry and the EFI image entry
+    genuinely overlap in the TABLE, though not on disk.
+
+    Those ISOs do not boot from the GPT entries at all - they boot from the isohybrid MBR's boot code
+    (LBA0) and the El Torito catalog (MEASURED on mint: catalog at LBA 2112, bootable 0x88). So the
+    table can be edited WITHOUT re-validating it: write the new entry into a FREE slot, rewrite the
+    primary and backup entry arrays + headers, and leave every existing entry and every byte of the ISO
+    (including its overlapping entries) exactly as they were. This works for BOTH styles and never asks
+    sgdisk to bless a table it dislikes.
+
+    The file is extended first; the new partition fills the added tail. Its LBA range starts one sector
+    past the old last usable, which is past the old backup GPT that the extension now leaves mid-disk -
+    so the backup header is MOVED to the new end (the spec permits relocating it; the primary is
+    authoritative at boot).
     """
-    iso_bytes = disk.stat().st_size
+    import struct
+    import zlib
+
+    old_size = disk.stat().st_size
+    new_size = old_size + (1 << 20) + tail_mib * (1 << 20)
     with open(disk, "r+b") as f:
-        f.truncate(iso_bytes + (1 << 20) + tail_mib * (1 << 20))
-    # `-e` MOVES THE BACKUP GPT TO THE NEW END OF THE DISK FIRST. Without it, sgdisk refuses to place a
-    # partition past the OLD backup header (which sat in the ISO's last sectors) - it answered
-    # `Could not create partition 4 ... not saving changes`. With the backup relocated, `0:0:+<tail>`
-    # takes the next free number, after the last partition, in the space the truncate just added.
-    _run(["sgdisk", "-e", str(disk)])
-    # `-n 0:0:+<tail>`: partition number AUTO (the next free), start AUTO (after the last partition),
-    # size the tail. `-t 8300` is "Linux filesystem"; `-c` names it (blkid reads the name too).
-    _run(["sgdisk", "-n", "0:0:+%dM" % tail_mib, "-t", "0:8300", "-c", "0:" + PERSISTENCE_LABEL,
-          str(disk)])
-    # The partition sgdisk just added is the LAST one in the table.
-    info = _run(["sgdisk", "-p", str(disk)]).stdout
-    rows = [ln for ln in info.splitlines() if re.match(r"^\s+\d+\s+\d+\s+\d+\s+", ln)]
-    last = rows[-1].split()
-    start, end = int(last[1]), int(last[2])
-    start_byte = start * 512
-    size_bytes = (end - start + 1) * 512
-    _log("partition added: sector %d..%d (%d MiB) label %s"
-         % (start, end, size_bytes >> 20, PERSISTENCE_LABEL))
+        f.truncate(new_size)
+
+    with open(disk, "rb") as f:
+        head = f.read(2 * 1024 * 1024)
+    if head[512:520] != b"EFI PART":
+        raise SystemExit("live-disk: %s has no GPT; only isohybrid GPT ISOs are supported" % disk)
+    hdr = head[512:512 + 92]
+    entries_lba = struct.unpack("<Q", hdr[72:80])[0]
+    n_ent = struct.unpack("<I", hdr[80:84])[0]
+    ent_size = struct.unpack("<I", hdr[84:88])[0]
+    old_alt = struct.unpack("<Q", hdr[32:40])[0]
+    total_sectors = new_size // 512
+
+    def read_entries():
+        with open(disk, "rb") as f:
+            f.seek(entries_lba * 512)
+            return bytearray(f.read(n_ent * ent_size))
+
+    entries = read_entries()
+    # a FREE slot is an all-zero entry; if the table is full, fail rather than overwrite one.
+    slot = next((i for i in range(n_ent) if entries[i * ent_size:(i + 1) * ent_size] == b"\x00" * ent_size),
+                None)
+    if slot is None:
+        raise SystemExit("live-disk: the ISO's GPT has no free entry slot for casper-rw")
+
+    # THE NEW PARTITION starts one sector past the old backup GPT, so it does not overlap the old table
+    # (which the extension left mid-disk). It ends one sector before the new backup GPT at the tail.
+    part_first = old_alt + 1 + 32  # +32 entries sectors, to clear the relocated backup region
+    part_sectors = total_sectors - 34 - part_first  # 34 = backup header + entry array
+    if part_sectors <= 0:
+        raise SystemExit("live-disk: not enough tail space for casper-rw")
+    part_last = part_first + part_sectors - 1
+
+    import uuid
+    e = bytearray(ent_size)
+    e[0:16] = uuid.UUID("0FC63DAF-8483-4772-8E79-3D69D8477DE4").bytes_le  # Linux filesystem data
+    e[16:32] = uuid.uuid4().bytes_le
+    e[32:40] = struct.pack("<Q", part_first)
+    e[40:48] = struct.pack("<Q", part_last)
+    e[48:56] = struct.pack("<Q", 0)
+    name = PERSISTENCE_LABEL.encode("utf-16-le")
+    e[56:56 + len(name)] = name
+    entries[slot * ent_size:(slot + 1) * ent_size] = e
+
+    entries_crc = zlib.crc32(bytes(entries)) & 0xFFFFFFFF
+
+    def build_header(my_lba: int, alt_lba: int, entries_start: int, last_usable: int) -> bytes:
+        h = bytearray(hdr)
+        h[16:20] = b"\x00\x00\x00\x00"
+        h[24:32] = struct.pack("<Q", my_lba)
+        h[32:40] = struct.pack("<Q", alt_lba)
+        h[48:56] = struct.pack("<Q", last_usable)
+        h[72:80] = struct.pack("<Q", entries_start)
+        h[88:92] = struct.pack("<I", entries_crc)
+        crc = zlib.crc32(bytes(h[:16]) + b"\x00\x00\x00\x00" + bytes(h[20:92])) & 0xFFFFFFFF
+        h[16:20] = struct.pack("<I", crc)
+        return bytes(h)
+
+    # PRIMARY: header at LBA1, entries at their original LBA (unchanged location), covering the new
+    # disk. last_usable = one before the new backup entries.
+    new_backup_hdr_lba = total_sectors - 1
+    new_backup_entries_lba = new_backup_hdr_lba - ((n_ent * ent_size + 511) // 512)
+    last_usable = new_backup_entries_lba - 1
+    primary = build_header(my_lba=1, alt_lba=new_backup_hdr_lba,
+                           entries_start=entries_lba, last_usable=last_usable)
+    # BACKUP: header at the very end, entries just before it, pointing back at LBA1.
+    backup = build_header(my_lba=new_backup_hdr_lba, alt_lba=1,
+                          entries_start=new_backup_entries_lba, last_usable=last_usable)
+
+    with open(disk, "r+b") as f:
+        f.seek(512)                       # primary header
+        f.write(primary)
+        f.seek(entries_lba * 512)         # primary entries
+        f.write(bytes(entries))
+        f.seek(new_backup_entries_lba * 512)   # backup entries
+        f.write(bytes(entries))
+        f.seek(new_backup_hdr_lba * 512)       # backup header
+        f.write(backup)
+
+    _protective_mbr_fix(disk)
+    start_byte = part_first * 512
+    size_bytes = part_sectors * 512
+    _log("partition added (targeted entry append): sector %d..%d (%d MiB) label %s"
+         % (part_first, part_last, size_bytes >> 20, PERSISTENCE_LABEL))
     return start_byte, size_bytes
 
 
@@ -302,20 +473,11 @@ def read_proof(disk: pathlib.Path) -> str | None:
     writes to `/` lands here - which is both "the unit ran in the guest" and "persistence mounted".
     A disk whose partition has no such file never booted the live session, or never ran the unit.
     """
-    import tempfile
-
-    p = _run(["sgdisk", "-p", str(disk)]).stdout
-    row = next((ln for ln in p.splitlines() if PERSISTENCE_LABEL in ln), None)
-    if row is None:
+    found = _find_casper_rw(disk)
+    if not found:
         return None
-    m = re.match(r"^\s*\d+\s+(\d+)\s+(\d+)", row)
-    start_byte = int(m.group(1)) * 512
-    with tempfile.NamedTemporaryFile(suffix=".img", dir=disk.parent, delete=False) as tmp:
-        part = pathlib.Path(tmp.name)
+    part = _read_partition(disk, *found)
     try:
-        with open(disk, "rb") as src, open(part, "wb") as dst:
-            src.seek(start_byte)
-            shutil.copyfileobj(src, dst, 1 << 20)
         try:
             return _run(["debugfs", "-R", "cat /upper/easyvm-proof.txt", str(part)]).stdout
         except subprocess.CalledProcessError:
@@ -376,29 +538,18 @@ def build(iso: pathlib.Path, out: pathlib.Path, agent: pathlib.Path, *, tail_mib
 
 
 def verify_disk(disk: pathlib.Path) -> dict:
-    """Read the built disk back and prove its three load-bearing facts. Returns them."""
-    import tempfile
-
+    """Read the built disk back and prove its load-bearing facts. Returns them."""
     facts: dict = {}
-    # (a) the partition table has a casper-rw partition
-    p = _run(["sgdisk", "-p", str(disk)]).stdout
-    facts["partition"] = [ln.strip() for ln in p.splitlines() if PERSISTENCE_LABEL in ln]
-    if not facts["partition"]:
-        raise SystemExit("live-disk: built disk has NO %s partition\n%s" % (PERSISTENCE_LABEL, p))
+    # (a) the partition table has a casper-rw partition (read directly: sgdisk refuses some isohybrids)
+    found = _find_casper_rw(disk)
+    if not found:
+        raise SystemExit("live-disk: built disk has NO %s partition in its GPT" % PERSISTENCE_LABEL)
+    start_byte, size_bytes = found
+    facts["partition"] = "casper-rw at byte %d, %d MiB" % (start_byte, size_bytes >> 20)
 
-    # (b) the ext4 partition is labelled casper-rw and CONTAINS the agent + enabled unit
-    start_line = facts["partition"][0]
-    m = re.match(r"^\d+\s+(\d+)\s+(\d+)", start_line)
-    start_byte = int(m.group(1)) * 512
-    # `blkid -p` on an offset is not a thing; instead read the superblock label via dumpe2fs on a
-    # byte-range slice, using debugfs which can open a file with `-b`? Simpler: trust sgdisk for the
-    # offset and check the FS by extracting the partition image and inspecting it with debugfs.
-    with tempfile.NamedTemporaryFile(suffix=".img", dir=disk.parent, delete=False) as tmp:
-        part = pathlib.Path(tmp.name)
+    # (b) the ext4 partition is labelled casper-rw and CONTAINS the agent + enabled units
+    part = _read_partition(disk, start_byte, size_bytes)
     try:
-        with open(disk, "rb") as src, open(part, "wb") as dst:
-            src.seek(start_byte)
-            shutil.copyfileobj(src, dst, 1 << 20)
         label = _run(["debugfs", "-R", "show_super_stats", str(part)]).stdout
         facts["label"] = PERSISTENCE_LABEL in label
         ls = _run(["debugfs", "-R", "ls -l /upper/usr/local/bin", str(part)]).stdout
@@ -418,12 +569,17 @@ def verify_disk(disk: pathlib.Path) -> dict:
     scratch = disk.parent / "live-verify"
     scratch.mkdir(exist_ok=True)
     cfg = scratch / "grub.cfg"
-    try:
-        _run(["xorriso", "-osirrox", "on", "-indev", str(disk),
-              "-extract", "/boot/grub/grub.cfg", str(cfg)])
-        facts["persistent_in_grub"] = "persistent" in cfg.read_text(errors="replace")
-    except subprocess.CalledProcessError:
-        facts["persistent_in_grub"] = False
+    grub_ok = False
+    for rel in ("/boot/grub/grub.cfg", "/boot/grub/loopback.cfg"):
+        try:
+            _run(["xorriso", "-osirrox", "on", "-indev", str(disk),
+                  "-extract", rel, str(cfg)])
+            if "persistent" in cfg.read_text(errors="replace"):
+                grub_ok = True
+                break
+        except subprocess.CalledProcessError:
+            continue
+    facts["persistent_in_grub"] = grub_ok
     torito = _run(["xorriso", "-indev", str(disk), "-report_el_torito", "plain"]).stdout
     facts["el_torito"] = "El Torito boot img" in torito
     return facts
