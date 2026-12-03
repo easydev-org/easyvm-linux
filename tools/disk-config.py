@@ -339,10 +339,12 @@ with Editor("/tmp/fsmodwork", fs=fs, partition="auto") as ed:
         "unit": SYSTEMD_UNIT, "locald": LOCALD, "rclocal": RCLOCAL,
     }
     cmd = [
+        # --entrypoint python3: the image's ENTRYPOINT is the easyfsmod CLI; we want to run OUR driver
+        # (the Editor API) instead, so the entrypoint is replaced and `python3 -` reads the driver on stdin.
         "docker", "run", "--rm", "-i", "--device", "/dev/kvm",
+        "--entrypoint", "python3",
         "--volumes-from", hostname,
-        image,
-        "python3", "-",
+        image, "-",
     ]
     # THE SCRIPT READS `cfg` FROM ITS OWN SOURCE: python3 - reads the whole driver from stdin, so the
     # config is PREPENDED as a literal, not read back from stdin (that would be the script's own text).
