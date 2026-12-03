@@ -85,6 +85,13 @@ def render(leg: str, host: str) -> str:
     # imports). Only nixos uses it; the other legs ignore the token.
     src = src.replace("__CONFIG_URL__",
                       "http://172.30.0.1:8080/shared/%s-configuration.nix" % leg)
+    # THE GUEST AGENT (easyvm-agent) IS FETCHED FROM THE SHARE and dials the daemon's bridge listener.
+    # The disk-config step publishes the static linux binary as `easyvm-agent` on the share; the agent
+    # then connects OUT to 172.30.0.1:47590 (NAT forwards the outbound connection; the daemon accepts
+    # it - see easyvm's reverse.go). Per-leg the URL/host are the same; the substitutions are here so a
+    # leg could change them without editing the shared seed.sh.
+    src = src.replace("__AGENT_URL__", "http://172.30.0.1:8080/shared/easyvm-agent")
+    src = src.replace("__AGENT_HOST__", "172.30.0.1:47590")
     # Replace the template's own shebang/lead comment block with the per-leg header.
     if src.startswith("#!/bin/sh"):
         first_nl = 0

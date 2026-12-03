@@ -901,22 +901,48 @@ if command -v firewall-cmd >/dev/null 2>&1; then
 fi
 if command -v nft >/dev/null 2>&1; then nft flush ruleset >/dev/null 2>&1 || true; fi
 
-# = 8  THE GUEST AGENT ==========================================================
+# = 8  THE GUEST AGENT: easyvm-agent OVER THE NAT-ONLY REVERSE CHANNEL ==========
 #
-# qga is the channel that needs no network and no account: the daemon can ask the guest to run a
-# command when ssh is refused. It is a required fact of a finished disk, so a failure here is fatal.
-install_pkgs qemu-guest-agent
-QGA_UNIT=""
-for d in /usr/lib/systemd/system /lib/systemd/system; do
-    for name in qemu-guest-agent.service qemu-ga.service; do
-        [ -f "$d/$name" ] && QGA_UNIT="$name" && break 2
-    done
-done
-if [ -n "$QGA_UNIT" ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl enable --now "$QGA_UNIT" >/dev/null 2>&1 || true
-    say "guest agent: $QGA_UNIT $(systemctl is-active "$QGA_UNIT" 2>/dev/null || echo unknown)"
+# THE AGENT IS THE CONTROL CHANNEL, and under NAT-only it DIALS OUT to the daemon at boot (the
+# pipeline is NAT; nothing connects INTO a NAT'd guest without a per-port DNAT). So this installs
+# easyvm-agent, fetched from the daemon's share (a static binary, the same one for every Linux leg),
+# and a systemd unit that runs it with `-connect <bridge>:47590`. The daemon listens on the bridge
+# and accepts that one outbound connection; from then on `qga exec`/`agent exec` reach the guest
+# through it. No qemu-guest-agent, no virtio-serial port, no sshd needed for the channel.
+AGENT_URL="__AGENT_URL__"          # e.g. http://172.30.0.1:8080/shared/easyvm-agent
+AGENT_HOST="__AGENT_HOST__"        # e.g. 172.30.0.1:47590 (the daemon's bridge listener)
+if [ -n "$AGENT_URL" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        mkdir -p /usr/local/bin
+        if curl -fsS -o /usr/local/bin/easyvm-agent "$AGENT_URL" 2>/dev/null \
+           || wget -qO /usr/local/bin/easyvm-agent "$AGENT_URL" 2>/dev/null; then
+            chmod 0755 /usr/local/bin/easyvm-agent
+            cat > /etc/systemd/system/easyvm-agent.service <<UNIT
+[Unit]
+Description=easyvm-agent - reverse control channel (dials the host at boot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/easyvm-agent -connect ${AGENT_HOST}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl enable --now easyvm-agent.service >/dev/null 2>&1 || true
+            say "guest agent: easyvm-agent -> ${AGENT_HOST} ($(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown))"
+        else
+            say "WARNING: could not fetch easyvm-agent from $AGENT_URL"
+        fi
+    else
+        say "WARNING: no systemctl; easyvm-agent unit not installed"
+    fi
 else
-    say "WARNING: no qemu-guest-agent unit in this tree"
+    say "no easyvm-agent URL baked in; skipping the agent channel"
 fi
 
 # = 9  NAME, ZONE, LOCALE =======================================================
