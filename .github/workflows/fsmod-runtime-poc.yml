@@ -21,10 +21,13 @@ jobs:
   poc:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    env:
-      W: ${{ runner.temp }}/fsmod
     steps:
       - uses: actions/checkout@v4
+
+      - name: work dir under RUNNER_TEMP (host is non-root; /work is not creatable)
+        run: |
+          echo "W=$RUNNER_TEMP/fsmod" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/fsmod"
 
       - name: pull the leg's disk from ghcr (OCI artifact) with easyvm-client
         env:
