@@ -1,34 +1,43 @@
 #!/usr/bin/env python3
-"""ubuntu — LIVE-DISK PROOF: boot the persistent live disk and let the AGENT prove it started.
+"""ubuntu — LIVE-DISK PROOF: boot the persistent live disk and read the proof the GUEST wrote to `/`.
 
-= WHAT THIS ASKS, AND WHY IT IS NOT THE SSH STAGE ======================================
+= WHAT THIS ASKS, AND WHY IT IS NOT A HOST-SIDE AGENT PROBE ============================
 
 The disk this stage boots is NOT an installed system: it is a **live ISO with a `casper-rw`
 persistence partition** (see `lib/livedisk.py`). Its root is the ISO's squashfs, overlaid at boot by
-that partition's `upper/` - into which this build put `easyvm-agent` and its enabled systemd unit.
+the persistence partition's `upper/`, into which the build put `easyvm-agent`, its enabled unit, and a
+one-shot `easyvm-proof.service`.
 
-So the question is narrower than "is it configured": **did the live session come up, and did the agent
-that lives in the persistence layer start by itself?** The agent is the right witness for that and ssh
-is not: the live session ships no sshd and no account, but a systemd unit starts regardless of either.
+The witness is a FILE on that partition, read from the HOST after the guest is powered off - not a
+`/healthz` request to the agent. That is a deliberate and measured choice:
 
-= THE PROOF, AND THE THREE FACTS IT PUTS ON THE RECORD ================================
+    * the live session ships no sshd and no account, so ssh cannot be the channel;
+    * the `v0.0.5-rc` daemon has NO `agent` command, so a host-side /healthz probe is not available;
+    * a guest that reports on ITSELF (writing /easyvm-proof.txt) needs no guest networking at all, and
+      the file it writes to `/` lands in the partition's `upper/` - so ONE file proves BOTH facts at
+      once: the unit ran in the live session, AND casper mounted our persistence layer.
 
-    1. `/healthz` answers on the agent port -> the unit ran, as root, in the live session
-    2. `/exec` says the booted root is an OVERLAY -> this is a live system with persistence, not an
-       installed one (an installed ext4 root is not overlayfs)
-    3. `/exec` sees `/usr/local/bin/easyvm-agent` -> the file came from OUR casper-rw `upper/`
+= THE THREE FACTS =====================================================================
 
-Any one of those failing is a real failure, and each names which half of the build broke.
+    1. `/easyvm-proof.txt` exists in the partition's `upper/` -> the guest's oneshot RAN, at boot,
+       inside the live overlay (a tmpfs that vanished with the power-off would have left nothing here)
+    2. its `root_mount=` line says `overlay` -> the booted root really was a live overlay, not an
+       installed filesystem
+    3. its `agent_active=active` line (and a live pid+exe) -> `easyvm-agent.service` started by itself
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import pathlib
+import sys
 
 from easyvm.asyncvm import budget
 from easyvm.progress import say, step as log_step
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+
+from lib import livedisk  # noqa: E402
 
 # THE SAME QEMU ARGV THE ubuntu SSH STAGE USES, because a proof that boots a different machine from the
 # one the pipeline would use is measuring itself. `file={disk}` is translated by `launch`.
@@ -53,42 +62,25 @@ BOOT_ARGS = [
     "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
 ]
 
-# A LIVE DESKTOP'S FIRST BOOT IS SLOW: squashfs decompression, then casper's overlay set-up, then the
-# desktop. The unit is wanted by multi-user, so the agent is up before the desktop paints - but the
-# budget has to tolerate a cold live boot on a shared runner.
 BOOT_BUDGET = 5 * 60
-AGENT_BUDGET = 6 * 60
-PROVE_BUDGET = 2 * 60
+# THE PROOF IS WRITTEN WITHIN A MINUTE of the agent being active; the wait tolerates a slow cold boot
+# of the live squashfs. It polls the DISK ON THE HOST, so there is no guest channel to depend on.
+PROOF_BUDGET = 10 * 60
+POWEROFF_BUDGET = 2 * 60
+STOP_BUDGET = 2 * 60
 
 
-def _json(out: str) -> dict:
-    try:
-        return json.loads(out)
-    except Exception:  # noqa: BLE001 - a non-JSON body is reported as-is below
-        return {}
-
-
-async def _wait_agent(vm, step) -> None:
-    """Poll `/healthz` until the guest agent answers. The agent IS the thing this stage proves."""
+async def _wait_proof(vm, disk: pathlib.Path, step) -> str:
+    """Poll `/easyvm-proof.txt` on the host, over the disk, until the guest has written it."""
     last = ""
     while True:
-        try:
-            r = await vm.agent("/healthz", timeout=20)
-            doc = _json(r.output or "")
-            if r.status == 200 and doc.get("ok"):
-                step.note("the agent answered /healthz: %r" % (doc,))
-                return
-            last = "status %s, body %r" % (r.status, (r.output or "")[:120])
-        except Exception as e:  # noqa: BLE001 - "not up yet" is the normal state here
-            last = str(e)[:160]
-        step.note("agent not answering yet (%s)" % last)
-        await step.sleep(10)
-
-
-async def _exec(vm, shell: str, timeout: float = 60) -> dict:
-    """One `/exec` (`sh -c`) through the agent; returns its parsed {code,stdout,stderr}."""
-    r = await vm.agent("/exec", body={"sh": shell, "timeout": int(timeout)}, timeout=timeout + 20)
-    return _json(r.output or "")
+        text = await asyncio.to_thread(livedisk.read_proof, disk)
+        if text and "agent_active=" in text:
+            step.note("the guest wrote the proof: %r" % text.replace("\n", " | "))
+            return text
+        last = (text or "").strip()[:120] or "(no /easyvm-proof.txt yet)"
+        step.note("proof not on the disk yet (%s)" % last)
+        await step.sleep(15)
 
 
 async def run(vm, work: pathlib.Path) -> None:
@@ -96,44 +88,52 @@ async def run(vm, work: pathlib.Path) -> None:
     if not disk.exists():
         raise SystemExit("no live disk at %s - the build step must have written it" % disk)
 
+    # A STALE PROOF FROM A PREVIOUS BOOT WOULD PASS INSTANTLY. The build never writes this file, but a
+    # disk re-used across runs could carry one; it is the guest's to write, so it is absent at start.
+    if await asyncio.to_thread(livedisk.read_proof, disk):
+        say("WARNING: /easyvm-proof.txt already exists before this boot; it will be overwritten by the "
+            "guest, and the checks below read it again after the power-off")
+
     async with budget(BOOT_BUDGET, "boot the live disk") as step:
         await vm.launch(disk=str(disk),
                         args=[a.format(disk=str(disk)) for a in BOOT_ARGS],
                         overlay=False, timeout_sec=900)
         step.note("qemu answered")
 
-    async with budget(AGENT_BUDGET, "wait for the agent the persistence layer autostarts") as step:
-        await _wait_agent(vm, step)
+    async with budget(PROOF_BUDGET, "wait for the guest to write its proof to / (the overlay)") as step:
+        text = await _wait_proof(vm, disk, step)
 
-    async with budget(PROVE_BUDGET, "prove the live-persistence facts") as step:
-        # FACT 1 is the answer we just waited for (the agent running as root).
-        health = _json((await vm.agent("/healthz", timeout=20)).output or "")
-        if not health.get("ok"):
-            raise SystemExit("the agent stopped answering /healthz after it had: %r" % (health,))
-        say("healthz: %r" % (health,))
+    # POWER OFF CLEANLY, so the ext4's writes are committed and the host reads a quiescent image.
+    async with budget(POWEROFF_BUDGET, "power the guest off") as step:
+        try:
+            await vm.acpi("power")
+        except Exception:  # noqa: BLE001 - a guest already off is not a failure
+            pass
+        step.note("power button sent")
+    async with budget(STOP_BUDGET, "stop the machine") as step:
+        try:
+            await vm.stop()
+        except Exception:  # noqa: BLE001
+            pass
 
-        # FACT 2: the booted root is an OVERLAY (a live system with persistence), not an installed fs.
-        mounts = await _exec(vm, "mount | grep -E ' on / type ' || true")
-        say("root mount: %s" % (mounts.get("stdout", "").strip() or "(none)"))
-        if "overlay" not in (mounts.get("stdout") or ""):
-            raise SystemExit("the booted root is NOT an overlay, so this is not the live session: %r"
-                             % (mounts,))
+    # = THE FACTS =====================================================================
+    # READ AGAIN AFTER POWER-OFF: this is the durable copy, which is what "persistent" means.
+    text = await asyncio.to_thread(livedisk.read_proof, disk)
+    if not text or "agent_active=" not in text:
+        raise SystemExit("after power-off the casper-rw upper/ has no /easyvm-proof.txt: the live "
+                         "session never ran the proof unit, or persistence did not mount")
+    say("the guest's proof, read from the disk:\n%s" % text)
 
-        # FACT 3: the agent binary came from OUR casper-rw `upper/` (present at the path we wrote).
-        exists = await _exec(vm, "ls -l /usr/local/bin/easyvm-agent")
-        say("agent binary: %s" % (exists.get("stdout", "").strip() or exists.get("stderr", "").strip()))
-        if "easyvm-agent" not in (exists.get("stdout") or ""):
-            raise SystemExit("the agent binary is not at /usr/local/bin/easyvm-agent in the live root: %r"
-                             % (exists,))
-
-        # A little context for the record: which live image this is, and that the unit is enabled.
-        osrel = await _exec(vm, "cat /etc/os-release | head -2")
-        say("os-release: %s" % (osrel.get("stdout", "").strip().replace("\n", " | ")))
-        unit = await _exec(vm, "systemctl is-enabled easyvm-agent.service 2>&1; "
-                               "systemctl is-active easyvm-agent.service 2>&1")
-        say("unit: %s" % (unit.get("stdout", "").strip().replace("\n", " / ")))
-
-        step.note("LIVE PASSED: agent autostarted from the casper-rw upper/, root is an overlay")
+    lines = dict(ln.split("=", 1) for ln in text.splitlines() if "=" in ln)
+    if "overlay" not in lines.get("root_mount", ""):
+        raise SystemExit("the booted root is NOT an overlay, so this is not the live session: %r"
+                         % lines.get("root_mount"))
+    if lines.get("agent_active") != "active":
+        raise SystemExit("easyvm-agent.service did not start by itself: %r" % lines.get("agent_active"))
+    if "easyvm-agent" not in lines.get("agent_exe", ""):
+        raise SystemExit("the agent's process is not the binary we wrote: %r" % lines.get("agent_exe"))
+    log_step("LIVE PASSED: agent autostarted in the live overlay, root is an overlay, "
+             "persistence mounted (all read back from the casper-rw upper/ after power-off)")
 
 
 if __name__ == "__main__":

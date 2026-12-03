@@ -74,6 +74,44 @@ RestartSec=1
 WantedBy=multi-user.target
 """
 
+# THE PROOF, RUN INSIDE THE LIVE SESSION - and it is written to `/`, which is the OVERLAY, so it lands
+# in this partition's `upper/easyvm-proof.txt`. Nothing here talks to the network or the host: the
+# agent's own unit is what it reports on, and a file that survives on the ext4 is the persistence proof
+# AND the "the unit ran" proof at once. MEASURED need: the v0.0.5-rc daemon has NO `agent` command, so
+# a host-side /healthz probe cannot be the witness; an in-guest record read back with debugfs can.
+PROOF_SCRIPT = """#!/bin/sh
+# easyvm live-persistence proof: runs at boot, after easyvm-agent.service, inside the live overlay.
+out=/easyvm-proof.txt
+: > "$out"
+i=0
+while [ $i -lt 30 ]; do
+    [ "$(systemctl is-active easyvm-agent.service 2>/dev/null)" = active ] && break
+    i=$((i+1)); sleep 2
+done
+{
+    echo "boot=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # THE ROOT IS AN OVERLAY in a casper live session; an installed ext4 is not.
+    echo "root_mount=$(grep -m1 ' / ' /proc/mounts)"
+    echo "agent_active=$(systemctl is-active easyvm-agent.service 2>&1)"
+    pid=$(systemctl show easyvm-agent.service -p MainPID --value 2>/dev/null)
+    echo "agent_pid=$pid"
+    [ -n "$pid" ] && echo "agent_exe=$(readlink /proc/$pid/exe 2>&1)"
+} >> "$out" 2>&1
+sync
+"""
+
+PROOF_UNIT = """[Unit]
+Description=easyvm live-persistence proof (writes /easyvm-proof.txt)
+After=easyvm-agent.service network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/easyvm-proof.sh
+
+[Install]
+WantedBy=multi-user.target
+"""
+
 
 def _log(msg: str) -> None:
     print("  live-disk: %s" % msg, flush=True)
@@ -187,22 +225,27 @@ def patch_iso(src: pathlib.Path, dst: pathlib.Path, work: pathlib.Path) -> int:
 # --------------------------------------------------------------------------- the persistence fs
 
 def build_upper(root: pathlib.Path, agent_bytes: bytes) -> None:
-    """Lay out casper's `upper/` with the agent and its enabled unit (plain files + symlinks)."""
+    """Lay out casper's `upper/` with the agent, its enabled unit, and the proof oneshot."""
     bin_dir = root / "upper/usr/local/bin"
     bin_dir.mkdir(parents=True)
     agent = bin_dir / "easyvm-agent"
     agent.write_bytes(agent_bytes)
     agent.chmod(0o755)
+    proof = bin_dir / "easyvm-proof.sh"
+    proof.write_text(PROOF_SCRIPT)
+    proof.chmod(0o755)
 
-    unit = root / "upper/etc/systemd/system/easyvm-agent.service"
-    unit.parent.mkdir(parents=True)
-    unit.write_text(AGENT_UNIT)
+    svc_dir = root / "upper/etc/systemd/system"
+    svc_dir.mkdir(parents=True)
+    (svc_dir / "easyvm-agent.service").write_text(AGENT_UNIT)
+    (svc_dir / "easyvm-proof.service").write_text(PROOF_UNIT)
 
-    wants = root / "upper/etc/systemd/system/multi-user.target.wants"
+    wants = svc_dir / "multi-user.target.wants"
     wants.mkdir(parents=True)
-    # An absolute symlink, exactly what `systemctl enable` creates.
+    # Absolute symlinks, exactly what `systemctl enable` creates.
     (wants / "easyvm-agent.service").symlink_to("/etc/systemd/system/easyvm-agent.service")
-    _log("upper/ laid out: agent binary + enabled easyvm-agent.service")
+    (wants / "easyvm-proof.service").symlink_to("/etc/systemd/system/easyvm-proof.service")
+    _log("upper/ laid out: agent + enabled easyvm-agent.service + the boot proof")
 
 
 def _mkfs_casper_rw(image: pathlib.Path, size_bytes: int, upper: pathlib.Path) -> None:
@@ -250,6 +293,36 @@ def _add_partition(disk: pathlib.Path, tail_mib: int) -> tuple[int, int]:
 
 
 # --------------------------------------------------------------------------- the whole build
+
+def read_proof(disk: pathlib.Path) -> str | None:
+    """Read `/easyvm-proof.txt` out of the disk's casper-rw `upper/`, or None if it is not there.
+
+    THIS IS THE BOOT PROOF'S WITNESS, read from the HOST after the guest is powered off. The live
+    session's `/` is the overlay whose upper layer is this partition's `upper/`, so a file the guest
+    writes to `/` lands here - which is both "the unit ran in the guest" and "persistence mounted".
+    A disk whose partition has no such file never booted the live session, or never ran the unit.
+    """
+    import tempfile
+
+    p = _run(["sgdisk", "-p", str(disk)]).stdout
+    row = next((ln for ln in p.splitlines() if PERSISTENCE_LABEL in ln), None)
+    if row is None:
+        return None
+    m = re.match(r"^\s*\d+\s+(\d+)\s+(\d+)", row)
+    start_byte = int(m.group(1)) * 512
+    with tempfile.NamedTemporaryFile(suffix=".img", dir=disk.parent, delete=False) as tmp:
+        part = pathlib.Path(tmp.name)
+    try:
+        with open(disk, "rb") as src, open(part, "wb") as dst:
+            src.seek(start_byte)
+            shutil.copyfileobj(src, dst, 1 << 20)
+        try:
+            return _run(["debugfs", "-R", "cat /upper/easyvm-proof.txt", str(part)]).stdout
+        except subprocess.CalledProcessError:
+            return None
+    finally:
+        part.unlink(missing_ok=True)
+
 
 def build(iso: pathlib.Path, out: pathlib.Path, agent: pathlib.Path, *, tail_mib: int = 4096,
           work: pathlib.Path | None = None) -> pathlib.Path:
@@ -334,6 +407,10 @@ def verify_disk(disk: pathlib.Path) -> dict:
                     "stat /upper/etc/systemd/system/multi-user.target.wants/easyvm-agent.service",
                     str(part)]).stdout
         facts["enabled"] = "systemd/system/easyvm-agent.service" in svc
+        proof = _run(["debugfs", "-R",
+                      "stat /upper/etc/systemd/system/multi-user.target.wants/easyvm-proof.service",
+                      str(part)]).stdout
+        facts["proof_enabled"] = "systemd/system/easyvm-proof.service" in proof
     finally:
         part.unlink(missing_ok=True)
 
