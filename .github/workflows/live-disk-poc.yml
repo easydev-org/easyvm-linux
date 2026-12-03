@@ -35,7 +35,7 @@ on:
         default: "4096"
 
 concurrency:
-  group: ubuntu-live
+  group: live-disk-${{ inputs.out_tag }}
   cancel-in-progress: true
 
 permissions:
@@ -122,7 +122,7 @@ jobs:
     with:
       daemon_image_tag: v0.0.5-rc
       client_image_tag: v0.0.5-raw
-      group: ubuntu-live
+      group: live-${{ inputs.out_tag }}
       disks_repository: easydev-org/easyvm-linux
       user: vmuser
       password: admin1
