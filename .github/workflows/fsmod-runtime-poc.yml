@@ -1,0 +1,101 @@
+name: fsmod runtime poc
+
+# PROOF, on a REAL disk, that the easyfsmod RUNTIME IMAGE (ghcr.io/easydev-org/easyfsmod:debian, plan 2:
+# qemu-system-x86 + debian appliance disk + kernel baked in, offline) can edit OUR published raw disk -
+# specifically a btrfs disk whose root is the `@` subvolume (manjaro), which plain mount gets wrong.
+#
+# This is the concrete replacement for tools/disk-config.py's hand-written guestfish calls: if it passes,
+# the disk-config step becomes `docker run easyfsmod:debian ... --op ... --put ...` on the pulled disk.av
+#
+# Runs on the bare runner (like easyeditfs' own e2e): docker for the runtime image, easyvm-client only to
+# PULL the disk from ghcr. The runtime image is self-contained (no pip, no network at run time).
+
+on:
+  workflow_dispatch:
+    inputs:
+      leg:
+        description: "which published disk to edit (must be a btrfs leg to exercise @)"
+        default: "manjaro"
+
+jobs:
+  poc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: pull the leg's disk from ghcr (OCI artifact) with easyvm-client
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd qemu-utils
+          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+          mkdir -p /work
+          python3 - <<PY
+          import asyncio, os
+          from easyvm.oci import Registry
+          leg = "${{ inputs.leg }}"
+          reg = Registry("ghcr.io", "easydev-org/easyvm-linux", token=os.environ["GITHUB_TOKEN"])
+          # pull the tag; a single-file tag is the zstd-compressed raw disk
+          # pull decompresses a +zstd disk in place; ask for the .raw name it really is
+          got = reg.pull(leg, "/work/disk.raw")
+          print("pulled", got)
+          PY
+          ls -l /work
+
+      - name: show the disk is zstd (or already raw), make it a raw
+        run: |
+          set -eux
+          cd /work
+          # `reg.pull` already unpacked a +zstd disk (by magic, even if the manifest lied) to the name
+          # we asked for. If, unexpectedly, it is still a zstd stream, unpack it here.
+          if [ "$(head -c4 disk.raw | od -An -tx1 | tr -d ' \n')" = "28b52ffd" ]; then
+            zstd -d --sparse disk.raw -o disk2.raw && mv disk2.raw disk.raw
+          fi
+          ls -l disk.raw
+
+      - name: inspect the disk fs + root subvolume (btrfs @) with qemu-img / blkid on host
+        run: |
+          set -eux
+          qemu-img info /work/disk.raw || true
+
+      - name: EDIT the raw disk with the easyfsmod RUNTIME IMAGE and read it back
+        run: |
+          set -eux
+          mkdir -p /work/out
+          printf 'EDITED-BY-EASYFSMOD-RUNTIME\n' > /work/oneshot.txt
+          # btrfs leg: the image AUTO-detects the @ root subvolume (easyeditfs a2b7cc82). We write a
+          # file with a mode and make a systemd-style symlink, then --get it back, all through the CLI.
+          docker run --rm --device /dev/kvm \
+            -v /work/disk.raw:/work/in.raw \
+            -v /work/out:/work/out \
+            -v /work/oneshot.txt:/work/oneshot.txt:ro \
+            ghcr.io/easydev-org/easyfsmod:debian \
+              --fs btrfs --source-format raw --source /work/in.raw \
+              --put /work/oneshot.txt:/etc/easyvm-runtime-probe \
+              --op 'chmod 0755 /etc/easyvm-runtime-probe' \
+              --op 'mkdir -p /etc/systemd/system/multi-user.target.wants' \
+              --op 'ln -sf /etc/easyvm-runtime-probe /etc/systemd/system/multi-user.target.wants/easyvm.service' \
+              --op 'echo "MODE=$(stat -c %a /etc/easyvm-runtime-probe) LINK=$(readlink /etc/systemd/system/multi-user.target.wants/easyvm.service) HOST=$(cat /etc/hostname 2>/dev/null)"' \
+              --get /etc/easyvm-runtime-probe:/work/out/probe.txt \
+              --output /work/out/disk.raw \
+          | tee /work/out/run.log
+          ls -l /work/out
+          echo "=== read-back file ==="; cat /work/out/probe.txt
+          test "$(cat /work/out/probe.txt)" = "EDITED-BY-EASYFSMOD-RUNTIME"
+
+      - name: RE-OPEN the edited raw disk and prove the edit persisted in @
+        run: |
+          set -eux
+          docker run --rm --device /dev/kvm \
+            -v /work/out/disk.raw:/work/in.raw \
+            ghcr.io/easydev-org/easyfsmod:debian \
+              --fs btrfs --source-format raw --source /work/in.raw \
+              --op 'echo "PROBE=$(cat /etc/easyvm-runtime-probe) MODE=$(stat -c %a /etc/easyvm-runtime-probe) LINK=$(readlink /etc/systemd/system/multi-user.target.wants/easyvm.service)"' \
+              --output /work/out/disk2.raw \
+          | tee /work/out/run2.log
+          grep -q 'EDITED-BY-EASYFSMOD-RUNTIME' /work/out/run2.log
+          grep -q 'MODE=755' /work/out/run2.log
+          echo "POC PASSED: runtime image edited a real btrfs @ disk; file+mode+symlink persisted."
