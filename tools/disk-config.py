@@ -213,22 +213,41 @@ RCLOCAL = "#!/bin/sh\n/usr/local/bin/easyvm-bootstrap\nexit 0\n"
 
 
 def _have_easyfsmod() -> bool:
-    """True when `easyfsmod` AND its appliance are present, so the disk edit can use it.
+    """True when the `easyfsmod` LIBRARY imports - the appliance is pulled at run time, not baked.
 
-    `easyfsmod` reads a LOCAL appliance and never pulls (images.appliance_paths), so the check is: the
-    library imports AND $EASYFSMOD_APPLIANCE_DIR/debian/{easyfsmod-debian.raw,vmlinuz} (or <work>/debian/)
-    exists. The client image bakes both; a plain checkout without them falls back to guestfish.
+    Keeping the 8 GiB appliance OUT of every image is the decoupling: `easyfsmod` reads a LOCAL appliance
+    (it never pulls), so the disk-config step PULLS it from ghcr into its own work dir (`_ensure_appliance`)
+    right before editing. This check only asks whether the thin driver library is installed; if it is not
+    (a plain checkout without the client image), the guestfish path is used.
     """
     try:
         import easyfsmod  # noqa: F401
-        from easyfsmod.images import appliance_paths
+        return True
     except Exception:  # noqa: BLE001 - not installed -> guestfish fallback
         return False
-    try:
-        appliance_paths("debian", "/tmp")
-        return True
-    except Exception:  # noqa: BLE001 - no appliance on disk -> guestfish fallback
-        return False
+
+
+def _ensure_appliance(work: pathlib.Path) -> None:
+    """Pull the debian appliance disk + kernel from ghcr into <work>/debian, the names easyfsmod wants:
+    easyfsmod-debian.raw + vmlinuz. This is the DECOUPLING from the image: the 8 GiB appliance (107 MiB
+    zstd) is fetched at run time, so no image carries a version-pinned copy that drifts from the publish.
+    MEASURED: `pull` unfolds a +zstd disk in place (by magic), keeping the name asked for.
+    """
+    deb = work / "debian"
+    deb.mkdir(parents=True, exist_ok=True)
+    raw, kern = deb / "easyfsmod-debian.raw", deb / "vmlinuz"
+    if raw.exists() and kern.exists():
+        return
+    from easyvm.oci import Registry
+    reg = Registry("ghcr.io", "easydev-org/easyfsmod", token=os.environ.get("GITHUB_TOKEN", ""))
+    if not raw.exists():
+        got = reg.pull("easyfsmod-debian-disk", deb / "easyfsmod-debian-disk.raw.zst")
+        got = pathlib.Path(got)
+        if got != raw:
+            got.rename(raw)
+    if not kern.exists():
+        reg.pull("easyfsmod-debian-kernel", kern)
+    print("disk-config: appliance pulled -> %s" % deb)
 
 
 def _disk_fs(disk: pathlib.Path) -> str:
@@ -283,6 +302,7 @@ def install_oneshot_fsmod(disk: pathlib.Path, fs: str, url: str, run_now: bool) 
     from easyfsmod import Editor
     work = pathlib.Path(tempfile.mkdtemp(prefix="easyvm-fsmod-"))
     try:
+        _ensure_appliance(work)
         oneshot = ONESHOT.replace("__URL__", url)
         unit = SYSTEMD_UNIT
         locald = LOCALD
