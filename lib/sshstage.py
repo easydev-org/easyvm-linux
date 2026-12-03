@@ -130,7 +130,7 @@ async def _run_proof(vm, step, *, user: str, hostname: str, seed_password: str) 
         ("hostname", "hostname", hostname),
         ("one human user",
          "awk -F: '$3>=1000 && $3<30000 { print $1 }' /etc/passwd | sort | tr '\\n' ' '", user),
-        ("sudo", "printf '%s\\n' '%s' | sudo -S -p '' id -un 2>&1" % (seed_password,), "root"),
+        ("sudo", "printf '%%s\\n' '%s' | sudo -S -p '' id -un 2>&1" % seed_password, "root"),
         ("locale",
          "{ grep -h 'LANG=' /etc/default/locale /etc/locale.conf 2>/dev/null; "
          "locale 2>/dev/null | grep -i '^LANG='; } | grep -i 'en_US.UTF-8' | head -1",
