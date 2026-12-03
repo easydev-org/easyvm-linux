@@ -348,7 +348,7 @@ with Editor("/tmp/fsmodwork", fs=fs, partition="auto") as ed:
     ]
     # THE SCRIPT READS `cfg` FROM ITS OWN SOURCE: python3 - reads the whole driver from stdin, so the
     # config is PREPENDED as a literal, not read back from stdin (that would be the script's own text).
-    src = "cfg = " + json.dumps(cfg) + "\n" + driver
+    src = "import json\ncfg = json.loads(%r)\n" % json.dumps(cfg) + driver
     print("+ %s  (driver+cwd on stdin; disk %s)" % (" ".join(cmd), disk))
     r = subprocess.run(cmd, input=src, text=True, capture_output=True)
     sys.stdout.write(r.stdout)
