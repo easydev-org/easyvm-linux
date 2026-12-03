@@ -259,7 +259,12 @@ def _docker_edit(disk: pathlib.Path, fs: str, url: str, run_now: bool,
     """
     hostname = os.environ.get("HOSTNAME") or subprocess.run(
         ["hostname"], capture_output=True, text=True).stdout.strip()
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix="easyvm-dock-"))
+    # = THE PAYLOAD MUST LIVE IN A VOLUME THE HOST DOCKER SEES ====================================
+    # `-v /tmp/x:/dock` DOES NOT WORK: /tmp/x is a path INSIDE this job container, and the docker daemon
+    # runs on the HOST, which does not see this container's /tmp. MEASURED: `/dock/ops.sh: No such file`.
+    # The disk's own directory (the workspace) IS a volume shared into every container by `--volumes-from`,
+    # and its path is the same inside and out - so the payload is placed there, next to the disk.
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix=".easyvm-dock-", dir=str(disk.parent)))
     try:
         files = tmp / "files"
         files.mkdir()
