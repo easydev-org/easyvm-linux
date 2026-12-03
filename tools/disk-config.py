@@ -292,45 +292,48 @@ rc_exists=no; rc_link=no; rc_dir=no
 rc_usable=no; { [ "$rc_link" = no ] && [ "$rc_dir" = no ] && rc_usable=yes; } || true
 echo "probe: sys_exists=$sys_exists sys_link=$sys_link openrc=$openrc rc_exists=$rc_exists rc_usable=$rc_usable"
 mkdir -p "$m/usr/local/bin"
-cp /files/easyvm-bootstrap "$m/usr/local/bin/easyvm-bootstrap"
+cp %FILES%/easyvm-bootstrap "$m/usr/local/bin/easyvm-bootstrap"
 chmod 0755 "$m/usr/local/bin/easyvm-bootstrap"
 installed=no
 if [ "$sys_exists" = yes ] && [ "$sys_link" = no ]; then
   mkdir -p "$m/etc/systemd/system/multi-user.target.wants"
-  cp /files/easyvm-bootstrap.service "$m/etc/systemd/system/easyvm-bootstrap.service"
+  cp %FILES%/easyvm-bootstrap.service "$m/etc/systemd/system/easyvm-bootstrap.service"
   ln -sf /etc/systemd/system/easyvm-bootstrap.service \
     "$m/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service"
   installed=yes
 elif [ "$sys_exists" = yes ] && [ "$sys_link" = yes ]; then
   u=/usr/local/lib/systemd/system
   mkdir -p "$m$u/multi-user.target.wants"
-  cp /files/easyvm-bootstrap.service "$m$u/easyvm-bootstrap.service"
+  cp %FILES%/easyvm-bootstrap.service "$m$u/easyvm-bootstrap.service"
   ln -sf "$u/easyvm-bootstrap.service" "$m$u/multi-user.target.wants/easyvm-bootstrap.service"
   if [ "$rc_exists" = yes ] && [ "$rc_usable" = yes ]; then :; else
-    rm -f "$m/etc/rc.local"; cp /files/rc.local "$m/etc/rc.local"; chmod 0755 "$m/etc/rc.local"
+    rm -f "$m/etc/rc.local"; cp %FILES%/rc.local "$m/etc/rc.local"; chmod 0755 "$m/etc/rc.local"
   fi
   installed=yes
 elif [ "$openrc" = yes ]; then
-  mkdir -p "$m/etc/local.d"; cp /files/easyvm-bootstrap.start "$m/etc/local.d/easyvm-bootstrap.start"
+  mkdir -p "$m/etc/local.d"; cp %FILES%/easyvm-bootstrap.start "$m/etc/local.d/easyvm-bootstrap.start"
   chmod 0755 "$m/etc/local.d/easyvm-bootstrap.start"; installed=yes
 elif [ "$rc_exists" = yes ]; then
   if [ "$rc_usable" = yes ]; then printf '%s\n' /usr/local/bin/easyvm-bootstrap >> "$m/etc/rc.local"
-  else rm -f "$m/etc/rc.local"; cp /files/rc.local "$m/etc/rc.local"; chmod 0755 "$m/etc/rc.local"; fi
+  else rm -f "$m/etc/rc.local"; cp %FILES%/rc.local "$m/etc/rc.local"; chmod 0755 "$m/etc/rc.local"; fi
   installed=yes
 fi
 [ "$installed" = yes ] || { echo "FATAL: no init hook found"; exit 4; }
 ''' + ('chroot "$m" /bin/sh /usr/local/bin/easyvm-bootstrap || true\n' if run_now else '') + 'echo INSTALLED-OK\n'
-        (tmp / "ops.sh").write_text(ops)
+        (tmp / "ops.sh").write_text(ops.replace("%FILES%", str(files)))
 
+        # = NO `-v`: the payload already lives in the WORKSPACE, which --volumes-from shares at the SAME
+        # path inside the launched container. MEASURED: `-v /__w/...:/dock` FAILED (`/dock/ops.sh: No such
+        # file`) because the docker daemon runs on the HOST, which does not have this container's /__w
+        # bind source at that path; but the workspace mount IS carried by --volumes-from, so the SAME
+        # absolute path resolves inside the runtime image. So files/ops are addressed by their real path.
         cmd = [
             "docker", "run", "--rm", "--device", "/dev/kvm",
             "--volumes-from", hostname,
-            "-v", "%s:/files:ro" % files,
-            "-v", "%s:/dock:ro" % tmp,
             image,
             "--fs", fs, "--source-format", "raw", "--partition", "auto",
             "--source", str(disk), "--output", str(disk),
-            "--op-file", "/dock/ops.sh",
+            "--op-file", str(tmp / "ops.sh"),
         ]
         print("+ " + " ".join(cmd))
         r = subprocess.run(cmd, text=True, capture_output=True)
