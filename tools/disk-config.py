@@ -39,6 +39,8 @@ usage:
 from __future__ import annotations
 
 import argparse
+import json
+import base64
 import os
 import pathlib
 import shutil
@@ -244,266 +246,99 @@ def _have_docker_image(image: str) -> bool:
 
 def _docker_edit(disk: pathlib.Path, fs: str, url: str, run_now: bool,
                  image: str) -> None:
-    """EDIT THE DISK BY RUNNING THE easyfsmod RUNTIME IMAGE AS A CONTAINER - fsmod kept OUT of the job image.
+    """EDIT THE DISK BY RUNNING THE easyfsmod RUNTIME IMAGE, driving its in-guest agent STEP BY STEP.
 
-    The runtime image `ghcr.io/easydev-org/easyfsmod:debian` carries qemu-system + the debian appliance disk
-    + kernel BAKED IN, so nothing is pulled and the client image does not grow. The target disk, a payload
-    dir and a work dir are shared with the container by `--volumes-from $HOSTNAME` - REUSING THIS
-    CONTAINER'S OWN VOLUMES, so the paths inside the container equal the paths here (the host docker sees a
-    `-v /github/workspace` path that the client container does not). The disk is edited at the SAME path
-    (--source and --output are the same raw file), sparse preserved, in place.
+    `ghcr.io/easydev-org/easyfsmod:debian` carries qemu-system + the debian appliance + kernel, so fsmod
+    stays OUT of this job's image. It also carries easyfsmod itself AND the easyvm-agent it launches, so
+    inside the container we use the ordinary `Editor` API - `ed.run(...)`, `ed.write(...)` - which talk to
+    the guest agent one command at a time. There is no need to pack a script: we send a short PYTHON
+    driver on STDIN (`docker run -i ... python3 -`), it opens the disk, and it issues the same init-hook
+    logic as the in-process path.
 
-    THE OPERATIONS go through `--op-file`: one shell line per line, run inside the appliance with the target
-    mounted at /mnt. EVERYTHING (probe + install, the SAME init-hook logic as install_oneshot_fsmod) lives
-    in that script, so this single container run does the whole edit - no host<->agent chatter from here.
+    THE DISK AND THE CONTAINER SHARE ONE PATH: `--volumes-from $HOSTNAME` reuses THIS job container's
+    mounts, so the disk at `str(disk)` resolves to the same file inside the runtime image (MEASURED: the
+    earlier `--op-file` run read a file from the workspace at its exact path). `-i` feeds the driver on
+    stdin, so nothing is bind-mounted from this container (its /tmp is invisible to the host daemon).
     """
     hostname = os.environ.get("HOSTNAME") or subprocess.run(
         ["hostname"], capture_output=True, text=True).stdout.strip()
-    # = THE PAYLOAD MUST LIVE IN A VOLUME THE HOST DOCKER SEES ====================================
-    # `-v /tmp/x:/dock` DOES NOT WORK: /tmp/x is a path INSIDE this job container, and the docker daemon
-    # runs on the HOST, which does not see this container's /tmp. MEASURED: `/dock/ops.sh: No such file`.
-    # The disk's own directory (the workspace) IS a volume shared into every container by `--volumes-from`,
-    # and its path is the same inside and out - so the payload is placed there, next to the disk.
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix=".easyvm-dock-", dir=str(disk.parent)))
-    try:
-        files = tmp / "files"
-        files.mkdir()
-        (files / "easyvm-bootstrap").write_text(ONESHOT.replace("__URL__", url))
-        (files / "easyvm-bootstrap.service").write_text(SYSTEMD_UNIT)
-        (files / "easyvm-bootstrap.start").write_text(LOCALD)
-        (files / "rc.local").write_text(RCLOCAL)
-
-        # = THE INSTALL SCRIPT, RUN INSIDE THE APPLIANCE WITH THE TARGET AT /mnt ==================
-        # It mirrors install_oneshot_fsmod exactly, in POSIX sh, because it runs where the disk is (the
-        # appliance), not here. `-e` FOLLOWS a store symlink into /nix/store - absent in the appliance - so
-        # "systemd exists" counts `-L` too, which is the nixos "store-managed systemd" case.
-        ops = r'''
-set -eu
-m=/mnt
-test -e "$m/etc" || { echo "FATAL: no /mnt/etc (wrong partition mounted)"; exit 3; }
-sys_exists=no; sys_link=no
-{ [ -L "$m/etc/systemd/system" ] && sys_link=yes; } || true
-{ [ -e "$m/etc/systemd/system" ] || [ "$sys_link" = yes ]; } && sys_exists=yes || true
-openrc=no; { [ -e "$m/etc/local.d" ] && openrc=yes; } || true
-rc_exists=no; rc_link=no; rc_dir=no
-{ [ -e "$m/etc/rc.local" ] && rc_exists=yes; } || true
-{ [ -L "$m/etc/rc.local" ] && rc_link=yes; } || true
-{ [ -d "$m/etc/rc.local" ] && rc_dir=yes; } || true
-rc_usable=no; { [ "$rc_link" = no ] && [ "$rc_dir" = no ] && rc_usable=yes; } || true
-echo "probe: sys_exists=$sys_exists sys_link=$sys_link openrc=$openrc rc_exists=$rc_exists rc_usable=$rc_usable"
-mkdir -p "$m/usr/local/bin"
-cp %FILES%/easyvm-bootstrap "$m/usr/local/bin/easyvm-bootstrap"
-chmod 0755 "$m/usr/local/bin/easyvm-bootstrap"
-installed=no
-if [ "$sys_exists" = yes ] && [ "$sys_link" = no ]; then
-  mkdir -p "$m/etc/systemd/system/multi-user.target.wants"
-  cp %FILES%/easyvm-bootstrap.service "$m/etc/systemd/system/easyvm-bootstrap.service"
-  ln -sf /etc/systemd/system/easyvm-bootstrap.service \
-    "$m/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service"
-  installed=yes
-elif [ "$sys_exists" = yes ] && [ "$sys_link" = yes ]; then
-  u=/usr/local/lib/systemd/system
-  mkdir -p "$m$u/multi-user.target.wants"
-  cp %FILES%/easyvm-bootstrap.service "$m$u/easyvm-bootstrap.service"
-  ln -sf "$u/easyvm-bootstrap.service" "$m$u/multi-user.target.wants/easyvm-bootstrap.service"
-  if [ "$rc_exists" = yes ] && [ "$rc_usable" = yes ]; then :; else
-    rm -f "$m/etc/rc.local"; cp %FILES%/rc.local "$m/etc/rc.local"; chmod 0755 "$m/etc/rc.local"
-  fi
-  installed=yes
-elif [ "$openrc" = yes ]; then
-  mkdir -p "$m/etc/local.d"; cp %FILES%/easyvm-bootstrap.start "$m/etc/local.d/easyvm-bootstrap.start"
-  chmod 0755 "$m/etc/local.d/easyvm-bootstrap.start"; installed=yes
-elif [ "$rc_exists" = yes ]; then
-  if [ "$rc_usable" = yes ]; then printf '%s\n' /usr/local/bin/easyvm-bootstrap >> "$m/etc/rc.local"
-  else rm -f "$m/etc/rc.local"; cp %FILES%/rc.local "$m/etc/rc.local"; chmod 0755 "$m/etc/rc.local"; fi
-  installed=yes
-fi
-[ "$installed" = yes ] || { echo "FATAL: no init hook found"; exit 4; }
-''' + ('chroot "$m" /bin/sh /usr/local/bin/easyvm-bootstrap || true\n' if run_now else '') + 'echo INSTALLED-OK\n'
-        (tmp / "ops.sh").write_text(ops.replace("%FILES%", str(files)))
-
-        # = NO `-v`: the payload already lives in the WORKSPACE, which --volumes-from shares at the SAME
-        # path inside the launched container. MEASURED: `-v /__w/...:/dock` FAILED (`/dock/ops.sh: No such
-        # file`) because the docker daemon runs on the HOST, which does not have this container's /__w
-        # bind source at that path; but the workspace mount IS carried by --volumes-from, so the SAME
-        # absolute path resolves inside the runtime image. So files/ops are addressed by their real path.
-        cmd = [
-            "docker", "run", "--rm", "--device", "/dev/kvm",
-            "--volumes-from", hostname,
-            image,
-            "--fs", fs, "--source-format", "raw", "--partition", "auto",
-            "--source", str(disk), "--output", str(disk),
-            "--op-file", str(tmp / "ops.sh"),
-        ]
-        print("+ " + " ".join(cmd))
-        r = subprocess.run(cmd, text=True, capture_output=True)
-        sys.stdout.write(r.stdout)
-        sys.stderr.write(r.stderr)
-        if r.returncode != 0 or "INSTALLED-OK" not in r.stdout:
-            raise SystemExit("easyfsmod runtime image failed (%d); disk was NOT modified" % r.returncode)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def _ensure_appliance(work: pathlib.Path) -> None:
-    """Pull the debian appliance disk + kernel from ghcr into <work>/debian, the names easyfsmod wants:
-    easyfsmod-debian.raw + vmlinuz. This is the DECOUPLING from the image: the 8 GiB appliance (107 MiB
-    zstd) is fetched at run time, so no image carries a version-pinned copy that drifts from the publish.
-    MEASURED: `pull` unfolds a +zstd disk in place (by magic), keeping the name asked for.
-    """
-    deb = work / "debian"
-    deb.mkdir(parents=True, exist_ok=True)
-    raw, kern = deb / "easyfsmod-debian.raw", deb / "vmlinuz"
-    if raw.exists() and kern.exists():
-        return
-    from easyvm.oci import Registry
-    reg = Registry("ghcr.io", "easydev-org/easyfsmod", token=os.environ.get("GITHUB_TOKEN", ""))
-    if not raw.exists():
-        got = reg.pull("easyfsmod-debian-disk", deb / "easyfsmod-debian-disk.raw.zst")
-        got = pathlib.Path(got)
-        if got != raw:
-            got.rename(raw)
-    if not kern.exists():
-        reg.pull("easyfsmod-debian-kernel", kern)
-    print("disk-config: appliance pulled -> %s" % deb)
-
-
-def _disk_fs(disk: pathlib.Path) -> str:
-    """The root filesystem TYPE (ext4/btrfs/xfs) of the disk, from virt-filesystems. Defaults to ext4."""
-    try:
-        r = _run(["virt-filesystems", "-a", str(disk), "--filesystems", "--long", "--no-title"],
-                 capture=True)
-    except SystemExit:
-        return "ext4"
-    for line in r.stdout.splitlines():
-        parts = line.split()
-        for tok in parts[1:]:
-            if tok in ("ext4", "ext3", "ext2", "btrfs", "xfs"):
-                return {"ext3": "ext4", "ext2": "ext4"}.get(tok, tok)
-    return "ext4"
-
-
-def _fs_init_kind(mount: str, run) -> dict:
-    """Ask the mounted target which init hooks it has. `run(cmd)` runs in the appliance, sees the target
-    under the mount point. Returns the same booleans guestfish's probe computed, so the SAME install
-    logic (systemd / nixos-store / openrc / rc.local) is reused verbatim for either backend."""
-    def _test(expr: str) -> bool:
+    driver = r'''
+import os, sys, json
+from easyfsmod import Editor
+disk, fs, run_now = cfg["disk"], cfg["fs"], cfg["run_now"]
+oneshot, unit, locald, rclocal = cfg["oneshot"], cfg["unit"], cfg["locald"], cfg["rclocal"]
+with Editor("/tmp/fsmodwork", fs=fs, partition="auto") as ed:
+    ed.open(disk, format="raw")
+    ed.mount()
+    m = ed.mount_point  # "/mnt"
+    def run(line): return ed.run(line)
+    def test(expr):
         st, out = run("test %s && echo true || echo false" % expr)
         return out.strip().splitlines()[-1:] == ["true"]
-
-    m = mount
-    # = `-e` FOLLOWS SYMLINKS, AND ON NIXOS A STORE SYMLINK POINTS INTO /nix/store - WHICH THE APPLIANCE
-    # DOES NOT HAVE =================================================================================
-    # MEASURED on the real nixos disk (run 47115664631): /mnt/etc/systemd/system IS a symlink
-    # (`-L` true) into the target's /nix/store, but `-e` (which follows it) is FALSE because the
-    # appliance's own /nix is a different, empty tree - the link target does not exist in the appliance's
-    # view. So "systemd exists" must count a SYMLINK as existing too (we only then decide whether it is
-    # writable by testing `-L`): `-e` OR `-L`.
-    systemd_is_symlink = _test("-L %s/etc/systemd/system" % m)
-    systemd_exists = systemd_is_symlink or _test("-e %s/etc/systemd/system" % m)
-    locald_exists = _test("-e %s/etc/local.d" % m)
-    rclocal_exists = _test("-e %s/etc/rc.local" % m)
-    rclocal_symlink = _test("-L %s/etc/rc.local" % m)
-    rclocal_dir = _test("-d %s/etc/rc.local" % m)
-    return {
-        "systemd_exists": systemd_exists,
-        "systemd_is_symlink": systemd_is_symlink,
-        "openrc_exists": locald_exists,
-        "rclocal_exists": rclocal_exists,
-        "rclocal_usable": (not rclocal_symlink) and (not rclocal_dir),
+    def put(path, data, mode=0o644): ed.write(path, data, mode=mode)
+    # same init-hook detection as the in-process path; `-L` counts because nixos's /etc/systemd/system
+    # is a symlink into /nix/store (absent in the appliance), so -e follows nowhere.
+    sys_link = test("-L %s/etc/systemd/system" % m)
+    sys_exists = sys_link or test("-e %s/etc/systemd/system" % m)
+    openrc = test("-e %s/etc/local.d" % m)
+    rc_exists = test("-e %s/etc/rc.local" % m)
+    rc_usable = (not test("-L %s/etc/rc.local" % m)) and (not test("-d %s/etc/rc.local" % m))
+    print("probe: sys_exists=%s sys_link=%s openrc=%s rc_exists=%s rc_usable=%s"
+          % (sys_exists, sys_link, openrc, rc_exists, rc_usable), flush=True)
+    put("/usr/local/bin/easyvm-bootstrap", oneshot, 0o755)
+    installed = False
+    def mkdir(p): run("mkdir -p %s%s" % (m, p))
+    def ln(t, l): run("ln -sf %s %s%s" % (t, m, l))
+    if sys_exists and not sys_link:
+        mkdir("/etc/systemd/system/multi-user.target.wants")
+        put("/etc/systemd/system/easyvm-bootstrap.service", unit, 0o644)
+        ln("/etc/systemd/system/easyvm-bootstrap.service",
+           "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service")
+        installed = True
+    elif sys_exists and sys_link:
+        u = "/usr/local/lib/systemd/system"
+        mkdir(u); mkdir(u + "/multi-user.target.wants")
+        put(u + "/easyvm-bootstrap.service", unit, 0o644)
+        ln(u + "/easyvm-bootstrap.service", u + "/multi-user.target.wants/easyvm-bootstrap.service")
+        if not (rc_exists and rc_usable):
+            run("rm -f %s/etc/rc.local" % m); put("/etc/rc.local", rclocal, 0o755)
+        installed = True
+    elif openrc:
+        put("/etc/local.d/easyvm-bootstrap.start", locald, 0o755); installed = True
+    elif rc_exists:
+        if rc_usable:
+            run("printf '%%s\\n' /usr/local/bin/easyvm-bootstrap >> %s/etc/rc.local" % m)
+        else:
+            run("rm -f %s/etc/rc.local" % m); put("/etc/rc.local", rclocal, 0o755)
+        installed = True
+    if not installed:
+        raise SystemExit("FATAL: no init hook found")
+    if run_now:
+        ed.chroot("/bin/sh /usr/local/bin/easyvm-bootstrap")
+    ed.umount()
+    ed.close(disk, format="raw", sparse=True)
+    print("INSTALLED-OK", flush=True)
+'''
+    cfg = {
+        "disk": str(disk), "fs": fs, "run_now": bool(run_now),
+        "oneshot": ONESHOT.replace("__URL__", url),
+        "unit": SYSTEMD_UNIT, "locald": LOCALD, "rclocal": RCLOCAL,
     }
-
-
-def install_oneshot_fsmod(disk: pathlib.Path, fs: str, url: str, run_now: bool) -> None:
-    """WRITE THE BOOT ONESHOT WITH `easyfsmod` (an appliance microvm + easyvm-agent), NOT guestfish.
-
-    easyfsmod mounts the disk in a DEBIAN APPLIANCE (its own kernel + mkfs/mount), finds the root PARTITION
-    (`--partition auto` -> the GPT root partition, e.g. /dev/vdb2) and the btrfs ROOT SUBVOLUME
-    (@/@root/@rootfs) itself, and mounts the target at /mnt. We then run the SAME init-hook logic as the
-    guestfish path, with paths under /mnt (the target is the appliance's /mnt; `chroot /mnt` makes a disk
-    path natural for the bootstrap itself). MEASURED on a real manjaro disk (GPT + btrfs @): --partition
-    auto mounted @, chroot /mnt wrote a file mode 0755 + symlink, and it persisted across a fresh boot.
-    """
-    from easyfsmod import Editor
-    work = pathlib.Path(tempfile.mkdtemp(prefix="easyvm-fsmod-"))
-    try:
-        _ensure_appliance(work)
-        oneshot = ONESHOT.replace("__URL__", url)
-        unit = SYSTEMD_UNIT
-        locald = LOCALD
-        rclocal = RCLOCAL
-        with Editor(str(work), fs=fs, partition="auto") as ed:
-            ed.open(str(disk), format="raw")
-            ed.mount()
-            m = ed.mount_point  # "/mnt"
-
-            def run(line: str):
-                return ed.run(line)
-
-            # DIAGNOSTIC: which device auto-resolved to, and does /mnt look like a system root?
-            # MEASURED on nixos this is where `no init hook found` would come from if the wrong partition
-            # (or the top-level) was mounted - so the answer is printed, not guessed.
-            print("  fsmod mount: dev=%r" % getattr(ed, "_resolved_device", "?"))
-            print("  /mnt/etc exists: %r" % run("test -e %s/etc && echo yes || echo no" % m)[1].strip())
-            print("  /mnt listing: %r" % (run("ls %s 2>/dev/null | tr '\n' ' '" % m)[1].strip()[:200]))
-            kind = _fs_init_kind(m, run)
-            print("  init probe: %r" % kind)
-            systemd_writable = kind["systemd_exists"] and not kind["systemd_is_symlink"]
-
-            def put(path: str, data: str, mode: int = 0o644):
-                # write to the mounted target: fsmod write() prefixes the mount point
-                ed.write(path, data, mode=mode)
-
-            def mkdir(path: str):
-                run("mkdir -p %s%s" % (m, path))
-
-            def ln(target: str, link: str):
-                run("ln -sf %s %s%s" % (target, m, link))
-
-            # /usr/local/bin/easyvm-bootstrap (the fetch-and-run oneshot)
-            mkdir("/usr/local/bin")
-            put("/usr/local/bin/easyvm-bootstrap", oneshot, 0o755)
-            installed = False
-            if systemd_writable:
-                put("/etc/systemd/system/easyvm-bootstrap.service", unit, 0o644)
-                mkdir("/etc/systemd/system/multi-user.target.wants")
-                ln("/etc/systemd/system/easyvm-bootstrap.service",
-                   "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service")
-                installed = True
-            elif kind["systemd_exists"] and kind["systemd_is_symlink"]:
-                # NIXOS: /etc/systemd/system is a store symlink; use /usr/local/lib/systemd/system (the
-                # compiled unit search path, not overridden by nixos), plus rc.local as belt.
-                unitdir = "/usr/local/lib/systemd/system"
-                mkdir(unitdir)
-                mkdir(unitdir + "/multi-user.target.wants")
-                put(unitdir + "/easyvm-bootstrap.service", unit, 0o644)
-                ln(unitdir + "/easyvm-bootstrap.service",
-                   unitdir + "/multi-user.target.wants/easyvm-bootstrap.service")
-                if not (kind["rclocal_exists"] and kind["rclocal_usable"]):
-                    run("rm -f %s/etc/rc.local" % m)
-                    put("/etc/rc.local", rclocal, 0o755)
-                installed = True
-            elif kind["openrc_exists"]:
-                put("/etc/local.d/easyvm-bootstrap.start", locald, 0o755)
-                installed = True
-            elif kind["rclocal_exists"]:
-                if kind["rclocal_usable"]:
-                    run("printf '%%s\\n' /usr/local/bin/easyvm-bootstrap >> %s/etc/rc.local" % m)
-                else:
-                    run("rm -f %s/etc/rc.local" % m)
-                    put("/etc/rc.local", rclocal, 0o755)
-                installed = True
-            if not installed:
-                raise SystemExit(
-                    "no init hook found (no /etc/systemd/system, /etc/local.d or /etc/rc.local); "
-                    "refusing to publish a disk whose oneshot would never run")
-            if run_now:
-                ed.chroot("/bin/sh /usr/local/bin/easyvm-bootstrap")
-            ed.umount()
-            # rewrite the disk in place (sparse preserved; no virt-sparsify, which is unsafe on btrfs).
-            ed.close(str(disk), format="raw", sparse=True)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    cmd = [
+        "docker", "run", "--rm", "-i", "--device", "/dev/kvm",
+        "--volumes-from", hostname,
+        image,
+        "python3", "-",
+    ]
+    # THE SCRIPT READS `cfg` FROM ITS OWN SOURCE: python3 - reads the whole driver from stdin, so the
+    # config is PREPENDED as a literal, not read back from stdin (that would be the script's own text).
+    src = "cfg = " + json.dumps(cfg) + "\n" + driver
+    print("+ %s  (driver+cwd on stdin; disk %s)" % (" ".join(cmd), disk))
+    r = subprocess.run(cmd, input=src, text=True, capture_output=True)
+    sys.stdout.write(r.stdout)
+    sys.stderr.write(r.stderr)
+    if r.returncode != 0 or "INSTALLED-OK" not in r.stdout:
+        raise SystemExit("easyfsmod runtime image failed (%d); disk was NOT modified" % r.returncode)
 
 
 def _fish(disk: pathlib.Path, root: str, cmds: list[str]) -> subprocess.CompletedProcess:
