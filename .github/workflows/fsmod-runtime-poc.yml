@@ -71,7 +71,7 @@ jobs:
             -v "$W/oneshot.txt":/work/oneshot.txt:ro \
             ghcr.io/easydev-org/easyfsmod:debian \
               --fs btrfs --source-format raw --source /work/in.raw --partition auto \
-              --op 'chroot /mnt sh -c "printf EDITED-BY-EASYFSMOD-RUNTIME\\n > /etc/easyvm-runtime-probe; chmod 0755 /etc/easyvm-runtime-probe; mkdir -p /etc/systemd/system/multi-user.target.wants; ln -sf /etc/easyvm-runtime-probe /etc/systemd/system/multi-user.target.wants/easyvm.service"' \
+              --op 'chroot /mnt sh -c "printf '%s' EDITED-BY-EASYFSMOD-RUNTIME > /etc/easyvm-runtime-probe; chmod 0755 /etc/easyvm-runtime-probe; mkdir -p /etc/systemd/system/multi-user.target.wants; ln -sf /etc/easyvm-runtime-probe /etc/systemd/system/multi-user.target.wants/easyvm.service"' \
               --op 'echo "MODE=$(stat -c %a /mnt/etc/easyvm-runtime-probe) LINK=$(readlink /mnt/etc/systemd/system/multi-user.target.wants/easyvm.service) HOST=$(cat /mnt/etc/hostname 2>/dev/null)"' \
               --get /etc/easyvm-runtime-probe:/work/out/probe.txt \
               --output /work/out/disk.raw \
