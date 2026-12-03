@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""linux-nixos - the ssh stage: boot, configure over the guest agent, prove over ssh.
+"""linux-nixos - the configure stage: GUI-install the disk, boot it, prove it OVER THE GUEST AGENT.
 
 = THE STAGE IS SHARED, AND THIS FILE IS THE THREE THINGS THAT ARE NOT ===================
 
-`lib/sshstage.py` is the whole stage: boot, wait for the qemu guest agent, fetch `scripts/seed.sh`
-over the daemon's HTTP share, run it as root with one `qga exec`, wait for the marker it writes, prove
-twelve facts over ssh, power off, publish.
+`lib/sshstage.py` is the whole stage: boot the disk that `tools/disk-config.py` already edited (a boot
+oneshot fetches `nixos-bootstrap.sh` from the daemon's share and runs it as root, installing sshd, the
+guest agent, the account, hostname, locale and time zone), WAIT for the guest agent over its
+virtio-serial port, then prove every fact - including sshd being installed and listening on port 22 -
+by running each check through `qga exec`. No console, no typed keys, no OCR: sshd is a FACT this stage
+proves, not the channel it proves it over.
 
-WHAT IS HERE IS WHAT DIFFERS: the qemu argv this guest boots with, the hostname smoke-ssh checks, and
-the default name of the published disk. TWELVE COPIES OF THE STAGE WOULD BE TWELVE PLACES FOR THE SAME
-BUG - which is what driving a desktop turned into: a greeter password that differed per disk, a
-`ctrl+alt+t` bound on Cinnamon and not on GNOME, a launcher whose Return activated a category, and a
-welcome window that answered no key.
+WHAT IS HERE IS WHAT DIFFERS: the qemu argv this guest boots with, the hostname it must have, and the
+default name of the published disk. TWELVE COPIES OF THE STAGE WOULD BE TWELVE PLACES FOR THE SAME BUG.
 
-= THE SCREEN IS NOT READ ============================================================
+= THE SCREEN IS NOT READ, AND NOTHING IS TYPED ======================================
 
-Nothing here types into the guest and nothing compares a page: the agent is a root shell, and the
-seeder's own marker file is the verdict. The recording is kept as evidence for a person.
+The guest agent is a root shell over a device, and the bootstrap's own marker file (`READY <user>
+<host>`) is the verdict. The recording is kept as evidence for a person.
 """
 
 from __future__ import annotations
@@ -84,9 +84,9 @@ BOOT_ARGS = [
 
 HOSTNAME = "easyvm-nixos"
 OUT = "linux-nixos-ssh.raw"
-# THE DISK CONFIGURES ITSELF AT BOOT (a oneshot installed by tools/disk-config.py fetches this leg's
-# bootstrap.sh and runs it as root), so the stage does NOT log in at a console or type a seeder - it
-# boots, waits for sshd, and proves. Set False to fall back to the console/OCR path.
+# THE DISK CONFIGURES ITSELF AT BOOT: a oneshot installed by tools/disk-config.py fetches this leg's
+# bootstrap.sh and runs it as root (installing sshd, the agent, account, hostname...). The stage boots,
+# waits for the guest agent, and proves over it. There is no console/OCR path any more.
 BOOTSTRAP = True
 # THE NAME THE ONESHOT PUBLISHED THIS LEG'S BOOTSTRAP UNDER in the daemon's share (`<leg>-bootstrap.sh`,
 # see .github/workflows/nixos-ssh.yml). The stage reads `<name>.log` back from the same share when the

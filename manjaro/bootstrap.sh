@@ -13,24 +13,24 @@
 #
 # = HOW THIS FILE GETS INTO A GUEST, AND WHY THAT WAY ===============================
 #
-# The pipeline container has no CAP_SYS_ADMIN, so it cannot mount a disk, so it cannot write files
-# into anything but EXT4 (`debugfs` edits EXT4 unmounted, and nothing here can edit BTRFS/ZFS/UFS at
-# all). The GUEST can reach its own filesystem though - it is booted from it - so the configuration
-# is done from INSIDE:
+# The pipeline container has no CAP_SYS_ADMIN, so it cannot mount a disk, so the only way to run a
+# script as root inside the guest's own root filesystem is to let the GUEST do it - it is booted from
+# that filesystem. So `tools/disk-config.py` writes ONE boot oneshot into the disk, and that oneshot
+# fetches this file from the daemon's share and runs it as root, once, at boot:
 #
-#     host:   vm.put_share("seed.sh", <this file>)
-#     guest:  curl -fsSL http://172.30.0.1:8080/shared/seed.sh -o /tmp/seed.sh
-#             printf '%s\n' 'admin1' | sudo -S -p '' bash /tmp/seed.sh vmpass
+#     oneshot (in the disk, at boot):  curl -fsSL http://172.30.0.1:8080/shared/<leg>-bootstrap.sh \
+#                                          -o /tmp/easyvm-bootstrap.sh
+#                                      sh /tmp/easyvm-bootstrap.sh
 #
-# The `-o` IS NOT OPTIONAL. `curl ... | sudo -S bash` gives sudo the SCRIPT on stdin, so sudo reads
-# the first line of the script as the password and the script never runs. Fetch to a file, then let
-# sudo spend its stdin on the password it is actually asking for.
+# This is the GENERATED source: `scripts/gen-bootstrap.py` bakes the leg's values in and writes
+# `<leg>/bootstrap.sh`. The stage that boots the disk then proves every fact - including sshd being
+# installed and listening - OVER THE GUEST AGENT (qga exec), not over a console or over ssh.
 #
 # = IT RUNS AS ROOT, SO IT NEVER CALLS sudo =========================================
 #
-# The caller elevates once (`sudo -S bash /tmp/seed.sh`). Inside, `apt-get`/`usermod`/`systemctl` are
-# called directly: a second `sudo` inside a script that is already root is a second password prompt,
-# and it is the shape of bug that leaves half a disk configured.
+# The oneshot runs it as root. Inside, `apt-get`/`usermod`/`systemctl` are called directly: a second
+# `sudo` inside a script that is already root is a second password prompt, and the shape of bug that
+# leaves half a disk configured.
 #
 # = EVERY CHECK IS A READ-BACK, NOT AN EXIT STATUS ==================================
 #
