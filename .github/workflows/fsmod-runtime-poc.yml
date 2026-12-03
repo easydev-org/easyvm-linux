@@ -70,7 +70,7 @@ jobs:
             -v "$W/out":/work/out \
             -v "$W/oneshot.txt":/work/oneshot.txt:ro \
             ghcr.io/easydev-org/easyfsmod:debian \
-              --fs btrfs --source-format raw --source /work/in.raw \
+              --fs btrfs --source-format raw --source /work/in.raw --partition auto \
               --put /work/oneshot.txt:/etc/easyvm-runtime-probe \
               --op 'chmod 0755 /etc/easyvm-runtime-probe' \
               --op 'mkdir -p /etc/systemd/system/multi-user.target.wants' \
@@ -90,7 +90,7 @@ jobs:
             -v "$W/out/disk.raw":/work/in.raw \
             -v "$W/out":/work/out \
             ghcr.io/easydev-org/easyfsmod:debian \
-              --fs btrfs --source-format raw --source /work/in.raw \
+              --fs btrfs --source-format raw --source /work/in.raw --partition auto \
               --op 'echo "PROBE=$(cat /etc/easyvm-runtime-probe) MODE=$(stat -c %a /etc/easyvm-runtime-probe) LINK=$(readlink /etc/systemd/system/multi-user.target.wants/easyvm.service)"' \
               --output /work/out/disk2.raw \
           | tee "$W/out/run2.log"
