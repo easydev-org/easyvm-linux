@@ -315,7 +315,14 @@ def install_oneshot_fsmod(disk: pathlib.Path, fs: str, url: str, run_now: bool) 
             def run(line: str):
                 return ed.run(line)
 
+            # DIAGNOSTIC: which device auto-resolved to, and does /mnt look like a system root?
+            # MEASURED on nixos this is where `no init hook found` would come from if the wrong partition
+            # (or the top-level) was mounted - so the answer is printed, not guessed.
+            print("  fsmod mount: dev=%r" % getattr(ed, "_resolved_device", "?"))
+            print("  /mnt/etc exists: %r" % run("test -e %s/etc && echo yes || echo no" % m)[1].strip())
+            print("  /mnt listing: %r" % (run("ls %s 2>/dev/null | tr '\n' ' '" % m)[1].strip()[:200]))
             kind = _fs_init_kind(m, run)
+            print("  init probe: %r" % kind)
             systemd_writable = kind["systemd_exists"] and not kind["systemd_is_symlink"]
 
             def put(path: str, data: str, mode: int = 0o644):
