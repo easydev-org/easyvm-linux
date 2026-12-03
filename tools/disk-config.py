@@ -274,8 +274,15 @@ def _fs_init_kind(mount: str, run) -> dict:
         return out.strip().splitlines()[-1:] == ["true"]
 
     m = mount
-    systemd_exists = _test("-e %s/etc/systemd/system" % m)
+    # = `-e` FOLLOWS SYMLINKS, AND ON NIXOS A STORE SYMLINK POINTS INTO /nix/store - WHICH THE APPLIANCE
+    # DOES NOT HAVE =================================================================================
+    # MEASURED on the real nixos disk (run 47115664631): /mnt/etc/systemd/system IS a symlink
+    # (`-L` true) into the target's /nix/store, but `-e` (which follows it) is FALSE because the
+    # appliance's own /nix is a different, empty tree - the link target does not exist in the appliance's
+    # view. So "systemd exists" must count a SYMLINK as existing too (we only then decide whether it is
+    # writable by testing `-L`): `-e` OR `-L`.
     systemd_is_symlink = _test("-L %s/etc/systemd/system" % m)
+    systemd_exists = systemd_is_symlink or _test("-e %s/etc/systemd/system" % m)
     locald_exists = _test("-e %s/etc/local.d" % m)
     rclocal_exists = _test("-e %s/etc/rc.local" % m)
     rclocal_symlink = _test("-L %s/etc/rc.local" % m)
