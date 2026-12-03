@@ -14,8 +14,8 @@ on:
   workflow_dispatch:
     inputs:
       leg:
-        description: "which published disk to edit (must be a btrfs leg to exercise @)"
-        default: "manjaro"
+        description: "which published disk TAG to edit (must be a btrfs leg to exercise @)"
+        default: "linux-manjaro"
 
 jobs:
   poc:
