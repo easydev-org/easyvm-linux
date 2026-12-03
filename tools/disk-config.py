@@ -212,6 +212,148 @@ LOCALD = "#!/bin/sh\n/usr/local/bin/easyvm-bootstrap\n"
 RCLOCAL = "#!/bin/sh\n/usr/local/bin/easyvm-bootstrap\nexit 0\n"
 
 
+def _have_easyfsmod() -> bool:
+    """True when `easyfsmod` AND its appliance are present, so the disk edit can use it.
+
+    `easyfsmod` reads a LOCAL appliance and never pulls (images.appliance_paths), so the check is: the
+    library imports AND $EASYFSMOD_APPLIANCE_DIR/debian/{easyfsmod-debian.raw,vmlinuz} (or <work>/debian/)
+    exists. The client image bakes both; a plain checkout without them falls back to guestfish.
+    """
+    try:
+        import easyfsmod  # noqa: F401
+        from easyfsmod.images import appliance_paths
+    except Exception:  # noqa: BLE001 - not installed -> guestfish fallback
+        return False
+    try:
+        appliance_paths("debian", "/tmp")
+        return True
+    except Exception:  # noqa: BLE001 - no appliance on disk -> guestfish fallback
+        return False
+
+
+def _disk_fs(disk: pathlib.Path) -> str:
+    """The root filesystem TYPE (ext4/btrfs/xfs) of the disk, from virt-filesystems. Defaults to ext4."""
+    try:
+        r = _run(["virt-filesystems", "-a", str(disk), "--filesystems", "--long", "--no-title"],
+                 capture=True)
+    except SystemExit:
+        return "ext4"
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        for tok in parts[1:]:
+            if tok in ("ext4", "ext3", "ext2", "btrfs", "xfs"):
+                return {"ext3": "ext4", "ext2": "ext4"}.get(tok, tok)
+    return "ext4"
+
+
+def _fs_init_kind(mount: str, run) -> dict:
+    """Ask the mounted target which init hooks it has. `run(cmd)` runs in the appliance, sees the target
+    under the mount point. Returns the same booleans guestfish's probe computed, so the SAME install
+    logic (systemd / nixos-store / openrc / rc.local) is reused verbatim for either backend."""
+    def _test(expr: str) -> bool:
+        st, out = run("test %s && echo true || echo false" % expr)
+        return out.strip().splitlines()[-1:] == ["true"]
+
+    m = mount
+    systemd_exists = _test("-e %s/etc/systemd/system" % m)
+    systemd_is_symlink = _test("-L %s/etc/systemd/system" % m)
+    locald_exists = _test("-e %s/etc/local.d" % m)
+    rclocal_exists = _test("-e %s/etc/rc.local" % m)
+    rclocal_symlink = _test("-L %s/etc/rc.local" % m)
+    rclocal_dir = _test("-d %s/etc/rc.local" % m)
+    return {
+        "systemd_exists": systemd_exists,
+        "systemd_is_symlink": systemd_is_symlink,
+        "openrc_exists": locald_exists,
+        "rclocal_exists": rclocal_exists,
+        "rclocal_usable": (not rclocal_symlink) and (not rclocal_dir),
+    }
+
+
+def install_oneshot_fsmod(disk: pathlib.Path, fs: str, url: str, run_now: bool) -> None:
+    """WRITE THE BOOT ONESHOT WITH `easyfsmod` (an appliance microvm + easyvm-agent), NOT guestfish.
+
+    easyfsmod mounts the disk in a DEBIAN APPLIANCE (its own kernel + mkfs/mount), finds the root PARTITION
+    (`--partition auto` -> the GPT root partition, e.g. /dev/vdb2) and the btrfs ROOT SUBVOLUME
+    (@/@root/@rootfs) itself, and mounts the target at /mnt. We then run the SAME init-hook logic as the
+    guestfish path, with paths under /mnt (the target is the appliance's /mnt; `chroot /mnt` makes a disk
+    path natural for the bootstrap itself). MEASURED on a real manjaro disk (GPT + btrfs @): --partition
+    auto mounted @, chroot /mnt wrote a file mode 0755 + symlink, and it persisted across a fresh boot.
+    """
+    from easyfsmod import Editor
+    work = pathlib.Path(tempfile.mkdtemp(prefix="easyvm-fsmod-"))
+    try:
+        oneshot = ONESHOT.replace("__URL__", url)
+        unit = SYSTEMD_UNIT
+        locald = LOCALD
+        rclocal = RCLOCAL
+        with Editor(str(work), fs=fs, partition="auto") as ed:
+            ed.open(str(disk), format="raw")
+            ed.mount()
+            m = ed.mount_point  # "/mnt"
+
+            def run(line: str):
+                return ed.run(line)
+
+            kind = _fs_init_kind(m, run)
+            systemd_writable = kind["systemd_exists"] and not kind["systemd_is_symlink"]
+
+            def put(path: str, data: str, mode: int = 0o644):
+                # write to the mounted target: fsmod write() prefixes the mount point
+                ed.write(path, data, mode=mode)
+
+            def mkdir(path: str):
+                run("mkdir -p %s%s" % (m, path))
+
+            def ln(target: str, link: str):
+                run("ln -sf %s %s%s" % (target, m, link))
+
+            # /usr/local/bin/easyvm-bootstrap (the fetch-and-run oneshot)
+            mkdir("/usr/local/bin")
+            put("/usr/local/bin/easyvm-bootstrap", oneshot, 0o755)
+            installed = False
+            if systemd_writable:
+                put("/etc/systemd/system/easyvm-bootstrap.service", unit, 0o644)
+                mkdir("/etc/systemd/system/multi-user.target.wants")
+                ln("/etc/systemd/system/easyvm-bootstrap.service",
+                   "/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service")
+                installed = True
+            elif kind["systemd_exists"] and kind["systemd_is_symlink"]:
+                # NIXOS: /etc/systemd/system is a store symlink; use /usr/local/lib/systemd/system (the
+                # compiled unit search path, not overridden by nixos), plus rc.local as belt.
+                unitdir = "/usr/local/lib/systemd/system"
+                mkdir(unitdir)
+                mkdir(unitdir + "/multi-user.target.wants")
+                put(unitdir + "/easyvm-bootstrap.service", unit, 0o644)
+                ln(unitdir + "/easyvm-bootstrap.service",
+                   unitdir + "/multi-user.target.wants/easyvm-bootstrap.service")
+                if not (kind["rclocal_exists"] and kind["rclocal_usable"]):
+                    run("rm -f %s/etc/rc.local" % m)
+                    put("/etc/rc.local", rclocal, 0o755)
+                installed = True
+            elif kind["openrc_exists"]:
+                put("/etc/local.d/easyvm-bootstrap.start", locald, 0o755)
+                installed = True
+            elif kind["rclocal_exists"]:
+                if kind["rclocal_usable"]:
+                    run("printf '%%s\\n' /usr/local/bin/easyvm-bootstrap >> %s/etc/rc.local" % m)
+                else:
+                    run("rm -f %s/etc/rc.local" % m)
+                    put("/etc/rc.local", rclocal, 0o755)
+                installed = True
+            if not installed:
+                raise SystemExit(
+                    "no init hook found (no /etc/systemd/system, /etc/local.d or /etc/rc.local); "
+                    "refusing to publish a disk whose oneshot would never run")
+            if run_now:
+                ed.chroot("/bin/sh /usr/local/bin/easyvm-bootstrap")
+            ed.umount()
+            # rewrite the disk in place (sparse preserved; no virt-sparsify, which is unsafe on btrfs).
+            ed.close(str(disk), format="raw", sparse=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _fish(disk: pathlib.Path, root: str, cmds: list[str]) -> subprocess.CompletedProcess:
     """Run guestfish with the commands on STDIN, one per line (its native, argv-independent form)."""
     env = dict(os.environ, LIBGUESTFS_BACKEND="direct")
@@ -424,13 +566,14 @@ def main() -> int:
     ap.add_argument("--run-now", action="store_true", help="run the bootstrap once inside the appliance")
     ap.add_argument("--sparsify", action="store_true", help="virt-sparsify --in-place after (only if it grew)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--fs", default="", help="root filesystem type for easyfsmod (ext4/btrfs/xfs); auto-detected")
+    ap.add_argument("--backend", default="auto", choices=["auto", "fsmod", "guestfish"],
+                    help="disk-edit backend: auto (easyfsmod if available), fsmod, or guestfish")
     opts = ap.parse_args()
 
     disk = pathlib.Path(opts.disk)
     if not disk.exists():
         raise SystemExit("no disk at %s" % disk)
-    need("guestfish", "virt-filesystems")
-    root = opts.root or find_root(disk)
     if opts.dry_run:
         print("===== oneshot =====")
         print(ONESHOT.replace("__URL__", opts.bootstrap_url))
@@ -440,6 +583,23 @@ def main() -> int:
         print(LOCALD)
         return 0
 
+    # = EASYFSMOD FIRST (an appliance microvm), guestfish AS THE FALLBACK ==========================
+    # MEASURED on a real manjaro disk: easyfsmod mounts a GPT disk's btrfs @ root (--partition auto),
+    # chroot /mnt writes the oneshot + unit + symlink, and close() rewrites the disk sparse in place -
+    # so it replaces the hand-written guestfish calls AND virt-sparsify (which is unsafe on btrfs). When
+    # easyfsmod or its appliance is unavailable (a plain checkout), guestfish still does the job.
+    use_fsmod = _have_easyfsmod() and opts.backend in ("auto", "fsmod")
+    if use_fsmod:
+        fs = opts.fs or _disk_fs(disk)
+        print("disk-config: editing %s with easyfsmod (fs=%s, partition auto)" % (disk, fs))
+        install_oneshot_fsmod(disk, fs, opts.bootstrap_url, opts.run_now)
+        print("OK: %s now runs easyvm-bootstrap.sh at boot from %s (easyfsmod)" % (disk, opts.bootstrap_url))
+        return 0
+    if opts.backend == "fsmod":
+        raise SystemExit("--backend fsmod requested but easyfsmod/appliance is unavailable")
+
+    need("guestfish", "virt-filesystems")
+    root = opts.root or find_root(disk)
     install_oneshot(disk, root, opts.bootstrap_url, opts.run_now)
 
     if opts.sparsify:
