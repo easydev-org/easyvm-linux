@@ -227,6 +227,116 @@ def _have_easyfsmod() -> bool:
         return False
 
 
+def _have_docker_image(image: str) -> bool:
+    """True when `docker` is usable (a daemon is reachable) AND it can see the image.
+
+    The RUNTIME-IMAGE path runs `easyfsmod:debian` as a CONTAINER. That needs a docker daemon in the job's
+    container - which GitHub gives ONLY if the job mounts the host's /var/run/docker.sock (stage-python
+    does, for the disk-config step). If docker is absent, the in-process easyfsmod path is used instead, so
+    nothing breaks where the image cannot be run.
+    """
+    try:
+        r = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True)
+    except Exception:  # noqa: BLE001 - no docker CLI
+        return False
+    return r.returncode == 0
+
+
+def _docker_edit(disk: pathlib.Path, fs: str, url: str, run_now: bool,
+                 image: str) -> None:
+    """EDIT THE DISK BY RUNNING THE easyfsmod RUNTIME IMAGE AS A CONTAINER - fsmod kept OUT of the job image.
+
+    The runtime image `ghcr.io/easydev-org/easyfsmod:debian` carries qemu-system + the debian appliance disk
+    + kernel BAKED IN, so nothing is pulled and the client image does not grow. The target disk, a payload
+    dir and a work dir are shared with the container by `--volumes-from $HOSTNAME` - REUSING THIS
+    CONTAINER'S OWN VOLUMES, so the paths inside the container equal the paths here (the host docker sees a
+    `-v /github/workspace` path that the client container does not). The disk is edited at the SAME path
+    (--source and --output are the same raw file), sparse preserved, in place.
+
+    THE OPERATIONS go through `--op-file`: one shell line per line, run inside the appliance with the target
+    mounted at /mnt. EVERYTHING (probe + install, the SAME init-hook logic as install_oneshot_fsmod) lives
+    in that script, so this single container run does the whole edit - no host<->agent chatter from here.
+    """
+    hostname = os.environ.get("HOSTNAME") or subprocess.run(
+        ["hostname"], capture_output=True, text=True).stdout.strip()
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="easyvm-dock-"))
+    try:
+        files = tmp / "files"
+        files.mkdir()
+        (files / "easyvm-bootstrap").write_text(ONESHOT.replace("__URL__", url))
+        (files / "easyvm-bootstrap.service").write_text(SYSTEMD_UNIT)
+        (files / "easyvm-bootstrap.start").write_text(LOCALD)
+        (files / "rc.local").write_text(RCLOCAL)
+
+        # = THE INSTALL SCRIPT, RUN INSIDE THE APPLIANCE WITH THE TARGET AT /mnt ==================
+        # It mirrors install_oneshot_fsmod exactly, in POSIX sh, because it runs where the disk is (the
+        # appliance), not here. `-e` FOLLOWS a store symlink into /nix/store - absent in the appliance - so
+        # "systemd exists" counts `-L` too, which is the nixos "store-managed systemd" case.
+        ops = r'''
+set -eu
+m=/mnt
+test -e "$m/etc" || { echo "FATAL: no /mnt/etc (wrong partition mounted)"; exit 3; }
+sys_exists=no; sys_link=no
+{ [ -L "$m/etc/systemd/system" ] && sys_link=yes; } || true
+{ [ -e "$m/etc/systemd/system" ] || [ "$sys_link" = yes ]; } && sys_exists=yes || true
+openrc=no; { [ -e "$m/etc/local.d" ] && openrc=yes; } || true
+rc_exists=no; rc_link=no; rc_dir=no
+{ [ -e "$m/etc/rc.local" ] && rc_exists=yes; } || true
+{ [ -L "$m/etc/rc.local" ] && rc_link=yes; } || true
+{ [ -d "$m/etc/rc.local" ] && rc_dir=yes; } || true
+rc_usable=no; { [ "$rc_link" = no ] && [ "$rc_dir" = no ] && rc_usable=yes; } || true
+echo "probe: sys_exists=$sys_exists sys_link=$sys_link openrc=$openrc rc_exists=$rc_exists rc_usable=$rc_usable"
+mkdir -p "$m/usr/local/bin"
+cp /files/easyvm-bootstrap "$m/usr/local/bin/easyvm-bootstrap"
+chmod 0755 "$m/usr/local/bin/easyvm-bootstrap"
+installed=no
+if [ "$sys_exists" = yes ] && [ "$sys_link" = no ]; then
+  mkdir -p "$m/etc/systemd/system/multi-user.target.wants"
+  cp /files/easyvm-bootstrap.service "$m/etc/systemd/system/easyvm-bootstrap.service"
+  ln -sf /etc/systemd/system/easyvm-bootstrap.service \
+    "$m/etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service"
+  installed=yes
+elif [ "$sys_exists" = yes ] && [ "$sys_link" = yes ]; then
+  u=/usr/local/lib/systemd/system
+  mkdir -p "$m$u/multi-user.target.wants"
+  cp /files/easyvm-bootstrap.service "$m$u/easyvm-bootstrap.service"
+  ln -sf "$u/easyvm-bootstrap.service" "$m$u/multi-user.target.wants/easyvm-bootstrap.service"
+  if [ "$rc_exists" = yes ] && [ "$rc_usable" = yes ]; then :; else
+    rm -f "$m/etc/rc.local"; cp /files/rc.local "$m/etc/rc.local"; chmod 0755 "$m/etc/rc.local"
+  fi
+  installed=yes
+elif [ "$openrc" = yes ]; then
+  mkdir -p "$m/etc/local.d"; cp /files/easyvm-bootstrap.start "$m/etc/local.d/easyvm-bootstrap.start"
+  chmod 0755 "$m/etc/local.d/easyvm-bootstrap.start"; installed=yes
+elif [ "$rc_exists" = yes ]; then
+  if [ "$rc_usable" = yes ]; then printf '%s\n' /usr/local/bin/easyvm-bootstrap >> "$m/etc/rc.local"
+  else rm -f "$m/etc/rc.local"; cp /files/rc.local "$m/etc/rc.local"; chmod 0755 "$m/etc/rc.local"; fi
+  installed=yes
+fi
+[ "$installed" = yes ] || { echo "FATAL: no init hook found"; exit 4; }
+''' + ('chroot "$m" /bin/sh /usr/local/bin/easyvm-bootstrap || true\n' if run_now else '') + 'echo INSTALLED-OK\n'
+        (tmp / "ops.sh").write_text(ops)
+
+        cmd = [
+            "docker", "run", "--rm", "--device", "/dev/kvm",
+            "--volumes-from", hostname,
+            "-v", "%s:/files:ro" % files,
+            "-v", "%s:/dock:ro" % tmp,
+            image,
+            "--fs", fs, "--source-format", "raw", "--partition", "auto",
+            "--source", str(disk), "--output", str(disk),
+            "--op-file", "/dock/ops.sh",
+        ]
+        print("+ " + " ".join(cmd))
+        r = subprocess.run(cmd, text=True, capture_output=True)
+        sys.stdout.write(r.stdout)
+        sys.stderr.write(r.stderr)
+        if r.returncode != 0 or "INSTALLED-OK" not in r.stdout:
+            raise SystemExit("easyfsmod runtime image failed (%d); disk was NOT modified" % r.returncode)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _ensure_appliance(work: pathlib.Path) -> None:
     """Pull the debian appliance disk + kernel from ghcr into <work>/debian, the names easyfsmod wants:
     easyfsmod-debian.raw + vmlinuz. This is the DECOUPLING from the image: the 8 GiB appliance (107 MiB
@@ -601,8 +711,10 @@ def main() -> int:
     ap.add_argument("--sparsify", action="store_true", help="virt-sparsify --in-place after (only if it grew)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--fs", default="", help="root filesystem type for easyfsmod (ext4/btrfs/xfs); auto-detected")
-    ap.add_argument("--backend", default="auto", choices=["auto", "fsmod", "guestfish"],
-                    help="disk-edit backend: auto (easyfsmod if available), fsmod, or guestfish")
+    ap.add_argument("--backend", default="auto", choices=["auto", "docker", "fsmod", "guestfish"],
+                    help="disk-edit backend: auto (docker runtime image -> in-process easyfsmod -> guestfish)")
+    ap.add_argument("--image", default=os.environ.get("EASYFSMOD_IMAGE", "ghcr.io/easydev-org/easyfsmod:debian"),
+                    help="the easyfsmod runtime image used by the docker backend")
     opts = ap.parse_args()
 
     disk = pathlib.Path(opts.disk)
@@ -622,6 +734,23 @@ def main() -> int:
     # chroot /mnt writes the oneshot + unit + symlink, and close() rewrites the disk sparse in place -
     # so it replaces the hand-written guestfish calls AND virt-sparsify (which is unsafe on btrfs). When
     # easyfsmod or its appliance is unavailable (a plain checkout), guestfish still does the job.
+    # = THE RUNTIME IMAGE FIRST: fsmod IS KEPT OUT OF THIS JOB'S IMAGE ===========================
+    # `docker run easyfsmod:debian` needs a docker daemon (stage-python mounts the host socket for this
+    # step) and the image (pre-pulled). The target/payload/work are shared by --volumes-from, so paths are
+    # identical inside and out. If docker is unavailable the thin in-process easyfsmod is next, then
+    # guestfish - so a plain checkout still works.
+    want_docker = opts.backend in ("auto", "docker")
+    if want_docker and _have_docker_image(opts.image):
+        fs = opts.fs or _disk_fs(disk)
+        print("disk-config: editing %s with the easyfsmod runtime image %s (fs=%s, partition auto)"
+              % (disk, opts.image, fs))
+        _docker_edit(disk, fs, opts.bootstrap_url, opts.run_now, opts.image)
+        print("OK: %s now runs easyvm-bootstrap.sh at boot from %s (easyfsmod image)"
+              % (disk, opts.bootstrap_url))
+        return 0
+    if opts.backend == "docker":
+        raise SystemExit("--backend docker requested but docker/image %s is unavailable" % opts.image)
+
     use_fsmod = _have_easyfsmod() and opts.backend in ("auto", "fsmod")
     if use_fsmod:
         fs = opts.fs or _disk_fs(disk)
