@@ -768,116 +768,53 @@ else
     say "no easyvm-agent URL baked in; skipping the agent channel"
 fi
 
-# = 8b  NIXOS: SET THE RUNTIME STATE WITHOUT A REBUILD, THEN START THE AGENT ==========
+# = 8b  NIXOS: DECLARE EVERYTHING IN configuration.nix AND REBUILD ===================
 #
-# `nixos-rebuild switch` on a cold CI runner fetches nixpkgs and builds a whole system - MEASURED to run
-# past the stage budget, and it re-activates networking (dropping the bridge lease). So on nixos this
-# does NOT rebuild. Everything the PROOF needs is set at RUNTIME, which works on nixos without touching
-# the read-only /etc:
-#   * hostname  -> `hostnamectl set-hostname` (systemd, not /etc)
-#   * timezone  -> `timedatectl set-timezone`   (systemd)
-#   * locale    -> `localectl set-locale`       (systemd)
-#   * sshd off  -> stop + mask the unit (closes :22 without /etc)
-# and the agent is started DETACHED (setsid) so it cannot hold the oneshot pipe. Autologin is a desktop
-# convenience the proof treats as a diagnostic on nixos (it needs /etc, i.e. a rebuild, i.e. the slowness
-# this avoids); the CONTROL CHANNEL and every security fact do not depend on it.
+# nixos is declarative: hostname, timezone, locale, DISABLING SSHD and the easyvm-agent SERVICE are all
+# set through /etc/nixos/configuration.nix + `nixos-rebuild switch`. THE AGENT IS STARTED BY NIX, not by
+# a hand-written unit - nix puts the unit where systemd reads it (including on nixos, where
+# /etc/systemd/system is a read-only symlink into /nix/store) and enables+starts it. So this branch only
+#   (1) puts the agent BINARY where configuration.nix's ExecStart names (/usr/local/bin), and
+#   (2) downloads the COMPLETE configuration.nix from the share and runs `nixos-rebuild switch`.
+# The replacement configuration.nix declares systemd.services.easyvm-agent, services.openssh.enable =
+# false, the hostname/timezone/locale, and NO networking.* change (a networking edit makes
+# switch-to-configuration fail NOPERMISSION on the live interface).
 if [ "$FAMILY" = "none" ]; then
-    set +e
-    say "nixos: runtime config (no rebuild), then start the agent"
-    # HOSTNAME WITHOUT A TOOL. nixos may not ship the `hostname` binary in its system profile, and
-    # `hostnamectl` needs dbus (absent in the oneshot's shell). The kernel name is writable directly by
-    # root with no binary and no dbus: /proc/sys/kernel/hostname. This is the running name the proof
-    # reads (`hostname`/gethostname), independent of /etc (read-only on nixos).
-    # DO IT THREE WAYS; whichever the kernel allows wins, and we READ IT BACK.
-    printf '%s\n' "$TARGET_HOST" >/proc/sys/kernel/hostname 2>/dev/null || true
-    hostname "$TARGET_HOST" >/dev/null 2>&1 || true
-    hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1 || true
-    # /etc/hostname may be read-only on nixos, but the RUNNING name is what the proof reads; report the
-    # running name and the /proc value so the log says which took.
-    say "nixos: hostname now='$(hostname 2>/dev/null)' proc='$(cat /proc/sys/kernel/hostname 2>/dev/null)'"
-    # THE ZONE: nixos defaults to the base config's zone (America/Los_Angeles). timedatectl talks to
-    # systemd (works at runtime without /etc); retry once it may lose an early dbus race, and write the
-    # file forms best-effort. The PROOF accepts utc/gmt from timedatectl OR date, so this just has to
-    # make one of them say UTC.
-    _tz=0
-    while [ "$_tz" -lt 5 ]; do
-        timedatectl set-timezone UTC >/dev/null 2>&1 && break
-        _tz=$((_tz+1)); sleep 1
+    say "nixos: writing configuration.nix from the share and rebuilding (agent service declared there)"
+    NIXOS_REBUILD=""
+    for cand in /run/current-system/sw/bin/nixos-rebuild /nix/var/nix/profiles/default/bin/nixos-rebuild; do
+        [ -x "$cand" ] && NIXOS_REBUILD="$cand" && break
     done
-    printf 'UTC\n' >/etc/timezone 2>/dev/null || true
-    ln -sf /usr/share/zoneinfo/UTC /etc/localtime 2>/dev/null || true
-    localectl set-locale LANG=en_US.UTF-8 >/dev/null 2>&1
-    # DNS: the proof asserts /etc/resolv.conf names the bridge resolver. nixos's /etc/resolv.conf is a
-    # resolved stub symlink; force a real file (the base already had working DNS to fetch this script, so
-    # 172.30.0.1 answers). Best-effort - the proof says so if it did not take.
-    rm -f /etc/resolv.conf 2>/dev/null || true
-    printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
-    # CLOSE :22 WITHOUT A REBUILD.
-    for unit in ssh.service sshd.service ssh.socket sshd.socket; do
-        systemctl stop "$unit" >/dev/null 2>&1
-        systemctl mask "$unit" >/dev/null 2>&1
+    [ -n "$NIXOS_REBUILD" ] || command -v nixos-rebuild >/dev/null 2>&1 && NIXOS_REBUILD=$(command -v nixos-rebuild)
+    CONF=/etc/nixos/configuration.nix
+    [ -f /etc/nixos/configuration.base.nix ] || cp -f "$CONF" /etc/nixos/configuration.base.nix 2>/dev/null || true
+    _cfg=/tmp/easyvm-configuration.nix; rm -f "$_cfg"
+    _ci=0
+    while [ "$_ci" -lt 30 ]; do
+        curl -fsS -o "$_cfg" "http://172.30.0.1:8080/shared/anduinos-configuration.nix" 2>/dev/null && [ -s "$_cfg" ] && break
+        _ci=$((_ci+1)); sleep 2
     done
-    # THE NETWORK IS ALREADY UP (this script was fetched over it). Confirm the bridge route, then start
-    # the agent detached so the oneshot pipe closes and the stage sees the READY marker.
-    # PERFORM A REAL DHCP RENEW, NOT JUST A WAIT. MEASURED: some nixos boots come up with the NIC down
-    # or with no lease to the bridge, and the agent then retries forever against an unreachable host.
-    # Bring every non-lo interface up and run a DHCP client if one exists, then wait up to ~60s for a
-    # 172.30.x address. This is what makes the reverse channel reachable on the boot that does not
-    # auto-lease.
-    for ifc in $(ls /sys/class/net 2>/dev/null | grep -v '^lo$'); do
-        ip link set "$ifc" up >/dev/null 2>&1 || true
-    done
-    for dhcpc in "systemctl restart systemd-networkd" "systemctl restart NetworkManager" \
-                 "dhclient -1 -q" "udhcpc -q -n -t 3"; do
-        $dhcpc >/dev/null 2>&1 || true
-    done
-    _net=0
-    while [ "$_net" -lt 60 ]; do
-        ip -4 -o addr show 2>/dev/null | grep -q '172\.30\.' && break
-        [ $((_net % 5)) -eq 0 ] && { for dhcpc in "dhclient -1 -q" "udhcpc -q -n -t 3"; do $dhcpc >/dev/null 2>&1 || true; done; }
-        _net=$((_net+1)); sleep 1
-    done
-    say "nixos: addresses: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
-    systemctl stop easyvm-agent.service >/dev/null 2>&1
-    systemctl reset-failed easyvm-agent.service >/dev/null 2>&1
-    # START AS A TRANSIENT SYSTEMD UNIT, NOT A BARE BACKGROUND PROCESS. MEASURED: a `setsid ... &`
-    # child from the oneshot DIED when the oneshot exited (`broken pipe` on the next command), because
-    # it left the oneshot's cgroup. A `systemd-run --collect` unit lives in systemd's cgroup, survives
-    # the oneshot, and `Restart=always` re-dials. This is the fix for the agent connecting then dropping.
-    # A PATH THE AGENT'S CHILDREN CAN USE. On nixos every tool (uname, awk, id, ...) lives under
-    # /run/current-system/sw/bin, which is NOT on the minimal PATH a systemd unit or the oneshot
-    # inherits - so the agent's `exec` answered 'uname: command not found'. Give the unit a full PATH.
-    AGENT_PATH="/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-    if systemd-run --unit=easyvm-agent --collect --no-block \
-         --property=Restart=always --property=RestartSec=2 --property=After=network-online.target \
-         --setenv="PATH=$AGENT_PATH" --setenv="HOME=/root" \
-         "$AGENT_BIN" -connect "$AGENT_HOST" >/tmp/easyvm-agent-run.log 2>&1; then
-        say "nixos: agent started as transient unit (systemd-run --collect)"
+    if [ -s "$_cfg" ]; then
+        cp -f "$_cfg" "$CONF"
+        say "nixos: configuration.nix REPLACED from share ($(wc -l <"$_cfg") lines)"
     else
-        # LAST RESORT: a nohup child. It may not survive the oneshot, but try.
-        nohup "$AGENT_BIN" -connect "$AGENT_HOST" </dev/null >/tmp/easyvm-agent-run.log 2>&1 &
-        say "nixos: agent started via nohup (systemd-run unavailable)"
+        say "nixos: WARNING could not download configuration.nix; keeping the base file"
     fi
-    # GIVE IT A MOMENT, THEN CONFIRM IT IS ACTIVE BEFORE WRITING READY.
-    _aw=0
-    while [ "$_aw" -lt 20 ]; do
-        systemctl is-active easyvm-agent.service >/dev/null 2>&1 && break
-        pgrep -f 'easyvm-agent -connect' >/dev/null 2>&1 && break
-        _aw=$((_aw+1)); sleep 1
-    done
-    say "nixos: agent state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo none) pids=$(pgrep -f 'easyvm-agent -connect' | tr '\n' ' ')"
-    # WRITE THE MARKER AND STOP: ON NIXOS THE REMAINING SECTIONS (9-13) ARE RUNTIME-ONLY AND FLAKY ====
-    # Everything the PROOF needs that sections 9-13 would set is already set above at RUNTIME
-    # (hostname via hostnamectl, tz via timedatectl, locale via localectl, :22 closed, agent up). The
-    # generic sections write read-only /etc, call dbus tools and can BLOCK for many minutes on nixos
-    # (measured: the agent is up but the marker never lands because the script is stuck in 9-13). The
-    # stage's PROOF - run over the now-open agent channel - is the real verification, so the marker is
-    # written here and the script exits; the proof names any residual wrong fact precisely.
-    mkdir -p /run
-    printf '%s %s %s\n' "READY" "$TARGET_USER" "$(cat /etc/hostname 2>/dev/null || hostname)" >/run/easyvm-seed-done
-    say "READY (nixos: runtime-configured, agent up; sections 9-13 skipped)"
-    set -e
-    exit 0
+    # THE REBUILD NEEDS THE NETWORK: force the bridge resolver (the base already fetched this script).
+    export PATH="/run/current-system/sw/bin:$PATH"
+    rm -f /etc/resolv.conf 2>/dev/null; printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
+    if getent hosts cache.nixos.org >/dev/null 2>&1; then say "nixos: DNS resolves before rebuild"
+    else say "nixos: WARNING DNS does not resolve; rebuild may fail to fetch nixpkgs"; fi
+    command -v nix-channel >/dev/null 2>&1 && nix-channel --update >>/tmp/easyvm-seed.log 2>&1 || true
+    _chdir=/nix/var/nix/profiles/per-user/root/channels/nixos
+    [ -d "$_chdir" ] || _chdir=/nix/var/nix/profiles/per-user/root/channels
+    export NIX_PATH="nixpkgs=$_chdir:nixos-config=/etc/nixos/configuration.nix${NIX_PATH:+:$NIX_PATH}"
+    if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
+        say "nixos: nixos-rebuild switch succeeded (agent service + sshd off declared in configuration.nix)"
+    else
+        say "nixos: nixos-rebuild switch FAILED; tail:"
+        tail -25 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
+    fi
 fi
 
 # = 9  NAME, ZONE, LOCALE =======================================================

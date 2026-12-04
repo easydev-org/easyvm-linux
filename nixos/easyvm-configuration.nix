@@ -23,7 +23,10 @@
 {
   imports = [ ./configuration.base.nix ];
 
-
+  # HOSTNAME. Pure /etc declaration - writes /etc/hostname, which the proof reads. This is NOT a
+  # dynamic networking edit (those - useDHCP/nameservers - make switch-to-configuration fail
+  # NOPERMISSION), so it is safe and is exactly how nixos sets the name.
+  networking.hostName = lib.mkForce "__TARGET_HOST__";
 
   time.timeZone = lib.mkForce "UTC";
 
