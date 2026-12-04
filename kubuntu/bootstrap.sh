@@ -724,8 +724,24 @@ RestartSec=2
 WantedBy=multi-user.target
 UNIT
             systemctl daemon-reload >/dev/null 2>&1 || true
-            systemctl enable --now easyvm-agent.service >/dev/null 2>&1 || true
-            say "guest agent: easyvm-agent -> ${AGENT_HOST} ($(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown))"
+            systemctl enable easyvm-agent.service >/dev/null 2>&1 || true
+            systemctl restart easyvm-agent.service >/dev/null 2>&1 || true
+            # GIVE IT TIME TO COME UP. `is-active` right after `enable --now` is racy: the unit is
+            # "activating" for the first moment and a single read reports inactive. Poll for a bit,
+            # then report - and if it never activates, print why (status + the agent's own log) so the
+            # reason is in the uploaded log instead of a bare "inactive".
+            _ai=0
+            while [ "$_ai" -lt 30 ]; do
+                _ast=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)
+                [ "$_ast" = "active" ] && break
+                _ai=$((_ai+1)); sleep 1
+            done
+            if [ "$_ast" != "active" ]; then
+                say "WARNING: easyvm-agent not active (state=$_ast) after 30s; status + log:"
+                systemctl status easyvm-agent.service --no-pager -l 2>&1 | tail -12 | while IFS= read -r _l; do say "  agent| $_l"; done
+                tail -12 /tmp/easyvm-agent-run.log 2>/dev/null | while IFS= read -r _l; do say "  agent| $_l"; done
+            fi
+            say "guest agent: easyvm-agent -> ${AGENT_HOST} ($_ast)"
             fi
         else
             say "WARNING: could not fetch easyvm-agent from $AGENT_URL"
@@ -1112,10 +1128,16 @@ echo "-----------------------------"
 # marker is the opposite of what it used to be: (a) the agent unit is active, and (b) NOTHING listens
 # on :22 (sshd was removed in section 7). A READY for a guest with a stray sshd, or with no agent,
 # is a lie the host then pays a full budget for - so both are checked and a failure names which.
-_agent_state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)
+_ai=0
+while [ "$_ai" -lt 60 ]; do
+    _agent_state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)
+    [ "$_agent_state" = "active" ] && break
+    _ai=$((_ai+1)); sleep 1
+done
 if [ "$_agent_state" != "active" ]; then
-    say "easyvm-agent.service is '$_agent_state', not active; its log follows"
-    tail -15 /var/log/easyvm-agent-run.log 2>/dev/null | while IFS= read -r _l; do say "  agent| $_l"; done
+    say "easyvm-agent.service is '$_agent_state' after wait; status + log follow"
+    systemctl status easyvm-agent.service --no-pager -l 2>&1 | tail -12 | while IFS= read -r _l; do say "  agent| $_l"; done
+    tail -15 /tmp/easyvm-agent-run.log 2>/dev/null | while IFS= read -r _l; do say "  agent| $_l"; done
     die "easyvm-agent did not start (state=$_agent_state); the reverse channel is down"
 fi
 _ssh_listeners=$(ss -tln 2>/dev/null | grep -c ':22 ' || true)
