@@ -1,0 +1,62 @@
+name: ubuntu-agent-channel
+
+# THE AGENT-CHANNEL EXPERIMENT: prove that a published disk, edited to autostart easyvm-agent pointing
+# at the daemon's reverse listener, boots and lets the daemon run ARBITRARY COMMANDS over that channel
+# (including verifying sshd is installed and listening).
+#
+# THE FLOW THIS EXERCISES (the new pipeline shape):
+#   1. pull the published ubuntu disk (already GUI-installed by the install leg)
+#   2. disk-config edits it with easyfsmod: a boot oneshot runs <leg>-bootstrap.sh, which now installs
+#      easyvm-agent and starts it with `-connect 172.30.0.1:47590` (NAT-only: the guest dials out)
+#   3. boot the disk; the agent connects to the daemon's reverse listener on the bridge
+#   4. the stage proves facts (sshd installed/listening, hostname, ...) by running each check through
+#      `qga exec`, which the daemon now routes over the reverse agent connection
+#
+# IT CALLS stage-python@main (not the pinned @v0.0.5-rc) because @main carries the step that publishes
+# the easyvm-agent binary to the share, and the newer daemon image with the reverse channel + protobuf
+# v2. The daemon tag is set to the sha of the commit that added the reverse channel; bump it as that
+# branch moves.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "the PUBLISHED ubuntu disk this stage continues from"
+        default: "linux-ubuntu"
+      daemon_tag:
+        description: "the daemon image tag carrying the reverse-agent channel"
+        default: "45be4b4"
+
+concurrency:
+  group: ubuntu-agent-channel
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  agent-channel:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
+    secrets: inherit
+    with:
+      daemon_image_tag: ${{ inputs.daemon_tag }}
+      client_image_tag: v0.0.5-raw
+      group: ubuntu-agent-channel
+      disks_repository: easydev-org/easyvm-linux
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "linux-ubuntu-agent",
+            "script": "ubuntu/steps/ssh.py",
+            "assets": {"disk.raw": "${{ inputs.from_tag }}"},
+            "out": "linux-ubuntu-agent.raw",
+            "publish": "linux-ubuntu-agent",
+            "bootstrap": "ubuntu-bootstrap.sh",
+            "bootstrap_src": "ubuntu/bootstrap.sh",
+            "timeout": 60
+          }
+        ]
