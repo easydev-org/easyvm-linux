@@ -801,6 +801,12 @@ if [ "$FAMILY" = "none" ]; then
     export NIX_PATH="nixpkgs=$_chdir:nixos-config=/etc/nixos/configuration.nix${NIX_PATH:+:$NIX_PATH}"
     if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
         say "nixos: nixos-rebuild switch succeeded (agent service + sshd off declared in configuration.nix)"
+        # A `switch` ENABLES but does NOT START a service only `WantedBy=multi-user.target`, because
+        # multi-user is already active and systemd does not re-run a target. MEASURED: right after a
+        # successful rebuild the unit was 'enabled' yet 'inactive (dead)'. Start it explicitly.
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl start easyvm-agent.service >/dev/null 2>&1 || systemctl restart easyvm-agent.service >/dev/null 2>&1 || true
+        say "nixos: easyvm-agent state after start=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
     else
         say "nixos: nixos-rebuild switch FAILED; tail:"
         tail -25 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
