@@ -37,9 +37,9 @@
   # exactly one control surface.
   services.openssh.enable = lib.mkForce false;
 
-  # NIXOS SHIPS ITS FIREWALL ON AND IT DROPS INBOUND 22. The ssh proof needs the port reachable; this is
-  # a test guest on the daemon's own bridge, not an exposed host.
-  networking.firewall.enable = lib.mkForce false;
+  # NOTE: no networking.* is changed here. switch-to-configuration applies networking edits as a
+  # systemd-run service that fails NOPERMISSION on a live interface (measured), so the config changes
+  # ONLY non-networking options. The bootstrap flushes the firewall and writes resolv.conf directly.
 
   security.sudo.wheelNeedsPassword = false;
 
