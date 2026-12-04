@@ -758,6 +758,9 @@ fi
 # agent only has to run for THIS session, not survive a reboot. So on nixos the agent is started
 # DIRECTLY, bypassing nix entirely, and sshd is masked+stopped (no rebuild needed to close :22).
 if [ "$FAMILY" = "none" ]; then
+    # NOTHING IN THIS BLOCK MAY ABORT THE SCRIPT (set -e + a nixos-specific command that returns
+    # non-zero would kill seed.sh before it writes the READY marker). Run it with errexit OFF.
+    set +e
     say "nixos: starting easyvm-agent directly (no rebuild, so networking stays up)"
     # THE NETWORK MUST BE UP BEFORE THE AGENT DIALS. It was up to fetch this script; re-assert it and
     # wait for the bridge address, because a dial to 172.30.0.1 with no route can only time out.
@@ -787,10 +790,14 @@ if [ "$FAMILY" = "none" ]; then
         /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" >/dev/null 2>&1; then
         say "nixos: easyvm-agent started via systemd-run"
     else
-        nohup /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" >/tmp/easyvm-agent-run.log 2>&1 &
-        say "nixos: easyvm-agent started via nohup"
+        # DETACH COMPLETELY: `setsid` + ALL stdio redirected to a file. A backgrounded child that keeps
+        # the oneshot's stdout open makes `sh seed.sh | tee log` wait for it forever, and the oneshot
+        # never returns - the marker is written by the script but the pipe stalls the caller.
+        setsid /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" </dev/null >/tmp/easyvm-agent-run.log 2>&1 &
+        say "nixos: easyvm-agent started detached (setsid)"
     fi
     say "nixos: agent start done; state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
+    set -e
 fi
 
 
