@@ -812,7 +812,11 @@ if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ] && [ -f /etc/nixos/configur
     # is exactly the "inactive" this stage saw on nixos. Start it explicitly, and let Restart=always keep
     # it dialing.
     systemctl daemon-reload >/dev/null 2>&1 || true
-    systemctl start easyvm-agent.service >/dev/null 2>&1 || true
+    # THE REBUILD RE-APPLIES NETWORKING; nudge it so the bridge route is back BEFORE the agent dials.
+    systemctl restart systemd-networkd >/dev/null 2>&1 || systemctl restart networking >/dev/null 2>&1 || true
+    sleep 3
+    systemctl start easyvm-agent.service >/dev/null 2>&1 || systemctl restart easyvm-agent.service >/dev/null 2>&1 || true
+    say "nixos: agent start requested; state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
 fi
 
 # = 9  NAME, ZONE, LOCALE =======================================================

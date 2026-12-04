@@ -26,6 +26,15 @@
   networking.hostName = lib.mkForce "__TARGET_HOST__";
   networking.nameservers = lib.mkForce [ "__BRIDGE_DNS__" ];
 
+  # KEEP THE GUEST ON THE BRIDGE ACROSS THE REBUILD. MEASURED: after nixos-rebuild the guest's agent
+  # stayed 'active' but could not reach 172.30.0.1:47590 any more - the rebuild re-applied networking
+  # and the DHCP lease/route to the bridge was lost, so the reverse channel could never open. DHCP on
+  # the interface is what gives the guest the 172.30.0.0/24 route to the daemon; declaring it here keeps
+  # it after every rebuild. (The base Calamares config normally has this; mkForce makes it certain.)
+  # useDHCP applies to EVERY interface, so this does not depend on the NIC's name (eth0/ens3/enp0s2).
+  networking.useDHCP = lib.mkForce true;
+  networking.networkmanager.enable = lib.mkForce false;
+
   time.timeZone = lib.mkForce "UTC";
 
   i18n.defaultLocale = lib.mkForce "en_US.UTF-8";
