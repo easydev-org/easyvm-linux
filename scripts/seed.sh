@@ -798,12 +798,21 @@ if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ] && [ -f /etc/nixos/configur
     _chdir=/nix/var/nix/profiles/per-user/root/channels/nixos
     [ -d "$_chdir" ] || _chdir=/nix/var/nix/profiles/per-user/root/channels
     export NIX_PATH="nixpkgs=$_chdir:nixos-config=/etc/nixos/configuration.nix${NIX_PATH:+:$NIX_PATH}"
+    _rb=0
     if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
         say "nixos: nixos-rebuild switch succeeded (agent service + sshd/qga disabled)"
     else
-        say "nixos: nixos-rebuild switch FAILED; last lines follow:"
+        _rb=$?
+        say "nixos: nixos-rebuild switch FAILED (exit $_rb); last lines follow:"
         tail -25 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
     fi
+    # A `switch` ENABLES BUT DOES NOT START A SERVICE THAT IS ONLY `WantedBy=multi-user.target`, because
+    # multi-user is already active and systemd does not re-run a target. The agent unit is declared with
+    # WantedBy=multi-user, so it is enabled but stays `inactive (dead)` until something starts it - which
+    # is exactly the "inactive" this stage saw on nixos. Start it explicitly, and let Restart=always keep
+    # it dialing.
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl start easyvm-agent.service >/dev/null 2>&1 || true
 fi
 
 # = 9  NAME, ZONE, LOCALE =======================================================
@@ -1101,7 +1110,7 @@ printf 'hostname   %s\n' "$(hostname)"
 printf 'user       %s (uid %s, home %s)\n' "$TARGET_USER" "$(id -u "$TARGET_USER")" "$TARGET_HOME"
 printf 'password   sha512 hash for root and %s\n' "$TARGET_USER"
 printf 'sudo       %s\n' "$(cat /etc/sudoers.d/90-easyvm | head -1)"
-printf 'sshd       passwordauthentication=yes, keys=%s\n' "$(ls /etc/ssh/ssh_host_*_key 2>/dev/null | wc -l)"
+printf 'channel    easyvm-agent=%s, sshd-on-22=%s\n' "$(systemctl is-enabled easyvm-agent.service 2>/dev/null || echo n/a)" "$(ss -ltn 2>/dev/null | grep -cE ':22[[:space:]]' || echo 0)"
 printf 'kernel     %s\n' "$(uname -r)"
 printf 'timezone   %s\n' "$(readlink -f /etc/localtime)"
 printf 'locale     %s\n' "$(head -1 /etc/default/locale)"
