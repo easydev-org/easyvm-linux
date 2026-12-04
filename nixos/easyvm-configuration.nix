@@ -32,12 +32,10 @@
   i18n.extraLocaleSettings = { LC_ALL = "en_US.UTF-8"; };
   console.keyMap = lib.mkForce "us";
 
-  services.openssh.enable = true;
-  # A PLAIN LISTENING DAEMON, NOT SOCKET ACTIVATION: with only `enable = true` nixos may use
-  # ssh.socket, and the daemon spawns on the first connection, which the short probe can miss.
-  services.openssh.startWhenNeeded = false;
-  services.openssh.settings.PasswordAuthentication = true;
-  services.openssh.settings.PermitRootLogin = "yes";
+  # NO SSHD: the channel to this guest is easyvm-agent over the reverse connection, not ssh. Removing
+  # it here (mkForce, so a Calamares base that enabled it cannot re-enable it) keeps the disk with
+  # exactly one control surface.
+  services.openssh.enable = lib.mkForce false;
 
   # NIXOS SHIPS ITS FIREWALL ON AND IT DROPS INBOUND 22. The ssh proof needs the port reachable; this is
   # a test guest on the daemon's own bridge, not an exposed host.

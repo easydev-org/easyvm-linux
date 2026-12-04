@@ -642,274 +642,49 @@ for who in root "$TARGET_USER"; do
     esac
 done
 
-# = 7  SSHD =====================================================================
+# = 7  NO SSHD, NO QGA: THE AGENT IS THE ONLY CHANNEL =============================
 #
-# INSTALLED, CONFIGURED, AND THEN ASKED. The three ways a stock sshd refuses a password even with
-# `PasswordAuthentication yes` are: no host keys (it starts and then rejects every client), the drop-in
-# losing to a later `Match` block, and PAM. The first two are checked here.
+# VM stages use easyvm-agent over the reverse connection (section 8). sshd and qemu-guest-agent are
+# NOT the channel any more, so they are neither installed NOR left on an image that arrived with them.
+#
+# WHY REMOVE A PACKAGE RATHER THAN IGNORE IT: a disk pulled from a previous pipeline (or from the
+# vendor's image) may already have openssh-server / qemu-guest-agent installed and ENABLED. Leaving
+# them means a second, weaker channel that nobody asked for - an sshd listening on :22 with default
+# config, or a qga on a virtio port - which is exactly the surface this design removes. So both are
+# STOPPED, DISABLED, and REMOVED, on every family, best-effort (a minimal image may have neither, and
+# that is the normal, desired case).
+say "channel: removing sshd and qemu-guest-agent (the channel is easyvm-agent)"
 
-# = NIXOS IS DECLARATIVE: THERE IS NO `apt install`, AND `systemctl enable sshd` DOES NOTHING =====
-#
-# MEASURED on nixos (runs b66612b and earlier), from `/tmp/l` on the console:
-#
-#     easyvm-seed: sshd unit: inactive  inactive  unknown
-#     easyvm-seed: WARNING: no qemu-guest-agent unit in this tree
-#
-# and there is NO `openssh` install at all: `FAMILY=none` on nixos (no apt/pacman/dnf/zypper/apk), so
-# `install_pkgs` fell through its `*)` branch and returned without doing anything. A nixos system
-# cannot `systemctl enable` a service whose unit does not exist; its programs and services come from
-# `/etc/nixos/configuration.nix` and `nixos-rebuild switch`. That is exactly how this repository's OWN
-# nixos `vm-configure` stage configures the disk (`nixos/steps/vm-configure.py`), so the same mechanism
-# is used here: append the declarations and rebuild.
-#
-# THE BUILD NEEDS THE NETWORK (nixos fetches the openssh derivation), which the DNS phase above has
-# already made work. If the rebuild fails the ssh attempt at the end still says so plainly.
-# = `nixos-rebuild` IS FOUND BY FILE, NOT BY PATH =================================
-#
-# MEASURED on nixos (run 6eb2a90), the console-read of /tmp/l:
-#
-#     easyvm-seed: sshd: /run/current-system/sw/bin/sshd
-#     easyvm-seed: sshd -T stderr: /etc/ssh/sshd_config: No such file or directory
-#     easyvm-seed: sshd unit: inactive    ...    easyvm-seed: keys=4
-#
-# `keys=4` is the GENERIC path's own `ssh-keygen -A` line, which proves the NIXOS BRANCH NEVER RAN. The
-# guard was `command -v nixos-rebuild`, but the seeder runs under `sudo bash` with a minimal PATH that
-# does not include `/run/current-system/sw/bin` - so the binary existed and `command -v` did not see it,
-# and the script fell through to the generic path, which cannot install or start sshd on a declarative
-# nixos. So the test is the FILE, which does not depend on PATH.
-NIXOS_REBUILD=""
-for cand in /run/current-system/sw/bin/nixos-rebuild /nix/var/nix/profiles/default/bin/nixos-rebuild; do
-    [ -x "$cand" ] && NIXOS_REBUILD="$cand" && break
+# THE UNIT NAMES DIFFER BY FAMILY: Debian/Ubuntu use `ssh` + `ssh.socket`, the rest `sshd`; Alpine and
+# Gentoo use OpenRC. Stop+disable every spelling that exists, then delete the package.
+for unit in ssh.service sshd.service ssh.socket sshd.socket; do
+    systemctl disable --now "$unit" >/dev/null 2>&1 && say "  disabled $unit" || true
 done
-[ -n "$NIXOS_REBUILD" ] || { command -v nixos-rebuild >/dev/null 2>&1 && NIXOS_REBUILD=$(command -v nixos-rebuild); }
-if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ]; then
-    say "nixos: declaring openssh, hostname and the guest agent in configuration.nix, then rebuilding"
-    CONF=/etc/nixos/configuration.nix
-    if [ -f "$CONF" ]; then
-        # = THE COMPLETE configuration.nix IS DOWNLOADED AND PUT IN PLACE, NOT SPLICED IN SHELL ======
-        # MEASURED on nixos across runs 93c99f4 / 7b6f6d3: appending attributes after the attrset was a
-        # syntax error, and inserting them before the final `}` conflicted with the Calamares base file's
-        # own `networking.hostName = "nixos";` (`attribute 'networking.hostName' already defined`). Hand-
-        # splicing a nix file in shell is fragile. So, as directed, the COMPLETE replacement file is
-        # served from the daemon share as `<leg>-configuration.nix`; here it is DOWNLOADED and copied over
-        # /etc/nixos/configuration.nix. The ORIGINAL is first moved to configuration.base.nix, and the
-        # downloaded file `imports = [ ./configuration.base.nix ]` with `lib.mkForce` on the few options
-        # we own - so the boot loader, filesystems and all Calamares decisions are preserved AND there is
-        # no duplicate-definition conflict.
-        if [ -f /etc/nixos/configuration.nix ] && [ ! -f /etc/nixos/configuration.base.nix ]; then
-            cp -f /etc/nixos/configuration.nix /etc/nixos/configuration.base.nix 2>/dev/null || true
-        fi
-        _cfg_tmp=/tmp/easyvm-configuration.nix
-        rm -f "$_cfg_tmp"
-        _ci=0
-        while [ "$_ci" -lt 30 ]; do
-            if curl -fsS -o "$_cfg_tmp" "http://172.30.0.1:8080/shared/anduinos-configuration.nix" 2>/dev/null && [ -s "$_cfg_tmp" ]; then break; fi
-            _ci=$((_ci+1)); sleep 2
-        done
-        if [ -s "$_cfg_tmp" ]; then
-            cp -f "$_cfg_tmp" /etc/nixos/configuration.nix
-            say "nixos: configuration.nix REPLACED from share ($(wc -l <"$_cfg_tmp") lines); base kept as configuration.base.nix"
-        else
-            say "nixos: could not download the configuration from http://172.30.0.1:8080/shared/anduinos-configuration.nix; keeping the base file"
-        fi
-        # nixos-rebuild itself shells out to `nix`, so the profile bin dir must be on PATH.
-        export PATH="/run/current-system/sw/bin:$PATH"
-        # = THE REBUILD NEEDS THE NETWORK, SO DNS IS FORCED AND PROVEN BEFORE IT RUNS =========
-        # MEASURED on nixos (run 5419b2f): `nixos-rebuild switch` failed with
-        #     error: file 'nixpkgs/nixos' was not found in the Nix search path
-        # because `nix-channel --update` had never reached the network to fetch the nixpkgs channel -
-        # i.e. DNS was not working at rebuild time. On nixos `/etc/resolv.conf` is a symlink into
-        # systemd-resolved's stub (127.0.0.53), which cannot resolve external names unless it is told to.
-        # So before the rebuild: point the resolver at the bridge, PROVE a name resolves, and refresh
-        # the channel. A rebuild with no working resolver can only fail with the NIX_PATH error above.
-        if [ -L /etc/resolv.conf ] || [ -d /etc/systemd ]; then
-            mkdir -p /etc/systemd/resolved.conf.d
-            printf '[Resolve]\nDNS=%s\nFallbackDNS=\n' "$BRIDGE_DNS" \
-                >/etc/systemd/resolved.conf.d/99-easyvm.conf 2>/dev/null || true
-            systemctl restart systemd-resolved >/dev/null 2>&1 || true
-        fi
-        # FORCE resolv.conf TO THE BRIDGE, even if it is a generated symlink: the rebuild and
-        # `nix-channel --update` must resolve external names RIGHT NOW. Removing the symlink and writing
-        # a real file is what makes that possible; the rebuild then re-declares networking.nameservers and
-        # regenerates it afterwards, so this is safe. It mirrors what apply_dns already does with `rm -f`.
-        rm -f /etc/resolv.conf 2>/dev/null || true
-        printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
-        say "nixos: resolver before rebuild: $(tr '\n' ' ' </etc/resolv.conf 2>/dev/null)"
-        # PROVE THE NETWORK: resolve a well-known name. If this fails, the rebuild cannot fetch nixpkgs.
-        if getent hosts cache.nixos.org >/dev/null 2>&1 || nslookup cache.nixos.org >/dev/null 2>&1; then
-            say "nixos: DNS resolves external names before rebuild"
-        else
-            say "nixos: WARNING DNS does not resolve external names; rebuild will likely fail to fetch nixpkgs"
-        fi
-        # REFRESH THE nixpkgs CHANNEL so `<nixpkgs/nixos>` exists for the rebuild. Retry a few times;
-        # this is what fills /nix/var/nix/profiles/per-user/root/channels/nixos.
-        if command -v nix-channel >/dev/null 2>&1; then
-            _ch=0
-            while [ "$_ch" -lt 3 ]; do
-                if nix-channel --update >>/tmp/easyvm-seed.log 2>&1; then
-                    say "nixos: nix-channel --update succeeded"; break
-                fi
-                _ch=$((_ch+1)); say "nixos: nix-channel --update failed (attempt $_ch); retrying"; sleep 5
-            done
-        fi
-        # = NIX_PATH MUST NAME BOTH nixpkgs AND nixos-config ================================
-        # MEASURED on nixos (run c189b6e): with only `nixpkgs=...` in NIX_PATH, the rebuild got further
-        # - it found nixpkgs (26.05) - and then failed with
-        #     error: file 'nixos-config' was not found in the Nix search path
-        # `nixos-rebuild switch` builds '<nixpkgs/nixos>' AND reads the machine's config through the
-        # `<nixos-config>` lookup, which by default resolves to /etc/nixos/configuration.nix. When a
-        # disk sets NIX_PATH itself, that default is LOST, so it must be added back explicitly. Both
-        # entries are named here, unconditionally, so the rebuild sees a complete search path.
-        _chdir=/nix/var/nix/profiles/per-user/root/channels/nixos
-        [ -d "$_chdir" ] || _chdir=/nix/var/nix/profiles/per-user/root/channels
-        # point nixpkgs at a dir that actually holds a `nixos/` subdir; the channel root qualifies.
-        export NIX_PATH="nixpkgs=$_chdir:nixos-config=/etc/nixos/configuration.nix${NIX_PATH:+:$NIX_PATH}"
-        say "nixos: NIX_PATH=$NIX_PATH"
-        if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
-            say "nixos: nixos-rebuild switch succeeded"
-        else
-            # = A FAILED REBUILD IS PRINTED TO STDOUT, NOT SWALLOWED ============================
-            # MEASURED on nixos (run 4b505ae): the summary showed `timezone` EMPTY - and the rebuild is
-            # what sets `time.timeZone = "UTC"` - which proves `nixos-rebuild switch` did NOT apply, yet
-            # the log said READY and the host only ever saw `connection refused`. The rebuild's own
-            # reason lived in /tmp/easyvm-seed.log, which the heartbeat never uploads, so it was
-            # invisible. Print its tail to stdout (which IS uploaded) so the cause is named.
-            say "nixos: nixos-rebuild switch FAILED; last lines of its log follow:"
-            tail -25 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
-        fi
-    else
-        say "nixos: no $CONF to edit; falling back to the generic sshd path"
-    fi
-    # `nixos-rebuild switch` STARTS the unit it declared; do not fight it with systemctl enable.
-    # BUT A STALE ssh.socket CAN SHADOW THE SERVICE, so anything listening on 22 is reset and the
-    # service restarted once, and the result is reported.
-    systemctl stop ssh.socket 2>/dev/null || true
-    systemctl enable sshd.service >/dev/null 2>&1 || true
-    systemctl restart sshd.service 2>/dev/null || systemctl start sshd.service 2>/dev/null || true
-    say "sshd unit: $(systemctl is-active sshd.service 2>/dev/null || echo unknown) (after nixos-rebuild)"
-    say "sshd listening: $(ss -tlnp 2>/dev/null | grep -c ':22 ') socket(s) on :22"
+if command -v rc-update >/dev/null 2>&1; then
+    for svc in sshd ssh; do rc-update del "$svc" default >/dev/null 2>&1 && say "  rc-update del $svc" || true; done
 fi
 
-# = THE GENERIC PACKAGE INSTALL (a no-op on nixos, which uses nixos-rebuild above) ==================
-install_pkgs openssh-server openssh
+# REMOVE THE PACKAGES, family by family. `|| true` throughout: "not installed" is the goal, not an error.
+case "$FAMILY" in
+    apt)    DEBIAN_FRONTEND=noninteractive apt-get remove -y --purge openssh-server qemu-guest-agent >/dev/null 2>&1 || true ;;
+    pacman) pacman -Rns --noconfirm openssh qemu-guest-agent >/dev/null 2>&1 || true ;;
+    dnf)    dnf remove -y openssh-server qemu-guest-agent >/dev/null 2>&1 || true ;;
+    zypper) zypper --non-interactive remove openssh-server qemu-guest-agent >/dev/null 2>&1 || true ;;
+    apk)    apk del openssh qemu-guest-agent >/dev/null 2>&1 || true ;;
+esac
 
-# = sshd IS NOT ALWAYS IN /usr/sbin, AND ON NIXOS IT NEVER IS ======================
-#
-# MEASURED on nixos (run 4f62ec5), read from `/tmp/l` on the console:
-#
-#     easyvm-seed: password set for root ...
-#     easyvm-seed: password set for vmuser ...
-#     easyvm-seed: sudo: 0440 NOPASSWD for vmuser, included from /etc/sudoers
-#     easyvm-seed: FAILED: no sshd after installing openssh-server
-#
-# The package installed - but nixos puts every program in `/nix/store` and exposes it through
-# `/run/current-system/sw/bin`, so `/usr/sbin/sshd` does not exist and the loop found nothing. The
-# search is now `command -v` first (which honours PATH and the nix profile) and then the conventional
-# absolute paths, so a distribution's own layout is found by its own PATH rather than assumed to be
-# Debian's.
-SSHD=""
+# AND ASK THE SYSTEM, NOT THE PACKAGE MANAGER: the fact we want is "nothing is listening on :22 and no
+# sshd/qga binary is left". A `|| true` above cannot report a partial removal, so this reads it back.
+if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -qE ':22[[:space:]]'; then
+    say "WARNING: something still listens on :22 after removing sshd"
+fi
 if command -v sshd >/dev/null 2>&1; then
-    SSHD=$(command -v sshd)
+    say "WARNING: sshd is still on PATH after removal"
 fi
-if [ -z "$SSHD" ]; then
-    for cand in /usr/sbin/sshd /usr/local/sbin/sshd /run/current-system/sw/bin/sshd \
-                /usr/bin/sshd /sbin/sshd; do
-        [ -x "$cand" ] && SSHD="$cand" && break
-    done
+if command -v qemu-ga >/dev/null 2>&1; then
+    say "WARNING: qemu-ga is still on PATH after removal"
 fi
-# LAST RESORT, BECAUSE `/nix/store/<hash>-openssh/bin/sshd` IS A REAL PATH AND `find` FINDS IT.
-if [ -z "$SSHD" ] && command -v find >/dev/null 2>&1; then
-    SSHD=$(find /nix/store -maxdepth 3 -name sshd -type f 2>/dev/null | head -1)
-fi
-[ -n "$SSHD" ] || { say "log tail:"; tail -15 /tmp/easyvm-seed.log 2>/dev/null || true; die "no sshd after installing openssh-server (searched PATH, /usr/sbin, /run/current-system/sw/bin, /nix/store)"; }
-say "sshd: $SSHD"
-
-mkdir -p /etc/ssh/sshd_config.d
-cat >/etc/ssh/sshd_config.d/99-easyvm.conf <<'EOF'
-PasswordAuthentication yes
-KbdInteractiveAuthentication no
-PermitRootLogin yes
-UsePAM yes
-EOF
-# THE INCLUDE MUST BE AT THE TOP. A base file's later `Match` block wins over a drop-in that is
-# included after it, and some distros ship the Include at the bottom.
-if [ -f /etc/ssh/sshd_config ] && ! grep -q '^Include /etc/ssh/sshd_config.d' /etc/ssh/sshd_config; then
-    { printf 'Include /etc/ssh/sshd_config.d/*.conf\n'; cat /etc/ssh/sshd_config; } >/etc/ssh/sshd_config.new
-    mv /etc/ssh/sshd_config.new /etc/ssh/sshd_config
-fi
-
-# THE HOST KEYS THE INSTALLER DID NOT MAKE. `ssh-keygen -A` is idempotent and skips existing keys; it
-# is the difference between "sshd is running" and "sshd can complete a handshake".
-ssh-keygen -A >/dev/null 2>&1 || die "ssh-keygen -A failed; sshd would refuse every client"
-
-# = `sshd -T` IS THE GUEST'S OWN ANSWER ABOUT ITS OWN CONFIGURATION =============
-#
-# It prints the EFFECTIVE settings after every Include and Match, so `passwordauthentication yes` here
-# means the daemon that will serve the connection agrees. MEASURED: a leg reported the drop-in in place
-# and sshd answered `unable to authenticate, attempted methods [none password]`.
-#
-# = `/run/sshd` MUST EXIST FIRST, AND ITS ABSENCE IS WHY THIS CHECK ANSWERED NOTHING =====
-#
-# MEASURED on ubuntu, kubuntu, zorin, endeavour and nixos (run 8b6e69e), all five identically: the
-# seeder reached this line and died with an EMPTY answer -
-#
-#     sshd will NOT accept a password (sshd -T said: )
-#
-# - `sshd -T said:` with nothing after it, because `2>/dev/null` had thrown the reason away. `sshd -T`
-# PARSES the configuration and then checks its privilege-separation directory `/run/sshd`; on a fresh
-# disk that directory does not exist (it is a tmpfs path that sshd's own unit creates at boot, and
-# nothing had started sshd yet), so `sshd -T` exits 255 with
-#
-#     Missing privilege separation directory: /run/sshd
-#
-# and prints NO settings at all. So the directory is created first, and the real stderr is KEPT so a
-# future failure names its cause instead of printing an empty pair of parentheses.
-mkdir -p /run/sshd && chmod 0755 /run/sshd
-eff=$("$SSHD" -T 2>/tmp/easyvm-sshd-T.err | grep -E '^(passwordauthentication|usepam|permitrootlogin) ' || true)
-efferr=$(cat /tmp/easyvm-sshd-T.err 2>/dev/null)
-say "sshd -T: $(printf '%s' "$eff" | tr '\n' ' ')"
-[ -z "$efferr" ] || say "sshd -T stderr: $(printf '%s' "$efferr" | tr '\n' ' ')"
-
-# = `sshd -T` IS ADVICE; THE REAL VERDICT IS ssh AT THE END, SO THIS DOES NOT `die` ==========
-#
-# MEASURED on nixos and endeavour (run 9c97f64): the seeder ran the WHOLE of sudo, openssh-server and
-# `sshd -T`, then died at the check below with `sshd will NOT accept a password (sshd -T said: ...;
-# stderr: ...)` - and because it died, sshd was never ENABLED, ssh never started, and the whole leg
-# hung out its budget with no way to see why (the reason was in `/tmp/l`, a file only ssh could read).
-#
-# `sshd -T` can fail for reasons that DO NOT stop sshd serving: an unreadable host key, a `Match` block
-# that needs a network address, a PAM module that a chroot lacks at CONFIG-PARSE time. The stage's own
-# PROOF at the end - a real `ssh -o PreferredAuthentications=password` login - is the ground truth, and
-# it runs AFTER sshd is enabled and started. So a failed `sshd -T` is a WARNING here, not a death: the
-# seeder carries on, enables sshd, and lets the ssh wait decide. If sshd truly will not take a password,
-# the proof fails with a real handshake error, which is a far better message than a config dump.
-if ! printf '%s\n' "$eff" | grep -q '^passwordauthentication yes$'; then
-    say "WARNING: sshd -T did not report passwordauthentication yes; enabling anyway and letting ssh decide"
-fi
-
-# ENABLE AND START. The socket unit is preferred where it exists because it starts on the first
-# connection, before the desktop is ready; the service unit is the fallback.
-if command -v systemctl >/dev/null 2>&1; then
-    if systemctl list-unit-files 2>/dev/null | grep -q '^ssh\.socket'; then
-        systemctl enable --now ssh.socket >/dev/null 2>&1 || true
-    fi
-    for unit in ssh.service sshd.service; do
-        systemctl enable --now "$unit" >/dev/null 2>&1 || true
-    done
-    say "sshd unit: $(systemctl is-active ssh.service 2>/dev/null || systemctl is-active sshd.service 2>/dev/null || echo unknown)"
-elif command -v rc-update >/dev/null 2>&1; then
-    rc-update add sshd default >/dev/null 2>&1 || true
-    rc-service sshd restart >/dev/null 2>&1 || true
-fi
-
-# THE HOST FIREWALL IS OPENED, because a default-deny INPUT table drops the connection and reads to the
-# caller as "the guest is not up". Both firewall front ends are asked; whichever is absent is a no-op.
-if command -v ufw >/dev/null 2>&1; then ufw disable >/dev/null 2>&1 || true; fi
-if command -v firewall-cmd >/dev/null 2>&1; then
-    firewall-cmd --permanent --add-service=ssh >/dev/null 2>&1 || true
-    firewall-cmd --reload >/dev/null 2>&1 || true
-fi
-if command -v nft >/dev/null 2>&1; then nft flush ruleset >/dev/null 2>&1 || true; fi
+say "channel: sshd/qga removed (sshd-on-22=$(ss -ltn 2>/dev/null | grep -cE ':22[[:space:]]' || echo 0))"
 
 # = 8  THE GUEST AGENT: easyvm-agent OVER THE NAT-ONLY REVERSE CHANNEL ==========
 #

@@ -167,21 +167,24 @@ async def _run_proof(vm, step, *, user: str, hostname: str, seed_password: str) 
          + "\"{u=$2} END{print (r==u && r!=\"\" && r!=\"!\") ? \"same\" : \"different\"}' "
          "/etc/shadow", "same"),
         # = THE THING THIS STAGE EXISTS TO PROVE: SSHD IS THERE AND ANSWERS =============
-        ("sshd installed",
+        # = NO SSHD, NO QGA: THE AGENT IS THE ONLY CHANNEL =============================
+        # The disk was BUILT to have neither (bootstrap section 7 removes them). These three facts
+        # assert that, so a regression that reinstalls sshd fails the proof instead of silently
+        # leaving a second control surface.
+        ("sshd absent",
          "command -v sshd >/dev/null 2>&1 && echo present || "
          "(dpkg -l openssh-server 2>/dev/null | grep -q '^ii' && echo present) || "
-         "(rpm -q openssh-server 2>/dev/null && echo present) || echo missing", "present"),
-        ("sshd enabled",
-         "systemctl is-enabled ssh 2>/dev/null || systemctl is-enabled sshd 2>/dev/null || "
-         "systemctl is-enabled ssh.socket 2>/dev/null || echo unknown", None),  # diagnostic
-        # THE PORT ANSWERING IS THE FACT. `ss` may not be installed on a minimal system, so fall back
-        # to `/proc/net/tcp`, where a listening socket on port 22 (0x0016) shows state 0A. The command
-        # prints the ONE canonical token `sshd-up` if EITHER says :22 is listening, so the assertion
-        # does not care which tool was present.
-        ("sshd listening on :22",
+         "(rpm -q openssh-server 2>/dev/null && echo present) || echo absent", "absent"),
+        ("qemu-guest-agent absent",
+         "command -v qemu-ga >/dev/null 2>&1 && echo present || "
+         "(dpkg -l qemu-guest-agent 2>/dev/null | grep -q '^ii' && echo present) || echo absent", "absent"),
+        # NOTHING LISTENS ON :22. `ss` may be missing on a minimal image, so fall back to
+        # /proc/net/tcp where a listening socket on port 22 (0x0016) is state 0A. The canonical token
+        # is `sshd-down`; a listener on 22 makes it `sshd-up` and fails the check.
+        ("nothing listening on :22",
          "{ ss -ltn 2>/dev/null | grep -qE ':22[[:space:]]' && echo sshd-up && exit 0; "
          "grep -qiE ':(0016)[[:space:]].*[[:space:]]0A[[:space:]]' /proc/net/tcp /proc/net/tcp6 2>/dev/null "
-         "&& echo sshd-up; } || echo sshd-down", "sshd-up"),
+         "&& echo sshd-up; } || echo sshd-down", "sshd-down"),
     ]
     for requirement, command, expected in checks:
         try:
