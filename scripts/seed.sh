@@ -1125,12 +1125,15 @@ while [ "$_ai" -lt 60 ]; do
     pgrep -f 'easyvm-agent -connect' >/dev/null 2>&1 && { _agent_state="active(process)"; break; }
     _ai=$((_ai+1)); sleep 1
 done
-if [ "$_agent_state" != "active" ]; then
+case "$_agent_state" in
+  active|active\(process\)) : ;;  # a service, or a detached process (nixos) - both are the channel
+  *)
     say "easyvm-agent.service is '$_agent_state' after wait; status + log follow"
     systemctl status easyvm-agent.service --no-pager -l 2>&1 | tail -12 | while IFS= read -r _l; do say "  agent| $_l"; done
     tail -15 /tmp/easyvm-agent-run.log 2>/dev/null | while IFS= read -r _l; do say "  agent| $_l"; done
     die "easyvm-agent did not start (state=$_agent_state); the reverse channel is down"
-fi
+    ;;
+esac
 _ssh_listeners=$(ss -tln 2>/dev/null | grep -c ':22 ' || true)
 if [ "${_ssh_listeners:-0}" -ge 1 ]; then
     say "WARNING: something still listens on :22 after sshd was removed ($_ssh_listeners socket(s))"
