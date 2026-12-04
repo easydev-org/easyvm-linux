@@ -96,10 +96,13 @@ async def _wait_agent(vm, step, bootstrap_name: str = "") -> None:
     while True:
         try:
             res = await vm.agent("/healthz", timeout=20)
-            if res.ok:
-                step.note("the guest agent answers: %r" % (res.output or "").strip())
+            body = (res.output or "").strip()
+            # `/healthz` answers HTTP 200 with {"ok":true}. `res.ok` is False for that (it means
+            # exit-status 0, which is for /exec), so the answer is read from the body.
+            if '"ok":true' in body or res.status < 300 and "ok" in body:
+                step.note("the guest agent answers: %r" % body)
                 return
-            last = (res.output or "").strip()[:120]
+            last = body[:120]
         except Exception as e:  # noqa: BLE001 - "not up yet" is the normal state here
             last = str(e)[:160]
         # THE BOOTSTRAP'S OWN LOG, over the share, so a leg that fails on its package manager shows
