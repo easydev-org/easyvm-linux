@@ -57,16 +57,17 @@
     wantedBy = [ "multi-user.target" ];
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
-    # A PATH THE AGENT'S CHILDREN INHERIT. nixos puts every tool (uname, hostname, awk, id, ss, ...)
-    # under /run/current-system/sw/bin, which a systemd service does NOT get by default - without this,
-    # `exec "hostname"` answers 'command not found'. The proof runs real shell commands over the agent,
-    # so the service must hand them a usable PATH.
-    environment.PATH = "/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     serviceConfig = {
       Type = "simple";
       ExecStart = "/usr/local/bin/easyvm-agent -connect __AGENT_HOST__";
       Restart = "always";
       RestartSec = 2;
+      # A PATH THE AGENT'S CHILDREN INHERIT. nixos keeps every tool (uname, hostname, awk, id, ss, ...)
+      # under /run/current-system/sw/bin, which a systemd service does NOT get by default - without this
+      # `exec "hostname"` answers 'command not found'. This is the systemd `Environment=` directive (a
+      # plain string), which is definitely a valid serviceConfig option - `environment.PATH` was not and
+      # made the whole configuration fail to evaluate, so the unit was never installed.
+      Environment = "PATH=/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     };
   };
 }
