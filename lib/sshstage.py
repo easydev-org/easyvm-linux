@@ -149,7 +149,7 @@ async def _run_proof(vm, step, *, user: str, hostname: str, seed_password: str) 
          "timedatectl 2>/dev/null | grep -i 'Time zone'; "
          "cat /etc/timezone 2>/dev/null; "
          "date +%Z 2>/dev/null; date +%z 2>/dev/null; } "
-         "| grep -iE 'utc|gmt|\\+0000' | head -1", "UTC"),
+         "| grep -iE 'utc|gmt' | head -1", "UTC"),
         ("no user content in /home/" + user,
          "sshkey=$(ls /home/" + user + "/.ssh/id_* /home/" + user + "/.ssh/identity 2>/dev/null); "
          "n=$(ls -A /home/" + user + " 2>/dev/null "

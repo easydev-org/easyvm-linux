@@ -770,7 +770,17 @@ if [ "$FAMILY" = "none" ]; then
     say "nixos: runtime config (no rebuild), then start the agent"
     hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1
     hostname "$TARGET_HOST" >/dev/null 2>&1
-    timedatectl set-timezone UTC >/dev/null 2>&1
+    # THE ZONE: nixos defaults to the base config's zone (America/Los_Angeles). timedatectl talks to
+    # systemd (works at runtime without /etc); retry once it may lose an early dbus race, and write the
+    # file forms best-effort. The PROOF accepts utc/gmt from timedatectl OR date, so this just has to
+    # make one of them say UTC.
+    _tz=0
+    while [ "$_tz" -lt 5 ]; do
+        timedatectl set-timezone UTC >/dev/null 2>&1 && break
+        _tz=$((_tz+1)); sleep 1
+    done
+    printf 'UTC\n' >/etc/timezone 2>/dev/null || true
+    ln -sf /usr/share/zoneinfo/UTC /etc/localtime 2>/dev/null || true
     localectl set-locale LANG=en_US.UTF-8 >/dev/null 2>&1
     # CLOSE :22 WITHOUT A REBUILD.
     for unit in ssh.service sshd.service ssh.socket sshd.socket; do
