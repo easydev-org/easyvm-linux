@@ -815,8 +815,27 @@ if [ "$FAMILY" = "none" ]; then
     say "nixos: addresses: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
     systemctl stop easyvm-agent.service >/dev/null 2>&1
     systemctl reset-failed easyvm-agent.service >/dev/null 2>&1
-    setsid "$AGENT_BIN" -connect "$AGENT_HOST" </dev/null >/tmp/easyvm-agent-run.log 2>&1 &
-    say "nixos: agent started detached; pids=$(pgrep -f 'easyvm-agent -connect' | tr '\n' ' ')"
+    # START AS A TRANSIENT SYSTEMD UNIT, NOT A BARE BACKGROUND PROCESS. MEASURED: a `setsid ... &`
+    # child from the oneshot DIED when the oneshot exited (`broken pipe` on the next command), because
+    # it left the oneshot's cgroup. A `systemd-run --collect` unit lives in systemd's cgroup, survives
+    # the oneshot, and `Restart=always` re-dials. This is the fix for the agent connecting then dropping.
+    if systemd-run --unit=easyvm-agent --collect --no-block \
+         --property=Restart=always --property=RestartSec=2 --property=After=network-online.target \
+         "$AGENT_BIN" -connect "$AGENT_HOST" >/tmp/easyvm-agent-run.log 2>&1; then
+        say "nixos: agent started as transient unit (systemd-run --collect)"
+    else
+        # LAST RESORT: a nohup child. It may not survive the oneshot, but try.
+        nohup "$AGENT_BIN" -connect "$AGENT_HOST" </dev/null >/tmp/easyvm-agent-run.log 2>&1 &
+        say "nixos: agent started via nohup (systemd-run unavailable)"
+    fi
+    # GIVE IT A MOMENT, THEN CONFIRM IT IS ACTIVE BEFORE WRITING READY.
+    _aw=0
+    while [ "$_aw" -lt 20 ]; do
+        systemctl is-active easyvm-agent.service >/dev/null 2>&1 && break
+        pgrep -f 'easyvm-agent -connect' >/dev/null 2>&1 && break
+        _aw=$((_aw+1)); sleep 1
+    done
+    say "nixos: agent state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo none) pids=$(pgrep -f 'easyvm-agent -connect' | tr '\n' ' ')"
     # WRITE THE MARKER AND STOP: ON NIXOS THE REMAINING SECTIONS (9-13) ARE RUNTIME-ONLY AND FLAKY ====
     # Everything the PROOF needs that sections 9-13 would set is already set above at RUNTIME
     # (hostname via hostnamectl, tz via timedatectl, locale via localectl, :22 closed, agent up). The
