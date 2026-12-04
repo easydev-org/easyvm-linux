@@ -23,7 +23,6 @@
 {
   imports = [ ./configuration.base.nix ];
 
-  networking.hostName = lib.mkForce "__TARGET_HOST__";
 
 
   time.timeZone = lib.mkForce "UTC";
