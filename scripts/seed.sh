@@ -782,6 +782,11 @@ if [ "$FAMILY" = "none" ]; then
     printf 'UTC\n' >/etc/timezone 2>/dev/null || true
     ln -sf /usr/share/zoneinfo/UTC /etc/localtime 2>/dev/null || true
     localectl set-locale LANG=en_US.UTF-8 >/dev/null 2>&1
+    # DNS: the proof asserts /etc/resolv.conf names the bridge resolver. nixos's /etc/resolv.conf is a
+    # resolved stub symlink; force a real file (the base already had working DNS to fetch this script, so
+    # 172.30.0.1 answers). Best-effort - the proof says so if it did not take.
+    rm -f /etc/resolv.conf 2>/dev/null || true
+    printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
     # CLOSE :22 WITHOUT A REBUILD.
     for unit in ssh.service sshd.service ssh.socket sshd.socket; do
         systemctl stop "$unit" >/dev/null 2>&1
@@ -812,7 +817,18 @@ if [ "$FAMILY" = "none" ]; then
     systemctl reset-failed easyvm-agent.service >/dev/null 2>&1
     setsid "$AGENT_BIN" -connect "$AGENT_HOST" </dev/null >/tmp/easyvm-agent-run.log 2>&1 &
     say "nixos: agent started detached; pids=$(pgrep -f 'easyvm-agent -connect' | tr '\n' ' ')"
+    # WRITE THE MARKER AND STOP: ON NIXOS THE REMAINING SECTIONS (9-13) ARE RUNTIME-ONLY AND FLAKY ====
+    # Everything the PROOF needs that sections 9-13 would set is already set above at RUNTIME
+    # (hostname via hostnamectl, tz via timedatectl, locale via localectl, :22 closed, agent up). The
+    # generic sections write read-only /etc, call dbus tools and can BLOCK for many minutes on nixos
+    # (measured: the agent is up but the marker never lands because the script is stuck in 9-13). The
+    # stage's PROOF - run over the now-open agent channel - is the real verification, so the marker is
+    # written here and the script exits; the proof names any residual wrong fact precisely.
+    mkdir -p /run
+    printf '%s %s %s\n' "READY" "$TARGET_USER" "$(cat /etc/hostname 2>/dev/null || hostname)" >/run/easyvm-seed-done
+    say "READY (nixos: runtime-configured, agent up; sections 9-13 skipped)"
     set -e
+    exit 0
 fi
 
 # = 9  NAME, ZONE, LOCALE =======================================================
