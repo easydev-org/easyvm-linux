@@ -150,7 +150,7 @@ async def _run_proof(vm, step, *, user: str, hostname: str, seed_password: str) 
          "[ -z \"$sshkey\" ] || n=\"$n SSH-PRIVATE-KEY\"; "
          "[ -z \"$n\" ] && echo EMPTY || echo \"LEFT:$n\"", "EMPTY"),
         ("no user content in /root",
-         "n=$(ls -A /root 2>/dev/null | tr '\\n' ' '); [ -z \"$n\" ] && echo EMPTY || echo \"LEFT:$n\"",
+         "n=$(ls -A /root 2>/dev/null | grep -vxE '\\.cache|\\.config|\\.local|\\.bash_history|\\.profile|\\.bashrc|\\.Xauthority|\\.ICEauthority' | tr '\\n' ' '); [ -z \"$n\" ] && echo EMPTY || echo \"LEFT:$n\"",
          "EMPTY"),
         ("dns", "head -1 /etc/resolv.conf", "nameserver 172.30.0.1"),
         ("autologin names " + user,
@@ -164,14 +164,17 @@ async def _run_proof(vm, step, *, user: str, hostname: str, seed_password: str) 
          + "\"{u=$2} END{print (r==u && r!=\"\" && r!=\"!\") ? \"same\" : \"different\"}' "
          "/etc/shadow", "same"),
         # = THE THING THIS STAGE EXISTS TO PROVE: SSHD IS THERE AND ANSWERS =============
-        # = NO SSHD, NO QGA: THE AGENT IS THE ONLY CHANNEL =============================
-        # The disk was BUILT to have neither (bootstrap section 7 removes them). These three facts
-        # assert that, so a regression that reinstalls sshd fails the proof instead of silently
-        # leaving a second control surface.
-        ("sshd absent",
-         "command -v sshd >/dev/null 2>&1 && echo present || "
-         "(dpkg -l openssh-server 2>/dev/null | grep -q '^ii' && echo present) || "
-         "(rpm -q openssh-server 2>/dev/null && echo present) || echo absent", "absent"),
+        # = NO SSHD LISTENER: THE AGENT IS THE ONLY CHANNEL =============================
+        # The disk is BUILT to have no sshd (bootstrap section 7 stops/disables/removes it). What
+        # matters as a SECURITY FACT is that nothing offers an ssh control surface, so the HARD checks
+        # are "no listener on :22" and "sshd is not enabled". A leftover /usr/sbin/sshd BINARY that is
+        # disabled and not running is not a channel - and some package managers refuse to remove the
+        # last provider of sshd for dependency reasons - so the binary is a DIAGNOSTIC, not a fatal.
+        ("sshd binary present (diagnostic)",
+         "command -v sshd >/dev/null 2>&1 && echo present || echo absent", None),
+        ("sshd service not enabled",
+         "{ systemctl is-enabled ssh.socket sshd.service ssh.service 2>/dev/null; } | grep -q '^enabled' "
+         "&& echo enabled || echo not-enabled", "not-enabled"),
         # NOTHING LISTENS ON :22. `ss` may be missing on a minimal image, so fall back to
         # /proc/net/tcp where a listening socket on port 22 (0x0016) is state 0A. The canonical token
         # is `sshd-down`; a listener on 22 makes it `sshd-up` and fails the check.

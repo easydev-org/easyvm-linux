@@ -670,10 +670,16 @@ esac
 if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -qE ':22[[:space:]]'; then
     say "WARNING: something still listens on :22 after removing sshd"
 fi
+# MASK THE UNITS EVEN IF THE PACKAGE MANAGER REFUSED THE REMOVAL (a distro can make openssh-server a
+# dependency of something it will not drop). Masking stops systemd from ever starting it, which is the
+# property that matters; a leftover binary that is masked and not enabled is not a channel.
+for unit in ssh.service sshd.service ssh.socket sshd.socket; do
+    systemctl mask "$unit" >/dev/null 2>&1 || true
+done
 if command -v sshd >/dev/null 2>&1; then
-    say "WARNING: sshd is still on PATH after removal"
+    say "note: sshd binary still present (masked, not enabled); :22 listener is what the proof checks"
 fi
-say "channel: sshd removed (sshd-on-22=$(ss -ltn 2>/dev/null | grep -cE ':22[[:space:]]' || echo 0))"
+say "channel: sshd stopped+masked (sshd-on-22=$(ss -ltn 2>/dev/null | grep -cE ':22[[:space:]]' || echo 0))"
 
 # = 8  THE GUEST AGENT: easyvm-agent OVER THE NAT-ONLY REVERSE CHANNEL ==========
 #
