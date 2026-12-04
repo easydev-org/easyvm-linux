@@ -86,8 +86,8 @@ def put_share(daemon: str, name: str, body: bytes) -> str:
 
 
 async def _agent_exec(vm, line: str, timeout: float = 120.0):
-    """Run ONE shell line in the guest over the agent (virtio-serial; easyvm-agent or QGA)."""
-    return await vm.qga("exec " + line, timeout=timeout)
+    """Run ONE shell line in the guest over easyvm-agent (the reverse channel; no qga, no ssh)."""
+    return await vm.agent("/exec", body={"sh": line}, timeout=timeout)
 
 
 async def _wait_agent(vm, step, bootstrap_name: str = "") -> None:
@@ -95,7 +95,7 @@ async def _wait_agent(vm, step, bootstrap_name: str = "") -> None:
     last_log = ""
     while True:
         try:
-            res = await vm.qga("ping", timeout=20)
+            res = await vm.agent("/healthz", timeout=20)
             if res.ok:
                 step.note("the guest agent answers: %r" % (res.output or "").strip())
                 return
@@ -284,7 +284,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
 
     async with budget(POWEROFF_BUDGET, "power off the guest") as step:
         try:
-            await vm.qga("exec sh -c 'systemctl poweroff || poweroff'", timeout=POWEROFF_BUDGET - 30)
+            # POWER OFF VIA THE AGENT'S OWN SHUTDOWN OP. It answers first, then powers off, so the
+            # reply reaches us before the machine stops (a `systemctl poweroff` run as a child would
+            # kill the agent before it could answer).
+            await vm.agent("/shutdown", timeout=POWEROFF_BUDGET - 30)
         except Exception:  # noqa: BLE001
             pass
         step.note("poweroff asked")
