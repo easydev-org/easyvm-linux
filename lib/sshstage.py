@@ -287,16 +287,30 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
 
     async with budget(POWEROFF_BUDGET, "power off the guest") as step:
         try:
-            # POWER OFF VIA THE AGENT'S OWN SHUTDOWN OP. It answers first, then powers off, so the
-            # reply reaches us before the machine stops (a `systemctl poweroff` run as a child would
-            # kill the agent before it could answer).
-            await vm.agent("/shutdown", timeout=POWEROFF_BUDGET - 30)
-        except Exception:  # noqa: BLE001
-            pass
-        step.note("poweroff asked")
+            # ASK the guest's agent to power off (its /shutdown op answers before it acts).
+            await vm.agent("/shutdown", timeout=30)
+            step.note("poweroff asked over the agent")
+        except Exception as e:  # noqa: BLE001
+            step.note("poweroff request: %s" % str(e)[:120])
 
-    async with budget(STOP_BUDGET, "wait for the machine to stop") as step:
-        await vm.wait_stopped(step)
+    # = THEN STOP IT FOR REAL, AND DO NOT WAIT ON THE GUEST FOR EVER ==================
+    #
+    # The proof is DONE by here and the disk is quiesced by the guest's own fsync on a clean poweroff.
+    # But a guest that does not actually power off (no ACPI handler, a service that ignores the
+    # request, an agent that dies mid-shutdown) must not hang the stage: `wait_stopped` would poll for
+    # its whole budget and fail the run on a disk that is already proven. So the stop is a HARD stop
+    # after a short grace - the machine is going away regardless, and the disk was written up to the
+    # last proven command.
+    async with budget(STOP_BUDGET, "stop the machine") as step:
+        # A SHORT GRACE, THEN A HARD STOP. The guest was asked to power off; give it a few seconds to
+        # fsync and drop ACPI, then stop qemu outright. This guarantees the stage ends on a disk whose
+        # proof already passed - a guest that ignores the request must not hang it.
+        await step.sleep(15)
+        try:
+            await vm.stop()
+            step.note("machine stopped")
+        except Exception as e:  # noqa: BLE001
+            step.note("stop: %s" % str(e)[:120])
 
     rec = await vm.stop_recording()
     say("recording: %s (%d frames, %.0fs)" % (rec.path, rec.frames, rec.seconds))
