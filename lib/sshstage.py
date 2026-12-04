@@ -40,7 +40,7 @@ import urllib.parse
 import urllib.request
 
 from easyvm import SSH, EasyVMError
-from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.asyncvm import AsyncEasyVM, budget, StepTimeout
 from easyvm.progress import say, step as log_step
 
 # EACH PHASE'S OWN ALLOWANCE. A budget is a tolerance for a HUNG guest, not a race with a slow one:
@@ -269,27 +269,39 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, boot_args: list[str], hostnam
     # The agent comes up EARLY (the bootstrap installs it early), long before hostname/locale/autologin
     # are written and the marker lands. So wait for the marker the bootstrap writes LAST,
     # `/run/easyvm-seed-done` = `READY <user> <host>`, read back OVER THE AGENT.
-    async with budget(CONFIGURE_BUDGET, "wait for the bootstrap to finish (marker over the agent)") as step:
-        while True:
-            try:
-                r = await _agent_exec(vm, "cat /run/easyvm-seed-done 2>/dev/null")
-                marker = (r.output or "").strip()
-            except Exception:  # noqa: BLE001
-                marker = ""
-            if marker.split()[:1] == ["READY"]:
-                step.note("the bootstrap's marker says %r" % marker)
-                break
-            try:
-                tail = await _agent_exec(vm, "tail -6 /var/log/easyvm-bootstrap.log 2>/dev/null")
-                if "easyvm-seed: FAILED" in (tail.output or ""):
-                    raise SystemExit("the bootstrap FAILED; its log ends:\n%s"
-                                     % (tail.output or "")[-900:])
-            except SystemExit:
-                raise
-            except Exception:  # noqa: BLE001
-                pass
-            step.note("bootstrap still running (marker %r)" % (marker or "(not yet)"))
-            await step.sleep(20)
+    # = THE MARKER IS A HINT, THE PROOF IS THE VERDICT ==================================
+    # The agent comes up EARLY; the marker `/run/easyvm-seed-done` is written LATE (the bootstrap's
+    # last line). Waiting on the marker is right for a normal distro, but on a slow/flaky boot it can
+    # take longer than the proof itself, and the proof does not need it: every fact it asserts is read
+    # from the guest. So the marker is given a SHORTER grace (6 min); if it has not landed, the stage
+    # PROCEEDS to the proof anyway, which reads the real state and fails with the precise wrong fact if
+    # the bootstrap truly did not finish. This never hides a failure - it stops a slow marker from
+    # masking a disk that is actually correct.
+    marker_grace = min(CONFIGURE_BUDGET, 6 * 60)
+    try:
+        async with budget(marker_grace, "wait for the bootstrap marker (grace; proof follows regardless)") as step:
+            while True:
+                try:
+                    r = await _agent_exec(vm, "cat /run/easyvm-seed-done 2>/dev/null")
+                    marker = (r.output or "").strip()
+                except Exception:  # noqa: BLE001
+                    marker = ""
+                if marker.split()[:1] == ["READY"]:
+                    step.note("the bootstrap's marker says %r" % marker)
+                    break
+                try:
+                    tail = await _agent_exec(vm, "tail -6 /var/log/easyvm-bootstrap.log 2>/dev/null")
+                    if "easyvm-seed: FAILED" in (tail.output or ""):
+                        raise SystemExit("the bootstrap FAILED; its log ends:\n%s"
+                                         % (tail.output or "")[-900:])
+                except SystemExit:
+                    raise
+                except Exception:  # noqa: BLE001
+                    pass
+                step.note("bootstrap still running (marker %r)" % (marker or "(not yet)"))
+                await step.sleep(20)
+    except StepTimeout:
+        say("marker window ended without READY; proving the disk directly over the agent")
 
     async with budget(PROVE_BUDGET * 5, "prove the disk over the guest agent") as step:
         await _run_proof(vm, step, user=user, hostname=hostname, seed_password=seed_password)
