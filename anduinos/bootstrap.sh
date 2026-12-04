@@ -815,6 +815,20 @@ if [ "$FAMILY" = "none" ]; then
         # multi-user is already active and systemd does not re-run a target. MEASURED: right after a
         # successful rebuild the unit was 'enabled' yet 'inactive (dead)'. Start it explicitly.
         systemctl daemon-reload >/dev/null 2>&1 || true
+        # THE REBUILD SWITCHES TO A NEW SYSTEM GENERATION AND RE-ACTIVATES NETWORKING: MEASURED, that
+        # DROPS the bridge DHCP lease, so the agent then dials 172.30.0.1 with no route and never
+        # connects (the stage waited 40+ min). Re-assert the network and WAIT for a 172.30.x address
+        # BEFORE starting the agent. This is the missing half: declarative config AND a reachable bridge.
+        for svc in systemd-networkd NetworkManager networking dhcpcd; do
+            systemctl is-active "$svc" >/dev/null 2>&1 && systemctl restart "$svc" >/dev/null 2>&1 || true
+        done
+        _net=0
+        while [ "$_net" -lt 60 ]; do
+            ip -4 -o addr show 2>/dev/null | grep -q '172\.30\.' && break
+            [ $((_net % 5)) -eq 0 ] && { for d in "dhclient -1 -q" "udhcpc -q -n -t 3"; do $d >/dev/null 2>&1 || true; done; }
+            _net=$((_net+1)); sleep 1
+        done
+        say "nixos: addresses after rebuild: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
         systemctl start easyvm-agent.service >/dev/null 2>&1 || systemctl restart easyvm-agent.service >/dev/null 2>&1 || true
         say "nixos: easyvm-agent state after start=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
     else
