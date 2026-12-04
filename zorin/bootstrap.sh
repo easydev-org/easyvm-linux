@@ -759,78 +759,21 @@ else
     say "no easyvm-agent URL baked in; skipping the agent channel"
 fi
 
-# = 8b  NIXOS: DOWNLOAD THE CONFIGURATION AND REBUILD (THE AGENT SERVICE LIVES THERE) =====
+# = 8b  NIXOS: START THE AGENT NOW (NO nixos-rebuild), AND MASK SSHD =================
 #
-# nixos is declarative: there is no `apt install`, and /etc/systemd/system is managed by nix, so the
-# agent unit cannot be hand-written (section 8 only places the BINARY). The SERVICE is declared in the
-# replacement configuration.nix, and `nixos-rebuild switch` is what applies it - and also disables
-# sshd and qemu-guest-agent. So on nixos the rebuild IS the rest of the configuration.
-NIXOS_REBUILD=""
-for cand in /run/current-system/sw/bin/nixos-rebuild /nix/var/nix/profiles/default/bin/nixos-rebuild; do
-    [ -x "$cand" ] && NIXOS_REBUILD="$cand" && break
-done
-[ -n "$NIXOS_REBUILD" ] || { command -v nixos-rebuild >/dev/null 2>&1 && NIXOS_REBUILD=$(command -v nixos-rebuild); }
-if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ] && [ -f /etc/nixos/configuration.nix ]; then
-    say "nixos: replacing configuration.nix from the share and rebuilding (agent service + no sshd)"
-    CONF=/etc/nixos/configuration.nix
-    if [ ! -f /etc/nixos/configuration.base.nix ]; then
-        cp -f "$CONF" /etc/nixos/configuration.base.nix 2>/dev/null || true
-    fi
-    _cfg_tmp=/tmp/easyvm-configuration.nix
-    rm -f "$_cfg_tmp"
-    _ci=0
-    while [ "$_ci" -lt 30 ]; do
-        if curl -fsS -o "$_cfg_tmp" "http://172.30.0.1:8080/shared/zorin-configuration.nix" 2>/dev/null && [ -s "$_cfg_tmp" ]; then break; fi
-        _ci=$((_ci+1)); sleep 2
+# WHY NOT `nixos-rebuild`: MEASURED across many runs, `switch-to-configuration switch` re-activates
+# networking as a systemd-run service and DROPS the guest's DHCP lease to the bridge (or fails the
+# switch NOPERMISSION). The agent then runs but cannot reach 172.30.0.1:47590, and the reverse channel
+# never opens. The pipeline NEVER REBOOTS after this script - it proves the disk and stops - so the
+# agent only has to run for THIS session, not survive a reboot. So on nixos the agent is started
+# DIRECTLY, bypassing nix entirely, and sshd is masked+stopped (no rebuild needed to close :22).
+if [ "$FAMILY" = "none" ]; then
+    say "nixos: starting easyvm-agent directly (no rebuild, so networking stays up)"
+    # THE NETWORK MUST BE UP BEFORE THE AGENT DIALS. It was up to fetch this script; re-assert it and
+    # wait for the bridge address, because a dial to 172.30.0.1 with no route can only time out.
+    for svc in systemd-networkd NetworkManager networking dhcpcd; do
+        systemctl is-active "$svc" >/dev/null 2>&1 && systemctl restart "$svc" >/dev/null 2>&1 || true
     done
-    if [ -s "$_cfg_tmp" ]; then
-        cp -f "$_cfg_tmp" "$CONF"
-        say "nixos: configuration.nix REPLACED from share ($(wc -l <"$_cfg_tmp") lines)"
-    else
-        say "nixos: could not download the configuration from http://172.30.0.1:8080/shared/zorin-configuration.nix; keeping the base file"
-    fi
-    export PATH="/run/current-system/sw/bin:$PATH"
-    # THE REBUILD NEEDS THE NETWORK: force the resolver to the bridge and prove a name resolves.
-    rm -f /etc/resolv.conf 2>/dev/null || true
-    printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
-    if getent hosts cache.nixos.org >/dev/null 2>&1; then
-        say "nixos: DNS resolves external names before rebuild"
-    else
-        say "nixos: WARNING DNS does not resolve; rebuild may fail to fetch nixpkgs"
-    fi
-    if command -v nix-channel >/dev/null 2>&1; then
-        _ch=0
-        while [ "$_ch" -lt 3 ]; do
-            if nix-channel --update >>/tmp/easyvm-seed.log 2>&1; then say "nixos: nix-channel --update ok"; break; fi
-            _ch=$((_ch+1)); say "nixos: nix-channel --update failed (attempt $_ch); retrying"; sleep 5
-        done
-    fi
-    _chdir=/nix/var/nix/profiles/per-user/root/channels/nixos
-    [ -d "$_chdir" ] || _chdir=/nix/var/nix/profiles/per-user/root/channels
-    export NIX_PATH="nixpkgs=$_chdir:nixos-config=/etc/nixos/configuration.nix${NIX_PATH:+:$NIX_PATH}"
-    _rb=0
-    if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
-        say "nixos: nixos-rebuild switch succeeded (agent service + sshd/qga disabled)"
-    else
-        _rb=$?
-        say "nixos: nixos-rebuild switch FAILED (exit $_rb); last lines follow:"
-        tail -25 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
-    fi
-    # A `switch` ENABLES BUT DOES NOT START A SERVICE THAT IS ONLY `WantedBy=multi-user.target`, because
-    # multi-user is already active and systemd does not re-run a target. The agent unit is declared with
-    # WantedBy=multi-user, so it is enabled but stays `inactive (dead)` until something starts it - which
-    # is exactly the "inactive" this stage saw on nixos. Start it explicitly, and let Restart=always keep
-    # it dialing.
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    # THE REBUILD RE-APPLIES NETWORKING; nudge it so the bridge route is back BEFORE the agent dials.
-    # THE REBUILD SWITCHES TO A NEW SYSTEM GENERATION, which re-activates networking and can DROP the
-    # DHCP lease to the bridge (the guest fetched this script over 172.30.0.1 fine, so the network was
-    # there BEFORE the rebuild). Re-apply it and WAIT for a 172.30.x address before the agent dials -
-    # dialing 172.30.0.1 with no route is a connect that can only time out.
-    for svc in systemd-networkd NetworkManager networking; do
-        systemctl restart "$svc" >/dev/null 2>&1 && break
-    done
-    # Some nixos images run no network daemon for the NIC; nudge it directly if `ip` has no 172.30 addr.
     _net=0
     while [ "$_net" -lt 20 ]; do
         ip -4 -o addr show 2>/dev/null | grep -q '172\.30\.' && break
@@ -838,10 +781,24 @@ if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ] && [ -f /etc/nixos/configur
         [ -n "$_dev" ] && ip link set up "$_dev" >/dev/null 2>&1 || true
         _net=$((_net+1)); sleep 1
     done
-    say "nixos: addresses after rebuild: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
-    systemctl start easyvm-agent.service >/dev/null 2>&1 || systemctl restart easyvm-agent.service >/dev/null 2>&1 || true
-    say "nixos: agent start requested; state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
+    say "nixos: addresses: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
+
+    # MASK+STOP SSHD (this closes :22 without a rebuild; the unit is masked so it cannot come back).
+    for unit in ssh.service sshd.service ssh.socket sshd.socket; do
+        systemctl stop "$unit" >/dev/null 2>&1 || true
+        systemctl mask "$unit" >/dev/null 2>&1 || true
+    done
+
+    # START THE AGENT AS A TRANSIENT UNIT (survives for the session, is not wiped by nix). `systemd-run`
+    # needs no unit file in /etc/systemd/system, so nixos cannot remove it.
+    systemctl stop easyvm-agent.service >/dev/null 2>&1 || true
+    systemctl reset-failed easyvm-agent.service >/dev/null 2>&1 || true
+    systemd-run --unit=easyvm-agent --property=Restart=always --property=RestartSec=2 \
+        /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" >/dev/null 2>&1 || \
+        nohup /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" >/tmp/easyvm-agent-run.log 2>&1 &
+    say "nixos: easyvm-agent start requested; state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
 fi
+
 
 # = 9  NAME, ZONE, LOCALE =======================================================
 #
@@ -1165,6 +1122,8 @@ _ai=0
 while [ "$_ai" -lt 60 ]; do
     _agent_state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)
     [ "$_agent_state" = "active" ] && break
+    # NIXOS starts the agent via systemd-run or a plain process; a running easyvm-agent counts too.
+    pgrep -f 'easyvm-agent -connect' >/dev/null 2>&1 && { _agent_state="active(process)"; break; }
     _ai=$((_ai+1)); sleep 1
 done
 if [ "$_agent_state" != "active" ]; then
