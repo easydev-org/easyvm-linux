@@ -819,8 +819,13 @@ if [ "$FAMILY" = "none" ]; then
     # child from the oneshot DIED when the oneshot exited (`broken pipe` on the next command), because
     # it left the oneshot's cgroup. A `systemd-run --collect` unit lives in systemd's cgroup, survives
     # the oneshot, and `Restart=always` re-dials. This is the fix for the agent connecting then dropping.
+    # A PATH THE AGENT'S CHILDREN CAN USE. On nixos every tool (uname, awk, id, ...) lives under
+    # /run/current-system/sw/bin, which is NOT on the minimal PATH a systemd unit or the oneshot
+    # inherits - so the agent's `exec` answered 'uname: command not found'. Give the unit a full PATH.
+    AGENT_PATH="/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     if systemd-run --unit=easyvm-agent --collect --no-block \
          --property=Restart=always --property=RestartSec=2 --property=After=network-online.target \
+         --setenv="PATH=$AGENT_PATH" --setenv="HOME=/root" \
          "$AGENT_BIN" -connect "$AGENT_HOST" >/tmp/easyvm-agent-run.log 2>&1; then
         say "nixos: agent started as transient unit (systemd-run --collect)"
     else
