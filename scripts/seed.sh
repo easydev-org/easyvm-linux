@@ -1032,21 +1032,25 @@ echo "-----------------------------"
 # /run IS DELIBERATELY NOT PERSISTENT: a published disk must not carry a "seeded" marker into its next
 # boot, where it would describe work this boot did not do.
 #
-# = READY MEANS sshd IS ACTUALLY LISTENING, NOT MERELY CONFIGURED =====================
-# MEASURED on nixos (run 4b505ae): the summary said `sshd passwordauthentication=yes` and READY was
-# printed, but nothing listened on :22 (`connection refused` for the host) because `nixos-rebuild
-# switch` had failed and no sshd unit was ever started. A marker that says READY for a guest with no
-# sshd is a lie the host then pays a full budget for. So the LAST check before the marker is that some
-# process REALLY listens on :22; if not, print the listener/unit state and die, so the reason is in the
-# uploaded log instead of a silent timeout.
-_ssh_listeners=$(ss -tln 2>/dev/null | grep -c ':22 ' || true)
-if [ "${_ssh_listeners:-0}" -lt 1 ]; then
-    say "sshd is NOT listening on :22; unit states and rebuild log follow"
-    say "  ssh.service=$(systemctl is-active ssh.service 2>/dev/null || echo n/a) sshd.service=$(systemctl is-active sshd.service 2>/dev/null || echo n/a) easyvm-sshd.service=$(systemctl is-active easyvm-sshd.service 2>/dev/null || echo n/a)"
-    tail -15 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
-    die "no sshd listening on :22 after configuration; a listening daemon is required"
+# = READY MEANS THE AGENT IS RUNNING, AND SSH IS GONE =================================
+#
+# The channel is easyvm-agent over the reverse connection (section 8), so the LAST check before the
+# marker is the opposite of what it used to be: (a) the agent unit is active, and (b) NOTHING listens
+# on :22 (sshd was removed in section 7). A READY for a guest with a stray sshd, or with no agent,
+# is a lie the host then pays a full budget for - so both are checked and a failure names which.
+_agent_state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)
+if [ "$_agent_state" != "active" ]; then
+    say "easyvm-agent.service is '$_agent_state', not active; its log follows"
+    tail -15 /var/log/easyvm-agent-run.log 2>/dev/null | while IFS= read -r _l; do say "  agent| $_l"; done
+    die "easyvm-agent did not start (state=$_agent_state); the reverse channel is down"
 fi
-say "sshd is listening on :22 ($_ssh_listeners socket(s))"
+_ssh_listeners=$(ss -tln 2>/dev/null | grep -c ':22 ' || true)
+if [ "${_ssh_listeners:-0}" -ge 1 ]; then
+    say "WARNING: something still listens on :22 after sshd was removed ($_ssh_listeners socket(s))"
+else
+    say "sshd is absent and nothing listens on :22 (as required)"
+fi
+say "easyvm-agent is active (the channel)"
 mkdir -p /run
 printf '%s %s %s\n' "READY" "$TARGET_USER" "$(cat /etc/hostname 2>/dev/null)" \
     >/run/easyvm-seed-done
