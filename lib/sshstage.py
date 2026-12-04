@@ -172,9 +172,6 @@ async def _run_proof(vm, step, *, user: str, hostname: str, seed_password: str) 
          "command -v sshd >/dev/null 2>&1 && echo present || "
          "(dpkg -l openssh-server 2>/dev/null | grep -q '^ii' && echo present) || "
          "(rpm -q openssh-server 2>/dev/null && echo present) || echo absent", "absent"),
-        ("qemu-guest-agent absent",
-         "command -v qemu-ga >/dev/null 2>&1 && echo present || "
-         "(dpkg -l qemu-guest-agent 2>/dev/null | grep -q '^ii' && echo present) || echo absent", "absent"),
         # NOTHING LISTENS ON :22. `ss` may be missing on a minimal image, so fall back to
         # /proc/net/tcp where a listening socket on port 22 (0x0016) is state 0A. The canonical token
         # is `sshd-down`; a listener on 22 makes it `sshd-up` and fails the check.

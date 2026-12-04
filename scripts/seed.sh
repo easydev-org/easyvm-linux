@@ -101,7 +101,7 @@ say "distro=$DISTRO_ID like=${DISTRO_LIKE:-none} family=$FAMILY host=$TARGET_HOS
 #
 # MEASURED in the sandbox pod, on the real `linux-ubuntu` disk: this script sat in
 # `apt-get update -o Acquire::` printing nothing for minutes, and the phase that fixes DNS was ELEVEN
-# STEPS LATER. Everything the install phases need - sudo, openssh-server, qemu-guest-agent - comes from
+# STEPS LATER. Everything the install phases need - sudo, the agent binary, packages - comes from
 # the network, so a resolver that does not answer stops the script at its second step.
 #
 # THE ORDER WAS WRONG, NOT THE CONFIG. `resolv.conf` on a stock Ubuntu desktop points at
@@ -632,18 +632,20 @@ for who in root "$TARGET_USER"; do
     esac
 done
 
-# = 7  NO SSHD, NO QGA: THE AGENT IS THE ONLY CHANNEL =============================
+# = 7  NO SSHD: THE AGENT IS THE ONLY CHANNEL ====================================
 #
-# VM stages use easyvm-agent over the reverse connection (section 8). sshd and qemu-guest-agent are
-# NOT the channel any more, so they are neither installed NOR left on an image that arrived with them.
+# VM stages use easyvm-agent over the reverse connection (section 8). sshd is NOT the channel any
+# more, so it is neither installed NOR left on an image that arrived with it.
 #
 # WHY REMOVE A PACKAGE RATHER THAN IGNORE IT: a disk pulled from a previous pipeline (or from the
-# vendor's image) may already have openssh-server / qemu-guest-agent installed and ENABLED. Leaving
-# them means a second, weaker channel that nobody asked for - an sshd listening on :22 with default
-# config, or a qga on a virtio port - which is exactly the surface this design removes. So both are
-# STOPPED, DISABLED, and REMOVED, on every family, best-effort (a minimal image may have neither, and
-# that is the normal, desired case).
-say "channel: removing sshd and qemu-guest-agent (the channel is easyvm-agent)"
+# vendor's image) may already have openssh-server installed and ENABLED. Leaving it means a second,
+# weaker channel nobody asked for - an sshd listening on :22 with default config - which is exactly the
+# surface this design removes. So sshd is STOPPED, DISABLED, and REMOVED, on every family, best-effort
+# (a minimal image may not have it, and that is the normal, desired case).
+#
+# qemu-guest-agent is NOT handled here: the VM stage simply never installs it, and there is no
+# remove-if-present path for it. Only sshd (a listening daemon, a real attack surface) is torn down.
+say "channel: removing sshd (the channel is easyvm-agent)"
 
 # THE UNIT NAMES DIFFER BY FAMILY: Debian/Ubuntu use `ssh` + `ssh.socket`, the rest `sshd`; Alpine and
 # Gentoo use OpenRC. Stop+disable every spelling that exists, then delete the package.
@@ -654,27 +656,24 @@ if command -v rc-update >/dev/null 2>&1; then
     for svc in sshd ssh; do rc-update del "$svc" default >/dev/null 2>&1 && say "  rc-update del $svc" || true; done
 fi
 
-# REMOVE THE PACKAGES, family by family. `|| true` throughout: "not installed" is the goal, not an error.
+# REMOVE THE PACKAGE, family by family. `|| true` throughout: "not installed" is the goal, not an error.
 case "$FAMILY" in
-    apt)    DEBIAN_FRONTEND=noninteractive apt-get remove -y --purge openssh-server qemu-guest-agent >/dev/null 2>&1 || true ;;
-    pacman) pacman -Rns --noconfirm openssh qemu-guest-agent >/dev/null 2>&1 || true ;;
-    dnf)    dnf remove -y openssh-server qemu-guest-agent >/dev/null 2>&1 || true ;;
-    zypper) zypper --non-interactive remove openssh-server qemu-guest-agent >/dev/null 2>&1 || true ;;
-    apk)    apk del openssh qemu-guest-agent >/dev/null 2>&1 || true ;;
+    apt)    DEBIAN_FRONTEND=noninteractive apt-get remove -y --purge openssh-server >/dev/null 2>&1 || true ;;
+    pacman) pacman -Rns --noconfirm openssh >/dev/null 2>&1 || true ;;
+    dnf)    dnf remove -y openssh-server >/dev/null 2>&1 || true ;;
+    zypper) zypper --non-interactive remove openssh-server >/dev/null 2>&1 || true ;;
+    apk)    apk del openssh >/dev/null 2>&1 || true ;;
 esac
 
-# AND ASK THE SYSTEM, NOT THE PACKAGE MANAGER: the fact we want is "nothing is listening on :22 and no
-# sshd/qga binary is left". A `|| true` above cannot report a partial removal, so this reads it back.
+# AND ASK THE SYSTEM, NOT THE PACKAGE MANAGER: the fact we want is "nothing listens on :22 and no sshd
+# binary is left". A `|| true` above cannot report a partial removal, so this reads it back.
 if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -qE ':22[[:space:]]'; then
     say "WARNING: something still listens on :22 after removing sshd"
 fi
 if command -v sshd >/dev/null 2>&1; then
     say "WARNING: sshd is still on PATH after removal"
 fi
-if command -v qemu-ga >/dev/null 2>&1; then
-    say "WARNING: qemu-ga is still on PATH after removal"
-fi
-say "channel: sshd/qga removed (sshd-on-22=$(ss -ltn 2>/dev/null | grep -cE ':22[[:space:]]' || echo 0))"
+say "channel: sshd removed (sshd-on-22=$(ss -ltn 2>/dev/null | grep -cE ':22[[:space:]]' || echo 0))"
 
 # = 8  THE GUEST AGENT: easyvm-agent OVER THE NAT-ONLY REVERSE CHANNEL ==========
 #
