@@ -783,10 +783,14 @@ if [ "$FAMILY" = "none" ]; then
     # needs no unit file in /etc/systemd/system, so nixos cannot remove it.
     systemctl stop easyvm-agent.service >/dev/null 2>&1 || true
     systemctl reset-failed easyvm-agent.service >/dev/null 2>&1 || true
-    systemd-run --unit=easyvm-agent --property=Restart=always --property=RestartSec=2 \
-        /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" >/dev/null 2>&1 || \
+    if systemd-run --unit=easyvm-agent --property=Restart=always --property=RestartSec=2 \
+        /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" >/dev/null 2>&1; then
+        say "nixos: easyvm-agent started via systemd-run"
+    else
         nohup /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" >/tmp/easyvm-agent-run.log 2>&1 &
-    say "nixos: easyvm-agent start requested; state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
+        say "nixos: easyvm-agent started via nohup"
+    fi
+    say "nixos: agent start done; state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
 fi
 
 
