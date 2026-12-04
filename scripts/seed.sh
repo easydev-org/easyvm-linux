@@ -905,6 +905,7 @@ esac
 printf 'LANG=en_US.UTF-8\nLC_ALL=en_US.UTF-8\n' >/etc/default/locale 2>/dev/null || true
 say "locale: $(cat /etc/default/locale 2>/dev/null | tr '\n' ' ' || echo '(declared via nixos-rebuild)')"
 
+say "checkpoint: before autologin (section 10)"
 # = 10  AUTOMATIC LOGIN, AND A SCREEN THAT STAYS ON =============================
 #
 # THE THREE DESKTOP MANAGERS, EACH WITH ITS OWN FILE, AND EACH WRITTEN ONLY IF THE PACKAGE IS THERE.
@@ -1062,6 +1063,7 @@ apply_screen
 apply_dns
 say "dns: $(head -1 /etc/resolv.conf)"
 
+say "checkpoint: before empty homes (section 12)"
 # = 12  EMPTY HOMES =============================================================
 #
 # THE TWO DIRECTORIES ARE EMPTY, AND THEY ARE TWO DIFFERENT SIZES OF TROUBLE. A stale
@@ -1108,6 +1110,7 @@ command -v iptables >/dev/null 2>&1 && {
 }
 say "firewall: stopped and flushed; sshd listening: $(ss -tlnp 2>/dev/null | grep -c ':22 ') socket(s) on :22"
 
+say "checkpoint: before summary/READY (section 13)"
 # = 13  THE SUMMARY ============================================================
 #
 # EVERY FACT THE HOST WILL CHECK OVER SSH, PRINTED HERE FIRST, so a failure in the ssh leg can be read
