@@ -1,8 +1,8 @@
-name: manjaro
+name: cachyos-seed
 
-# manjaro, AS A CHAIN OF JOBS THAT DEPEND ON EACH OTHER.
+# cachyos, AS A CHAIN OF JOBS THAT DEPEND ON EACH OTHER.
 #
-# See ubuntu-ssh.yml for the reasoning; this file is the same shape with one name changed.
+# See ubuntu-seed.yml for the reasoning; this file is the same shape with one name changed.
 #
 # `stage-python.yml` (two containers: the daemon in `services:`, the steps in easyvm-client).
 on:
@@ -13,10 +13,10 @@ on:
         default: "easydev-org/easyvm-linux"
       from_tag:
         description: "the PUBLISHED disk this stage continues from"
-        default: "linux-manjaro"
+        default: "linux-cachyos"
 
 concurrency:
-  group: manjaro-ssh
+  group: cachyos-seed
   cancel-in-progress: true
 
 permissions:
@@ -31,20 +31,20 @@ jobs:
     with:
       daemon_image_tag: 2a781d8
       client_image_tag: v0.0.5-raw
-      group: manjaro-ssh
+      group: cachyos-seed
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
       password: admin1
       stages: |
         [
           {
-            "name": "linux-manjaro-ssh",
-            "script": "manjaro/steps/ssh.py",
+            "name": "linux-cachyos-ssh",
+            "script": "cachyos/steps/ssh.py",
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
-            "out": "linux-manjaro-ssh.raw",
-            "publish": "linux-manjaro-ssh",
-            "bootstrap": "manjaro-bootstrap.sh",
-            "bootstrap_src": "manjaro/bootstrap.sh",
+            "out": "linux-cachyos-ssh.raw",
+            "publish": "linux-cachyos-ssh",
+            "bootstrap": "cachyos-bootstrap.sh",
+            "bootstrap_src": "cachyos/bootstrap.sh",
             "timeout": 60
           }
         ]

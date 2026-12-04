@@ -1,12 +1,12 @@
-name: anduinos-ssh
+name: nixos-seed
 
-# # ENDEAVOUR, ONE STAGE: its `ssh.yaml`.
+# # NIXOS, ONE STAGE: its `ssh.yaml`.
 #
 # THAT IS THE STAGE THAT PROVES THE MACHINE - the disk boots, the guest reaches a desktop, sshd
 # answers, and the bootstrap chain can be checked - without paying for an install that is 20 to 40
 # minutes of clicking through a wizard.
 #
-# ITS TAG IS `linux-anduinos-ssh`, NOT THE `anduinos-ssh` SHAPE WINDOWS AND MACOS USE. Discovered rather
+# ITS TAG IS `linux-nixos-ssh`, NOT THE `nixos-ssh` SHAPE WINDOWS AND MACOS USE. Discovered rather
 # than assumed: a wrong tag is a 404 at pull time that reads like a registry problem.
 #
 # THE NAME IS THE DISTRIBUTION, AND THAT IS THE POINT OF THE SPLIT.
@@ -18,7 +18,7 @@ name: anduinos-ssh
 #
 # AND THE MECHANISM IS NOT COPIED. The container options, the device probes, the pull, the daemon and
 on:
-  # ONE STAGE, DISPATCHED BY HAND. This was a job inside `anduinos.yml`, where `needs:` decided the
+  # ONE STAGE, DISPATCHED BY HAND. This was a job inside `nixos.yml`, where `needs:` decided the
   # order; each stage is its own workflow now.
   workflow_dispatch:
     inputs:
@@ -27,11 +27,11 @@ on:
         default: "easydev-org/easyvm-linux"
       from_tag:
         description: >-
-          the PUBLISHED disk this stage continues from (default linux-anduinos)
-        default: "linux-anduinos"
+          the PUBLISHED disk this stage continues from (default linux-nixos)
+        default: "linux-nixos"
 
 concurrency:
-  group: anduinos-ssh
+  group: nixos-seed
   cancel-in-progress: true
 
 permissions:
@@ -40,7 +40,7 @@ permissions:
   checks: write
 
 jobs:
-  # = PYTHON ============================================================================
+  # = THE PYTHON PATH, AND NOW THE ONLY PATH ==========================================
   #
   ssh-python:
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
@@ -48,20 +48,23 @@ jobs:
     with:
       daemon_image_tag: 2a781d8
       client_image_tag: v0.0.5-raw
-      group: anduinos-ssh
+      group: nixos-seed
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
       password: admin1
       stages: |
         [
           {
-            "name": "linux-anduinos-ssh",
-            "script": "anduinos/steps/ssh.py",
+            "name": "linux-nixos-ssh",
+            "script": "nixos/steps/ssh.py",
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
-            "out": "linux-anduinos-ssh.raw",
-            "publish": "linux-anduinos-ssh",
-            "bootstrap": "anduinos-bootstrap.sh",
-            "bootstrap_src": "anduinos/bootstrap.sh",
+            "out": "linux-nixos-ssh.raw",
+            "publish": "linux-nixos-ssh",
+            "bootstrap": "nixos-bootstrap.sh",
+            "bootstrap_src": "nixos/bootstrap.sh",
+            "configuration": "nixos-configuration.nix",
+            "configuration_src": "nixos/easyvm-configuration.nix",
+            "configuration_hostname": "easyvm-nixos",
             "timeout": 60
           }
         ]

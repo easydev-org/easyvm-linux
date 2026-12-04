@@ -1,8 +1,8 @@
-name: mint
+name: mx-seed
 
-# mint, AS A CHAIN OF JOBS THAT DEPEND ON EACH OTHER.
+# mx, AS A CHAIN OF JOBS THAT DEPEND ON EACH OTHER.
 #
-# See ubuntu-ssh.yml for the reasoning; this file is the same shape with one name changed.
+# See ubuntu-seed.yml for the reasoning; this file is the same shape with one name changed.
 #
 # `stage-python.yml` (two containers: the daemon in `services:`, the steps in easyvm-client).
 on:
@@ -13,10 +13,10 @@ on:
         default: "easydev-org/easyvm-linux"
       from_tag:
         description: "the PUBLISHED disk this stage continues from"
-        default: "linux-mint"
+        default: "linux-mx"
 
 concurrency:
-  group: mint-ssh
+  group: mx-seed
   cancel-in-progress: true
 
 permissions:
@@ -31,20 +31,20 @@ jobs:
     with:
       daemon_image_tag: 2a781d8
       client_image_tag: v0.0.5-raw
-      group: mint-ssh
+      group: mx-seed
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
       password: admin1
       stages: |
         [
           {
-            "name": "linux-mint-ssh",
-            "script": "mint/steps/ssh.py",
+            "name": "linux-mx-ssh",
+            "script": "mx/steps/ssh.py",
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
-            "out": "linux-mint-ssh.raw",
-            "publish": "linux-mint-ssh",
-            "bootstrap": "mint-bootstrap.sh",
-            "bootstrap_src": "mint/bootstrap.sh",
+            "out": "linux-mx-ssh.raw",
+            "publish": "linux-mx-ssh",
+            "bootstrap": "mx-bootstrap.sh",
+            "bootstrap_src": "mx/bootstrap.sh",
             "timeout": 60
           }
         ]

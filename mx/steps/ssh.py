@@ -89,7 +89,7 @@ OUT = "linux-mx-ssh.raw"
 # waits for the guest agent, and proves over it. There is no console/OCR path any more.
 BOOTSTRAP = True
 # THE NAME THE ONESHOT PUBLISHED THIS LEG'S BOOTSTRAP UNDER in the daemon's share (`<leg>-bootstrap.sh`,
-# see .github/workflows/mx-ssh.yml). The stage reads `<name>.log` back from the same share when the
+# see .github/workflows/mx-seed.yml). The stage reads `<name>.log` back from the same share when the
 # bootstrap fails before sshd comes up (nixos), so its reason is visible instead of only a timeout.
 BOOTSTRAP_NAME = "mx-bootstrap.sh"
 

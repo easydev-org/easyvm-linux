@@ -11,7 +11,7 @@ FAMILY = {
 }
 
 for distro in sys.argv[1:]:
-    p = pathlib.Path(".github/workflows/%s-ssh.yml" % distro)
+    p = pathlib.Path(".github/workflows/%s-seed.yml" % distro)
     if not p.exists():
         print("%-10s no workflow" % distro)
         continue

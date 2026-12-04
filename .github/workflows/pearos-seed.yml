@@ -1,15 +1,14 @@
-name: nixos
+name: pearos-seed
 
-# # NIXOS, ONE STAGE: its `ssh.yaml`.
+# THE STAGE THAT PROVES THE MACHINE, AND FOR THIS DISTRIBUTION IT IS THE HARDEST ONE.
 #
-# THAT IS THE STAGE THAT PROVES THE MACHINE - the disk boots, the guest reaches a desktop, sshd
-# answers, and the bootstrap chain can be checked - without paying for an install that is 20 to 40
-# minutes of clicking through a wizard.
+# pearOS publishes a disk with NO ACCOUNT THE INSTALLER CREATED FOR THE USER: its Calamares sequence
+# has no `users` page, and the `default` account it does create is scheduled for deletion by the
+# first-boot wizard. So this stage is not "boot it and knock" - it drives the wizard to its end, waits
+# for the desktop that wizard produces, turns sshd on from that desktop, and only then knocks.
 #
-# ITS TAG IS `linux-nixos-ssh`, NOT THE `nixos-ssh` SHAPE WINDOWS AND MACOS USE. Discovered rather
-# than assumed: a wrong tag is a 404 at pull time that reads like a registry problem.
-#
-# THE NAME IS THE DISTRIBUTION, AND THAT IS THE POINT OF THE SPLIT.
+# THERE IS NO `Remote Login` PANEL TO FIND. macOS answers this with a switch in Sharing; pearOS is
+# Arch with KDE, so sshd is a unit that ships disabled and is started with `systemctl enable --now`.
 #
 # `concurrency:` IS PER WORKFLOW, so dispatching `ubuntu` cannot cancel `ghostbsd` or `windows`. A single
 # file holding every stage meant DISPATCHING A LINUX FIX CANCELLED A RUNNING WINDOWS INSTALL - measured,
@@ -18,7 +17,7 @@ name: nixos
 #
 # AND THE MECHANISM IS NOT COPIED. The container options, the device probes, the pull, the daemon and
 on:
-  # ONE STAGE, DISPATCHED BY HAND. This was a job inside `nixos.yml`, where `needs:` decided the
+  # ONE STAGE, DISPATCHED BY HAND. This was a job inside `pearos.yml`, where `needs:` decided the
   # order; each stage is its own workflow now.
   workflow_dispatch:
     inputs:
@@ -27,11 +26,11 @@ on:
         default: "easydev-org/easyvm-linux"
       from_tag:
         description: >-
-          the PUBLISHED disk this stage continues from (default linux-nixos)
-        default: "linux-nixos"
+          the PUBLISHED disk this stage continues from (default linux-pearos)
+        default: "linux-pearos"
 
 concurrency:
-  group: nixos-ssh
+  group: pearos-seed
   cancel-in-progress: true
 
 permissions:
@@ -48,23 +47,20 @@ jobs:
     with:
       daemon_image_tag: 2a781d8
       client_image_tag: v0.0.5-raw
-      group: nixos-ssh
+      group: pearos-seed
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
       password: admin1
       stages: |
         [
           {
-            "name": "linux-nixos-ssh",
-            "script": "nixos/steps/ssh.py",
+            "name": "linux-pearos-ssh",
+            "script": "pearos/steps/ssh.py",
             "assets": {"disk.raw": "${{ inputs.from_tag }}"},
-            "out": "linux-nixos-ssh.raw",
-            "publish": "linux-nixos-ssh",
-            "bootstrap": "nixos-bootstrap.sh",
-            "bootstrap_src": "nixos/bootstrap.sh",
-            "configuration": "nixos-configuration.nix",
-            "configuration_src": "nixos/easyvm-configuration.nix",
-            "configuration_hostname": "easyvm-nixos",
+            "out": "linux-pearos-ssh.raw",
+            "publish": "linux-pearos-ssh",
+            "bootstrap": "pearos-bootstrap.sh",
+            "bootstrap_src": "pearos/bootstrap.sh",
             "timeout": 60
           }
         ]

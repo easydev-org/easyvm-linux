@@ -1,8 +1,8 @@
-name: popos
+name: popos-seed
 
 # popos, AS A CHAIN OF JOBS THAT DEPEND ON EACH OTHER.
 #
-# See ubuntu-ssh.yml for the reasoning; this file is the same shape with one name changed.
+# See ubuntu-seed.yml for the reasoning; this file is the same shape with one name changed.
 #
 # `stage-python.yml` (two containers: the daemon in `services:`, the steps in easyvm-client).
 on:
@@ -16,7 +16,7 @@ on:
         default: "linux-popos"
 
 concurrency:
-  group: popos-ssh
+  group: popos-seed
   cancel-in-progress: true
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
     with:
       daemon_image_tag: 2a781d8
       client_image_tag: v0.0.5-raw
-      group: popos-ssh
+      group: popos-seed
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
       password: admin1
