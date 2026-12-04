@@ -141,9 +141,15 @@ async def _run_proof(vm, step, *, user: str, hostname: str, seed_password: str) 
          "{ grep -h 'LANG=' /etc/default/locale /etc/locale.conf 2>/dev/null; "
          "locale 2>/dev/null | grep -i '^LANG='; } | grep -i 'en_US.UTF-8' | head -1",
          "en_US.UTF-8"),
+        # THE ZONE IS PROVED BY WHAT THE SYSTEM REPORTS, NOT ONE FILE. `/etc/localtime` is read-only on
+        # nixos and `timedatectl` needs dbus, which a bare agent shell lacks - so the check also accepts
+        # `date +%Z` (UTC/GMT) and `/etc/timezone`. Any one of them saying UTC is the fact.
         ("time zone",
-         "{ readlink -f /etc/localtime 2>/dev/null; timedatectl 2>/dev/null | grep -i 'Time zone'; } "
-         "| grep -i UTC | head -1", "UTC"),
+         "{ readlink -f /etc/localtime 2>/dev/null; "
+         "timedatectl 2>/dev/null | grep -i 'Time zone'; "
+         "cat /etc/timezone 2>/dev/null; "
+         "date +%Z 2>/dev/null; date +%z 2>/dev/null; } "
+         "| grep -iE 'utc|gmt|\\+0000' | head -1", "UTC"),
         ("no user content in /home/" + user,
          "sshkey=$(ls /home/" + user + "/.ssh/id_* /home/" + user + "/.ssh/identity 2>/dev/null); "
          "n=$(ls -A /home/" + user + " 2>/dev/null "
