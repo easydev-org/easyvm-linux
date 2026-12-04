@@ -693,15 +693,11 @@ AGENT_URL="__AGENT_URL__"          # e.g. http://172.30.0.1:8080/shared/easyvm-a
 AGENT_HOST="__AGENT_HOST__"        # e.g. 172.30.0.1:47590 (the daemon's bridge listener)
 if [ -n "$AGENT_URL" ]; then
     if command -v systemctl >/dev/null 2>&1; then
-        # THE BINARY PATH: /usr/local/bin is writable on every normal distro, but NIXOS mounts much of
-        # / read-only and /usr/local may not exist/writable - use /var/lib (writable on nixos) there.
-        if [ "$FAMILY" = "none" ]; then
-            AGENT_BIN=/var/lib/easyvm-agent/easyvm-agent
-            mkdir -p /var/lib/easyvm-agent
-        else
-            AGENT_BIN=/usr/local/bin/easyvm-agent
-            mkdir -p /usr/local/bin
-        fi
+        # /usr/local/bin IS WRITABLE ON NIXOS TOO (proved by run 47287360256, which reached READY with the
+        # binary there). /var/lib was an unproven guess that regressed it, so the path is /usr/local/bin
+        # on every family.
+        AGENT_BIN=/usr/local/bin/easyvm-agent
+        mkdir -p /usr/local/bin
         if curl -fsS -o "$AGENT_BIN" "$AGENT_URL" 2>/dev/null \
            || wget -qO "$AGENT_BIN" "$AGENT_URL" 2>/dev/null; then
             chmod 0755 "$AGENT_BIN"
