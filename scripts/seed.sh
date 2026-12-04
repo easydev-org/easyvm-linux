@@ -693,10 +693,18 @@ AGENT_URL="__AGENT_URL__"          # e.g. http://172.30.0.1:8080/shared/easyvm-a
 AGENT_HOST="__AGENT_HOST__"        # e.g. 172.30.0.1:47590 (the daemon's bridge listener)
 if [ -n "$AGENT_URL" ]; then
     if command -v systemctl >/dev/null 2>&1; then
-        mkdir -p /usr/local/bin
-        if curl -fsS -o /usr/local/bin/easyvm-agent "$AGENT_URL" 2>/dev/null \
-           || wget -qO /usr/local/bin/easyvm-agent "$AGENT_URL" 2>/dev/null; then
-            chmod 0755 /usr/local/bin/easyvm-agent
+        # THE BINARY PATH: /usr/local/bin is writable on every normal distro, but NIXOS mounts much of
+        # / read-only and /usr/local may not exist/writable - use /var/lib (writable on nixos) there.
+        if [ "$FAMILY" = "none" ]; then
+            AGENT_BIN=/var/lib/easyvm-agent/easyvm-agent
+            mkdir -p /var/lib/easyvm-agent
+        else
+            AGENT_BIN=/usr/local/bin/easyvm-agent
+            mkdir -p /usr/local/bin
+        fi
+        if curl -fsS -o "$AGENT_BIN" "$AGENT_URL" 2>/dev/null \
+           || wget -qO "$AGENT_BIN" "$AGENT_URL" 2>/dev/null; then
+            chmod 0755 "$AGENT_BIN"
             if [ "$FAMILY" = "none" ]; then
                 # NIXOS: only the BINARY is placed here. /etc/systemd/system is nix-managed and read-only,
                 # so the service is NOT written as a unit file; section 8b starts the agent detached
@@ -711,7 +719,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/easyvm-agent -connect ${AGENT_HOST}
+ExecStart=${AGENT_BIN} -connect ${AGENT_HOST}
 Restart=always
 RestartSec=2
 
@@ -783,7 +791,7 @@ if [ "$FAMILY" = "none" ]; then
     say "nixos: addresses: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
     systemctl stop easyvm-agent.service >/dev/null 2>&1
     systemctl reset-failed easyvm-agent.service >/dev/null 2>&1
-    setsid /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" </dev/null >/tmp/easyvm-agent-run.log 2>&1 &
+    setsid "$AGENT_BIN" -connect "$AGENT_HOST" </dev/null >/tmp/easyvm-agent-run.log 2>&1 &
     say "nixos: agent started detached; pids=$(pgrep -f 'easyvm-agent -connect' | tr '\n' ' ')"
     set -e
 fi
