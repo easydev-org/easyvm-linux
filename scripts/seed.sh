@@ -789,9 +789,22 @@ if [ "$FAMILY" = "none" ]; then
     done
     # THE NETWORK IS ALREADY UP (this script was fetched over it). Confirm the bridge route, then start
     # the agent detached so the oneshot pipe closes and the stage sees the READY marker.
+    # PERFORM A REAL DHCP RENEW, NOT JUST A WAIT. MEASURED: some nixos boots come up with the NIC down
+    # or with no lease to the bridge, and the agent then retries forever against an unreachable host.
+    # Bring every non-lo interface up and run a DHCP client if one exists, then wait up to ~60s for a
+    # 172.30.x address. This is what makes the reverse channel reachable on the boot that does not
+    # auto-lease.
+    for ifc in $(ls /sys/class/net 2>/dev/null | grep -v '^lo$'); do
+        ip link set "$ifc" up >/dev/null 2>&1 || true
+    done
+    for dhcpc in "systemctl restart systemd-networkd" "systemctl restart NetworkManager" \
+                 "dhclient -1 -q" "udhcpc -q -n -t 3"; do
+        $dhcpc >/dev/null 2>&1 || true
+    done
     _net=0
-    while [ "$_net" -lt 15 ]; do
+    while [ "$_net" -lt 60 ]; do
         ip -4 -o addr show 2>/dev/null | grep -q '172\.30\.' && break
+        [ $((_net % 5)) -eq 0 ] && { for dhcpc in "dhclient -1 -q" "udhcpc -q -n -t 3"; do $dhcpc >/dev/null 2>&1 || true; done; }
         _net=$((_net+1)); sleep 1
     done
     say "nixos: addresses: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
