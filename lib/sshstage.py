@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
-import shlex
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -126,7 +125,11 @@ async def _run_proof(vm, step, *, user: str, hostname: str, seed_password: str) 
     """Ask the guest, over the agent, for every fact the disk promises. sshd is one of them."""
 
     async def sh(command: str, timeout: float = 60.0) -> tuple[bool, str]:
-        r = await _agent_exec(vm, "sh -c " + shlex.quote(command), timeout=timeout)
+        # THE AGENT ALREADY RUNS `shell` THROUGH `/bin/sh -c` (see the agent's defaultShell). Wrapping
+        # again as `sh -c '<cmd>'` fails on nixos, where `/bin/sh` exists but the bare `sh` is not on
+        # the agent's PATH -> "/bin/sh: line 1: sh: command not found". So hand the agent the command
+        # AS-IS; it is one shell line either way.
+        r = await _agent_exec(vm, command, timeout=timeout)
         return r.ok, (r.output or "").strip()
 
     # expected is a str to require, or None for a diagnostic (logged, not asserted)
