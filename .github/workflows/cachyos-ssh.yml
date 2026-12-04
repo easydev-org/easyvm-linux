@@ -26,10 +26,10 @@ permissions:
 
 jobs:
   ssh-python:
-    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
     secrets: inherit
     with:
-      daemon_image_tag: v0.0.5-rc
+      daemon_image_tag: 2a781d8
       client_image_tag: v0.0.5-raw
       group: cachyos-ssh
       disks_repository: ${{ inputs.disks_repository }}

@@ -701,6 +701,13 @@ if [ -n "$AGENT_URL" ]; then
         if curl -fsS -o /usr/local/bin/easyvm-agent "$AGENT_URL" 2>/dev/null \
            || wget -qO /usr/local/bin/easyvm-agent "$AGENT_URL" 2>/dev/null; then
             chmod 0755 /usr/local/bin/easyvm-agent
+            if [ "$FAMILY" = "none" ]; then
+                # NIXOS MANAGES /etc/systemd/system: a hand-written unit there is wiped by the next
+                # `nixos-rebuild`. The AGENT SERVICE is declared in the replacement configuration.nix
+                # (downloaded and rebuilt in the nixos branch below), so here only the BINARY is put in
+                # place; the service comes from nix, which is why it survives a rebuild.
+                say "nixos: easyvm-agent binary in place; the service is declared in configuration.nix"
+            else
             cat > /etc/systemd/system/easyvm-agent.service <<UNIT
 [Unit]
 Description=easyvm-agent - reverse control channel (dials the host at boot)
@@ -719,6 +726,7 @@ UNIT
             systemctl daemon-reload >/dev/null 2>&1 || true
             systemctl enable --now easyvm-agent.service >/dev/null 2>&1 || true
             say "guest agent: easyvm-agent -> ${AGENT_HOST} ($(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown))"
+            fi
         else
             say "WARNING: could not fetch easyvm-agent from $AGENT_URL"
         fi
@@ -727,6 +735,63 @@ UNIT
     fi
 else
     say "no easyvm-agent URL baked in; skipping the agent channel"
+fi
+
+# = 8b  NIXOS: DOWNLOAD THE CONFIGURATION AND REBUILD (THE AGENT SERVICE LIVES THERE) =====
+#
+# nixos is declarative: there is no `apt install`, and /etc/systemd/system is managed by nix, so the
+# agent unit cannot be hand-written (section 8 only places the BINARY). The SERVICE is declared in the
+# replacement configuration.nix, and `nixos-rebuild switch` is what applies it - and also disables
+# sshd and qemu-guest-agent. So on nixos the rebuild IS the rest of the configuration.
+NIXOS_REBUILD=""
+for cand in /run/current-system/sw/bin/nixos-rebuild /nix/var/nix/profiles/default/bin/nixos-rebuild; do
+    [ -x "$cand" ] && NIXOS_REBUILD="$cand" && break
+done
+[ -n "$NIXOS_REBUILD" ] || { command -v nixos-rebuild >/dev/null 2>&1 && NIXOS_REBUILD=$(command -v nixos-rebuild); }
+if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ] && [ -f /etc/nixos/configuration.nix ]; then
+    say "nixos: replacing configuration.nix from the share and rebuilding (agent service + no sshd)"
+    CONF=/etc/nixos/configuration.nix
+    if [ ! -f /etc/nixos/configuration.base.nix ]; then
+        cp -f "$CONF" /etc/nixos/configuration.base.nix 2>/dev/null || true
+    fi
+    _cfg_tmp=/tmp/easyvm-configuration.nix
+    rm -f "$_cfg_tmp"
+    _ci=0
+    while [ "$_ci" -lt 30 ]; do
+        if curl -fsS -o "$_cfg_tmp" "http://172.30.0.1:8080/shared/zorin-configuration.nix" 2>/dev/null && [ -s "$_cfg_tmp" ]; then break; fi
+        _ci=$((_ci+1)); sleep 2
+    done
+    if [ -s "$_cfg_tmp" ]; then
+        cp -f "$_cfg_tmp" "$CONF"
+        say "nixos: configuration.nix REPLACED from share ($(wc -l <"$_cfg_tmp") lines)"
+    else
+        say "nixos: could not download the configuration from http://172.30.0.1:8080/shared/zorin-configuration.nix; keeping the base file"
+    fi
+    export PATH="/run/current-system/sw/bin:$PATH"
+    # THE REBUILD NEEDS THE NETWORK: force the resolver to the bridge and prove a name resolves.
+    rm -f /etc/resolv.conf 2>/dev/null || true
+    printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
+    if getent hosts cache.nixos.org >/dev/null 2>&1; then
+        say "nixos: DNS resolves external names before rebuild"
+    else
+        say "nixos: WARNING DNS does not resolve; rebuild may fail to fetch nixpkgs"
+    fi
+    if command -v nix-channel >/dev/null 2>&1; then
+        _ch=0
+        while [ "$_ch" -lt 3 ]; do
+            if nix-channel --update >>/tmp/easyvm-seed.log 2>&1; then say "nixos: nix-channel --update ok"; break; fi
+            _ch=$((_ch+1)); say "nixos: nix-channel --update failed (attempt $_ch); retrying"; sleep 5
+        done
+    fi
+    _chdir=/nix/var/nix/profiles/per-user/root/channels/nixos
+    [ -d "$_chdir" ] || _chdir=/nix/var/nix/profiles/per-user/root/channels
+    export NIX_PATH="nixpkgs=$_chdir:nixos-config=/etc/nixos/configuration.nix${NIX_PATH:+:$NIX_PATH}"
+    if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
+        say "nixos: nixos-rebuild switch succeeded (agent service + sshd/qga disabled)"
+    else
+        say "nixos: nixos-rebuild switch FAILED; last lines follow:"
+        tail -25 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
+    fi
 fi
 
 # = 9  NAME, ZONE, LOCALE =======================================================

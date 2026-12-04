@@ -15,9 +15,9 @@
 # SAME values the rest of the bootstrap uses, so this file never carries a stale address.
 #
 # The options declared here are exactly the ones the ssh proof checks, plus what makes the guest
-# reachable: hostname, the bridge resolver, time zone, locale, us keyboard, sshd (a plain listening
-# daemon, not socket-activated), the firewall open (a test guest on the daemon's own bridge), password
-# sudo for the wheel group, and the qemu guest agent.
+# reachable: hostname, the bridge resolver, time zone, locale, us keyboard, the firewall open (a test
+# guest on the daemon's own bridge), passwordless sudo for wheel, and the easyvm-agent service that is
+# the ONLY control channel (no sshd, no qemu-guest-agent).
 { config, pkgs, lib, ... }:
 
 {
@@ -42,5 +42,24 @@
   networking.firewall.enable = lib.mkForce false;
 
   security.sudo.wheelNeedsPassword = false;
-  services.qemuGuest.enable = true;
+
+  # = THE ONLY CONTROL CHANNEL: easyvm-agent DIALS OUT TO THE DAEMON ==================
+  # The binary is fetched by the bootstrap to /usr/local/bin/easyvm-agent (a static Linux build) and
+  # dials the daemon's bridge listener. Declaring the SERVICE here (not just writing a unit file) is
+  # what makes it survive `nixos-rebuild` and start at boot: on nixos /etc/systemd/system is managed by
+  # nix, so a hand-written unit there would be wiped. `Restart=always` keeps the reverse channel up.
+  #
+  # NO qemu-guest-agent (services.qemuGuest) AND NO sshd: the agent is the whole channel.
+  systemd.services.easyvm-agent = {
+    description = "easyvm-agent - reverse control channel (dials the host at boot)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "simple";
+      ExecStart = "/usr/local/bin/easyvm-agent -connect __AGENT_HOST__";
+      Restart = "always";
+      RestartSec = 2;
+    };
+  };
 }
