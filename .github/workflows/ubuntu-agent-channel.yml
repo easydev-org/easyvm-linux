@@ -25,7 +25,7 @@ on:
         default: "linux-ubuntu"
       daemon_tag:
         description: "the daemon image tag carrying the reverse-agent channel"
-        default: "45be4b4"
+        default: "2a781d8"
 
 concurrency:
   group: ubuntu-agent-channel
