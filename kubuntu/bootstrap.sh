@@ -800,12 +800,36 @@ if [ "$FAMILY" = "none" ]; then
     else
         say "nixos: WARNING could not download configuration.nix; keeping the base file"
     fi
-    # THE REBUILD NEEDS THE NETWORK: force the bridge resolver (the base already fetched this script).
+    # THE REBUILD NEEDS THE NETWORK. nixos /etc/resolv.conf is a symlink into systemd-resolved's stub
+    # (127.0.0.53), which cannot resolve external names - so `nix-channel --update` and the rebuild's
+    # nixpkgs fetch FAIL (and the rebuild then runs past the budget with no progress). THIS EXACT BLOCK
+    # is what the successful adaecda run did and I had dropped: (a) tell resolved to use the bridge,
+    # (b) replace the symlink with a REAL resolv.conf, (c) PROVE a name resolves, (d) refresh the
+    # nixpkgs channel WITH RETRY and log success/failure.
     export PATH="/run/current-system/sw/bin:$PATH"
-    rm -f /etc/resolv.conf 2>/dev/null; printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
-    if getent hosts cache.nixos.org >/dev/null 2>&1; then say "nixos: DNS resolves before rebuild"
-    else say "nixos: WARNING DNS does not resolve; rebuild may fail to fetch nixpkgs"; fi
-    command -v nix-channel >/dev/null 2>&1 && nix-channel --update >>/tmp/easyvm-seed.log 2>&1 || true
+    if [ -L /etc/resolv.conf ] || [ -d /etc/systemd ]; then
+        mkdir -p /etc/systemd/resolved.conf.d
+        printf '[Resolve]\nDNS=%s\nFallbackDNS=\n' "$BRIDGE_DNS" \
+            >/etc/systemd/resolved.conf.d/99-easyvm.conf 2>/dev/null || true
+        systemctl restart systemd-resolved >/dev/null 2>&1 || true
+    fi
+    rm -f /etc/resolv.conf 2>/dev/null || true
+    printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null || true
+    say "nixos: resolver before rebuild: $(tr '\n' ' ' </etc/resolv.conf 2>/dev/null)"
+    if getent hosts cache.nixos.org >/dev/null 2>&1 || nslookup cache.nixos.org >/dev/null 2>&1; then
+        say "nixos: DNS resolves external names before rebuild"
+    else
+        say "nixos: WARNING DNS does not resolve external names; rebuild will likely fail to fetch nixpkgs"
+    fi
+    if command -v nix-channel >/dev/null 2>&1; then
+        _ch=0
+        while [ "$_ch" -lt 3 ]; do
+            if nix-channel --update >>/tmp/easyvm-seed.log 2>&1; then
+                say "nixos: nix-channel --update succeeded"; break
+            fi
+            _ch=$((_ch+1)); say "nixos: nix-channel --update failed (attempt $_ch); retrying"; sleep 5
+        done
+    fi
     _chdir=/nix/var/nix/profiles/per-user/root/channels/nixos
     [ -d "$_chdir" ] || _chdir=/nix/var/nix/profiles/per-user/root/channels
     export NIX_PATH="nixpkgs=$_chdir:nixos-config=/etc/nixos/configuration.nix${NIX_PATH:+:$NIX_PATH}"
