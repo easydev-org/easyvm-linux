@@ -784,15 +784,14 @@ fi
 if [ "$FAMILY" = "none" ]; then
     set +e
     say "nixos: runtime config (no rebuild), then start the agent"
-    # HOSTNAME, PROVEN: nixos may need a moment for dbus; set it and read it back, retrying.
-    _hn=0
-    while [ "$_hn" -lt 10 ]; do
-        hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1 || true
-        hostname "$TARGET_HOST" >/dev/null 2>&1 || true
-        [ "$(hostname 2>/dev/null)" = "$TARGET_HOST" ] && break
-        _hn=$((_hn+1)); sleep 1
-    done
-    say "nixos: hostname now $(hostname 2>/dev/null)"
+    # HOSTNAME WITHOUT A TOOL. nixos may not ship the `hostname` binary in its system profile, and
+    # `hostnamectl` needs dbus (absent in the oneshot's shell). The kernel name is writable directly by
+    # root with no binary and no dbus: /proc/sys/kernel/hostname. This is the running name the proof
+    # reads (`hostname`/gethostname), independent of /etc (read-only on nixos).
+    printf '%s' "$TARGET_HOST" >/proc/sys/kernel/hostname 2>/dev/null || true
+    # ALSO try the tools if present, for the file form (best-effort).
+    hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1 || true
+    say "nixos: kernel hostname now $(cat /proc/sys/kernel/hostname 2>/dev/null)"
     # THE ZONE: nixos defaults to the base config's zone (America/Los_Angeles). timedatectl talks to
     # systemd (works at runtime without /etc); retry once it may lose an early dbus race, and write the
     # file forms best-effort. The PROOF accepts utc/gmt from timedatectl OR date, so this just has to
