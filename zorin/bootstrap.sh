@@ -823,8 +823,22 @@ if [ "$FAMILY" = "none" ] && [ -n "$NIXOS_REBUILD" ] && [ -f /etc/nixos/configur
     # it dialing.
     systemctl daemon-reload >/dev/null 2>&1 || true
     # THE REBUILD RE-APPLIES NETWORKING; nudge it so the bridge route is back BEFORE the agent dials.
-    systemctl restart systemd-networkd >/dev/null 2>&1 || systemctl restart networking >/dev/null 2>&1 || true
-    sleep 3
+    # THE REBUILD SWITCHES TO A NEW SYSTEM GENERATION, which re-activates networking and can DROP the
+    # DHCP lease to the bridge (the guest fetched this script over 172.30.0.1 fine, so the network was
+    # there BEFORE the rebuild). Re-apply it and WAIT for a 172.30.x address before the agent dials -
+    # dialing 172.30.0.1 with no route is a connect that can only time out.
+    for svc in systemd-networkd NetworkManager networking; do
+        systemctl restart "$svc" >/dev/null 2>&1 && break
+    done
+    # Some nixos images run no network daemon for the NIC; nudge it directly if `ip` has no 172.30 addr.
+    _net=0
+    while [ "$_net" -lt 20 ]; do
+        ip -4 -o addr show 2>/dev/null | grep -q '172\.30\.' && break
+        _dev=$(ip -4 -o route show default 2>/dev/null | awk '{print $5; exit}' 2>/dev/null || true)
+        [ -n "$_dev" ] && ip link set up "$_dev" >/dev/null 2>&1 || true
+        _net=$((_net+1)); sleep 1
+    done
+    say "nixos: addresses after rebuild: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
     systemctl start easyvm-agent.service >/dev/null 2>&1 || systemctl restart easyvm-agent.service >/dev/null 2>&1 || true
     say "nixos: agent start requested; state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
 fi
