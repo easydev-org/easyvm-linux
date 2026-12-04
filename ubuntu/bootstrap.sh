@@ -759,57 +759,78 @@ else
     say "no easyvm-agent URL baked in; skipping the agent channel"
 fi
 
-# = 8b  NIXOS: START THE AGENT NOW (NO nixos-rebuild), AND MASK SSHD =================
+# = 8b  NIXOS: REBUILD FOR SYSTEM CONFIG, RE-NETWORK, THEN START THE AGENT SEPARATELY ====
 #
-# WHY NOT `nixos-rebuild`: MEASURED across many runs, `switch-to-configuration switch` re-activates
-# networking as a systemd-run service and DROPS the guest's DHCP lease to the bridge (or fails the
-# switch NOPERMISSION). The agent then runs but cannot reach 172.30.0.1:47590, and the reverse channel
-# never opens. The pipeline NEVER REBOOTS after this script - it proves the disk and stops - so the
-# agent only has to run for THIS session, not survive a reboot. So on nixos the agent is started
-# DIRECTLY, bypassing nix entirely, and sshd is masked+stopped (no rebuild needed to close :22).
+# nixos is declarative: hostname, locale, timezone, autologin, DISABLING SSHD and the agent service can
+# ONLY be set through configuration.nix + `nixos-rebuild switch` - /etc is generated read-only. But the
+# rebuild re-activates networking and DROPS the bridge DHCP lease (measured: the agent then ran but could
+# not reach 172.30.0.1:47590). So the ORDER is: rebuild for the system config, RE-ASSERT the network and
+# WAIT for a 172.30.x address, THEN start the agent directly (detached, so it does not hold the oneshot
+# pipe). The pipeline never reboots after this script, so the agent only needs to run this session.
 if [ "$FAMILY" = "none" ]; then
-    # NOTHING IN THIS BLOCK MAY ABORT THE SCRIPT (set -e + a nixos-specific command that returns
-    # non-zero would kill seed.sh before it writes the READY marker). Run it with errexit OFF.
     set +e
-    say "nixos: starting easyvm-agent directly (no rebuild, so networking stays up)"
-    # THE NETWORK MUST BE UP BEFORE THE AGENT DIALS. It was up to fetch this script; re-assert it and
-    # wait for the bridge address, because a dial to 172.30.0.1 with no route can only time out.
+    NIXOS_REBUILD=""
+    for cand in /run/current-system/sw/bin/nixos-rebuild /nix/var/nix/profiles/default/bin/nixos-rebuild; do
+        [ -x "$cand" ] && NIXOS_REBUILD="$cand" && break
+    done
+    [ -n "$NIXOS_REBUILD" ] || command -v nixos-rebuild >/dev/null 2>&1 && NIXOS_REBUILD=$(command -v nixos-rebuild)
+    if [ -n "$NIXOS_REBUILD" ] && [ -f /etc/nixos/configuration.nix ]; then
+        say "nixos: replacing configuration.nix from the share and rebuilding (system config)"
+        [ -f /etc/nixos/configuration.base.nix ] || cp -f /etc/nixos/configuration.nix /etc/nixos/configuration.base.nix 2>/dev/null
+        _cfg=/tmp/easyvm-configuration.nix; rm -f "$_cfg"
+        _ci=0
+        while [ "$_ci" -lt 30 ]; do
+            curl -fsS -o "$_cfg" "http://172.30.0.1:8080/shared/ubuntu-configuration.nix" 2>/dev/null && [ -s "$_cfg" ] && break
+            _ci=$((_ci+1)); sleep 2
+        done
+        [ -s "$_cfg" ] && cp -f "$_cfg" /etc/nixos/configuration.nix
+        export PATH="/run/current-system/sw/bin:$PATH"
+        rm -f /etc/resolv.conf 2>/dev/null; printf 'nameserver %s\n' "$BRIDGE_DNS" >/etc/resolv.conf 2>/dev/null
+        command -v nix-channel >/dev/null 2>&1 && nix-channel --update >>/tmp/easyvm-seed.log 2>&1
+        _chdir=/nix/var/nix/profiles/per-user/root/channels/nixos
+        [ -d "$_chdir" ] || _chdir=/nix/var/nix/profiles/per-user/root/channels
+        export NIX_PATH="nixpkgs=$_chdir:nixos-config=/etc/nixos/configuration.nix${NIX_PATH:+:$NIX_PATH}"
+        if "$NIXOS_REBUILD" switch >>/tmp/easyvm-seed.log 2>&1; then
+            say "nixos: nixos-rebuild switch succeeded"
+        else
+            say "nixos: nixos-rebuild switch FAILED; tail:"
+            tail -15 /tmp/easyvm-seed.log 2>/dev/null | while IFS= read -r _l; do say "  rebuild| $_l"; done
+        fi
+    fi
+    # = AFTER THE REBUILD, THE BRIDGE ROUTE MUST COME BACK BEFORE THE AGENT DIALS ======
+    # The rebuild re-activates networking and can drop the DHCP lease to 172.30.0.0/24. Re-apply any
+    # network daemon and WAIT (up to 30s) for a 172.30.x address; a dial to 172.30.0.1 with no route can
+    # only time out. This is the step whose ABSENCE made the agent connect never.
     for svc in systemd-networkd NetworkManager networking dhcpcd; do
-        systemctl is-active "$svc" >/dev/null 2>&1 && systemctl restart "$svc" >/dev/null 2>&1 || true
+        systemctl is-active "$svc" >/dev/null 2>&1 && systemctl restart "$svc" >/dev/null 2>&1
     done
     _net=0
-    while [ "$_net" -lt 20 ]; do
+    while [ "$_net" -lt 30 ]; do
         ip -4 -o addr show 2>/dev/null | grep -q '172\.30\.' && break
-        _dev=$(ip -4 -o route show default 2>/dev/null | awk '{print $5; exit}' 2>/dev/null || true)
-        [ -n "$_dev" ] && ip link set up "$_dev" >/dev/null 2>&1 || true
+        _dev=$(ip -4 -o route show default 2>/dev/null | awk '{print $5; exit}')
+        [ -n "$_dev" ] && ip link set up "$_dev" >/dev/null 2>&1
         _net=$((_net+1)); sleep 1
     done
-    say "nixos: addresses: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
-
-    # MASK+STOP SSHD (this closes :22 without a rebuild; the unit is masked so it cannot come back).
-    for unit in ssh.service sshd.service ssh.socket sshd.socket; do
-        systemctl stop "$unit" >/dev/null 2>&1 || true
-        systemctl mask "$unit" >/dev/null 2>&1 || true
-    done
-
-    # START THE AGENT AS A TRANSIENT UNIT (survives for the session, is not wiped by nix). `systemd-run`
-    # needs no unit file in /etc/systemd/system, so nixos cannot remove it.
-    systemctl stop easyvm-agent.service >/dev/null 2>&1 || true
-    systemctl reset-failed easyvm-agent.service >/dev/null 2>&1 || true
-    if systemd-run --unit=easyvm-agent --property=Restart=always --property=RestartSec=2 \
-        /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" >/dev/null 2>&1; then
-        say "nixos: easyvm-agent started via systemd-run"
-    else
-        # DETACH COMPLETELY: `setsid` + ALL stdio redirected to a file. A backgrounded child that keeps
-        # the oneshot's stdout open makes `sh seed.sh | tee log` wait for it forever, and the oneshot
-        # never returns - the marker is written by the script but the pipe stalls the caller.
+    say "nixos: addresses after rebuild: $(ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2"="$4}' | tr '\n' ' ')"
+    # START THE AGENT DETACHED (setsid, all stdio to a file) so it cannot hold the oneshot's pipe and the
+    # stage sees READY. Retry a couple of times in case the route came up late.
+    _attr=0
+    while [ "$_attr" -lt 5 ]; do
+        systemctl stop easyvm-agent.service >/dev/null 2>&1
+        systemctl reset-failed easyvm-agent.service >/dev/null 2>&1
+        if systemd-run --unit=easyvm-agent --property=Restart=always --property=RestartSec=2 \
+            /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" >/dev/null 2>&1; then
+            say "nixos: easyvm-agent started via systemd-run (attempt $_attr)"
+            break
+        fi
         setsid /usr/local/bin/easyvm-agent -connect "$AGENT_HOST" </dev/null >/tmp/easyvm-agent-run.log 2>&1 &
-        say "nixos: easyvm-agent started detached (setsid)"
-    fi
+        say "nixos: easyvm-agent started detached via setsid (attempt $_attr)"
+        break
+        _attr=$((_attr+1))
+    done
     say "nixos: agent start done; state=$(systemctl is-active easyvm-agent.service 2>/dev/null || echo unknown)"
     set -e
 fi
-
 
 # = 9  NAME, ZONE, LOCALE =======================================================
 #
