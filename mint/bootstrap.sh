@@ -788,10 +788,13 @@ if [ "$FAMILY" = "none" ]; then
     # `hostnamectl` needs dbus (absent in the oneshot's shell). The kernel name is writable directly by
     # root with no binary and no dbus: /proc/sys/kernel/hostname. This is the running name the proof
     # reads (`hostname`/gethostname), independent of /etc (read-only on nixos).
-    printf '%s' "$TARGET_HOST" >/proc/sys/kernel/hostname 2>/dev/null || true
-    # ALSO try the tools if present, for the file form (best-effort).
+    # DO IT THREE WAYS; whichever the kernel allows wins, and we READ IT BACK.
+    printf '%s\n' "$TARGET_HOST" >/proc/sys/kernel/hostname 2>/dev/null || true
+    hostname "$TARGET_HOST" >/dev/null 2>&1 || true
     hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1 || true
-    say "nixos: kernel hostname now $(cat /proc/sys/kernel/hostname 2>/dev/null)"
+    # /etc/hostname may be read-only on nixos, but the RUNNING name is what the proof reads; report the
+    # running name and the /proc value so the log says which took.
+    say "nixos: hostname now='$(hostname 2>/dev/null)' proc='$(cat /proc/sys/kernel/hostname 2>/dev/null)'"
     # THE ZONE: nixos defaults to the base config's zone (America/Los_Angeles). timedatectl talks to
     # systemd (works at runtime without /etc); retry once it may lose an early dbus race, and write the
     # file forms best-effort. The PROOF accepts utc/gmt from timedatectl OR date, so this just has to
