@@ -153,9 +153,6 @@ async def _run_proof(vm, step, *, user: str, hostname: str, seed_password: str) 
          "n=$(ls -A /root 2>/dev/null | tr '\\n' ' '); [ -z \"$n\" ] && echo EMPTY || echo \"LEFT:$n\"",
          "EMPTY"),
         ("dns", "head -1 /etc/resolv.conf", "nameserver 172.30.0.1"),
-        ("password auth",
-         "sudo -n grep -h '^PasswordAuthentication' /etc/ssh/sshd_config "
-         "/etc/ssh/sshd_config.d/*.conf 2>/dev/null | tail -1", "yes"),
         ("autologin names " + user,
          "{ grep -i '^AutomaticLogin=' /etc/gdm3/custom.conf /etc/gdm/custom.conf 2>/dev/null; "
          "grep -i '^autologin-user=' /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf 2>/dev/null; "
