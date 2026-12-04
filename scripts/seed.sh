@@ -95,6 +95,12 @@ elif command -v apk >/dev/null 2>&1; then
 else
     FAMILY=none
 fi
+# NIXOS KEEPS EVERY TOOL UNDER /run/current-system/sw/bin; a minimal PATH finds none of them. Put it on
+# PATH once, so hostnamectl/hostname/awk/... all resolve for the rest of the script (and the agent unit
+# gets the same PATH when it is started).
+if [ "$FAMILY" = "none" ]; then
+    PATH="/run/current-system/sw/bin:$PATH"; export PATH
+fi
 say "distro=$DISTRO_ID like=${DISTRO_LIKE:-none} family=$FAMILY host=$TARGET_HOST user=$TARGET_USER"
 
 # = 1c  DNS FIRST, BECAUSE `apt-get update` IS THE NEXT THING AND IT RESOLVES NAMES ====
@@ -768,8 +774,15 @@ fi
 if [ "$FAMILY" = "none" ]; then
     set +e
     say "nixos: runtime config (no rebuild), then start the agent"
-    hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1
-    hostname "$TARGET_HOST" >/dev/null 2>&1
+    # HOSTNAME, PROVEN: nixos may need a moment for dbus; set it and read it back, retrying.
+    _hn=0
+    while [ "$_hn" -lt 10 ]; do
+        hostnamectl set-hostname "$TARGET_HOST" >/dev/null 2>&1 || true
+        hostname "$TARGET_HOST" >/dev/null 2>&1 || true
+        [ "$(hostname 2>/dev/null)" = "$TARGET_HOST" ] && break
+        _hn=$((_hn+1)); sleep 1
+    done
+    say "nixos: hostname now $(hostname 2>/dev/null)"
     # THE ZONE: nixos defaults to the base config's zone (America/Los_Angeles). timedatectl talks to
     # systemd (works at runtime without /etc); retry once it may lose an early dbus race, and write the
     # file forms best-effort. The PROOF accepts utc/gmt from timedatectl OR date, so this just has to
