@@ -1,0 +1,124 @@
+#!/bin/sh
+# easyvm bootstrap for debian-waydroid - SELF-CONTAINED: no arguments, everything built in.
+#
+# = WHAT THIS LEG IS ===================================================================
+#
+# A Debian 13 guest whose screen IS the Android UI: waydroid (Android in a container on the kernel)
+# inside cage (a single-app Wayland kiosk). The BASE IMAGE (`base-debian-waydroid`) already carries the
+# GENERIC kernel (which has the binder module), waydroid and cage, and the cage systemd unit. So this
+# bootstrap only does what every easyvm guest needs, plus `waydroid init`:
+#
+#   the account + its password, hostname/zone/locale, DNS, the guest agent -connect, and `waydroid init`
+#   (which downloads the ~1 GiB system+vendor image; the bridge provides the network).
+#
+# = IT RUNS AS ROOT, ONCE, AT BOOT =====================================================
+#
+# `tools/disk-config.py` writes a boot oneshot into the disk; that oneshot fetches THIS file from the
+# daemon's share and runs it as root, once. Everything here is a read-back, not an exit status.
+
+set -eu
+
+PASSWORD="vmpass"
+TARGET_USER="vmuser"
+TARGET_HOST="easyvm-waydroid"
+AGENT_URL="http://172.30.0.1:8080/shared/easyvm-agent"
+AGENT_HOST="172.30.0.1:47590"
+DNS="172.30.0.1"
+
+say() { echo "easyvm-seed: $*"; }
+
+# = DNS FIRST, BEFORE ANYTHING RESOLVES A NAME ==========================================
+# resolved is not always running this early; write a real resolv.conf (the bridge resolver) so apt and
+# `waydroid init` can reach the network. The base image has no systemd-resolved dependency here.
+mkdir -p /etc
+printf 'nameserver %s\nnameserver 1.1.1.1\n' "$DNS" > /etc/resolv.conf
+say "dns: $(head -1 /etc/resolv.conf)"
+
+# = THE SCREEN + TTY STAYS USABLE =======================================================
+set -e
+
+# = THE ACCOUNT =========================================================================
+if ! id "$TARGET_USER" >/dev/null 2>&1; then
+    useradd -m -s /bin/bash "$TARGET_USER" || true
+    say "created $TARGET_USER"
+fi
+echo "$TARGET_USER:$PASSWORD" | chpasswd || true
+# the hash is what actually authenticates; verify it is set and not empty/NP
+if grep -qE "^${TARGET_USER}:[*!]" /etc/shadow; then
+    say "WARNING: password for $TARGET_USER looks unset in /etc/shadow"
+fi
+# SUDO, AS A FILE, so the account is the human one (waydroid/cage run as root via systemd).
+printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$TARGET_USER" > /etc/sudoers.d/10-easyvm
+chmod 0440 /etc/sudoers.d/10-easyvm
+say "account $TARGET_USER ready"
+
+# = NAME, ZONE, LOCALE =================================================================
+echo "$TARGET_HOST" > /etc/hostname
+hostname "$TARGET_HOST" 2>/dev/null || true
+if ! grep -q "$TARGET_HOST" /etc/hosts; then
+    printf '127.0.1.1\t%s\n' "$TARGET_HOST" >> /etc/hosts
+fi
+ln -sf /usr/share/zoneinfo/UTC /etc/localtime 2>/dev/null || true
+echo UTC > /etc/timezone 2>/dev/null || true
+if [ -f /etc/locale.gen ]; then
+    if ! grep -qE '^en_US.UTF-8 UTF-8' /etc/locale.gen; then
+        sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen || true
+    fi
+    locale-gen >/dev/null 2>&1 || true
+fi
+say "name/zone/locale set: $(hostname 2>/dev/null || echo "$TARGET_HOST")"
+
+# = THE GUEST AGENT, OVER THE NAT-ONLY REVERSE CHANNEL ==================================
+AGENT_BIN=/usr/local/bin/easyvm-agent
+mkdir -p /usr/local/bin
+if [ -n "$AGENT_URL" ]; then
+    if curl -fsS -o "$AGENT_BIN" "$AGENT_URL" 2>/dev/null || wget -qO "$AGENT_BIN" "$AGENT_URL" 2>/dev/null; then
+        chmod 0755 "$AGENT_BIN"
+        cat > /etc/systemd/system/easyvm-agent.service <<UNIT
+[Unit]
+Description=easyvm-agent - reverse control channel (dials the host at boot)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+ExecStart=${AGENT_BIN} -connect ${AGENT_HOST}
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
+UNIT
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl enable --now easyvm-agent.service >/dev/null 2>&1 || true
+        say "guest agent -> ${AGENT_HOST}"
+    else
+        say "WARNING: could not fetch easyvm-agent from $AGENT_URL"
+    fi
+fi
+
+# = BINDER + WAYDROID ==================================================================
+# The base image already installed waydroid, cage, the generic kernel (binder module) and the cage
+# systemd unit. Here: load binder with the device names Android wants, init waydroid (downloads the
+# ~1 GiB image), and (re)start the container. The cage unit is enabled in the base image and runs on
+# tty1; it takes over once waydroid-container is up.
+if command -v modprobe >/dev/null 2>&1; then
+    modprobe binder_linux devices=binder,hwbinder,vndbinder 2>/dev/null || true
+fi
+say "binder: $(lsmod 2>/dev/null | grep -c binder_linux) loaded; device: $(ls /dev/binder* 2>/dev/null | tr '\n' ' ')"
+
+if command -v waydroid >/dev/null 2>&1; then
+    if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then
+        say "waydroid init (downloads ~1 GiB; this is the slow step)"
+        # Waydroid needs a running container service before init; start it, then init.
+        systemctl enable --now waydroid-container.service >/dev/null 2>&1 || true
+        waydroid init 2>&1 | sed 's/^/  waydroid| /' || say "WARNING: waydroid init failed (see above)"
+    else
+        say "waydroid already initialized"
+    fi
+    systemctl enable --now waydroid-container.service >/dev/null 2>&1 || true
+    say "waydroid status: $(waydroid status 2>&1 | tr '\n' ' ' | cut -c1-160)"
+fi
+
+# = THE MARKER =========================================================================
+# Written LAST, only after every required phase: the stage reads `READY <user> <host>` over the agent.
+printf 'READY %s %s\n' "$TARGET_USER" "$TARGET_HOST" > /run/easyvm-seed-done
+say "READY"
