@@ -1,0 +1,56 @@
+name: debug-console
+
+# A LIVE CONSOLE INSIDE A REAL RUNNER, WITH KVM - for driving the debian-waydroid build/boot by hand.
+#
+# This is the DEBUGGING shape the user asked for ("use control to debug; once stable it becomes an
+# ordinary action"). The job starts the `control` agent (which dials the relay and attaches a name), then
+# holds itself open with `sleep`. An operator OUTSIDE GitHub (the agent) joins the same session and runs
+# commands in this runner - which has /dev/kvm - to build the base image, boot it, and look around, all
+# without a sandbox pod and without waiting on a code push for every probe.
+#
+# MANUAL ONLY, AND THE NAME IS THE SESSION: dispatch with `name` typed each time (the control action
+# refuses any other event or an empty name). The operator joins that exact name:
+#
+#   python3 control_cli.py --url wss://relay.fenjin.org/ws --token <TOKEN> --session <name>
+#
+# Once the recipe is proven here, it is folded into debian-waydroid.yml (prepare builds the image, the
+# stage boots+proves) and this console is only used again when something breaks.
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "console name the operator joins (also the session id)"
+        required: true
+      hold_seconds:
+        description: "how long to keep the runner alive for the operator"
+        default: "3600"
+
+concurrency:
+  group: debug-console-${{ inputs.name }}
+  cancel-in-progress: false
+
+jobs:
+  console:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: the runner has KVM
+        run: |
+          set -eu
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm on this runner"; exit 1; }
+          python3 -c "import os; os.open('/dev/kvm', os.O_RDWR); print('kvm opens')"
+          nproc; free -g | head -2; df -h / | tail -1
+
+      - name: open the live control console
+        uses: easydev-org/easyactions/control@main
+        with:
+          relay-url: ${{ secrets.CONTROL_RELAY_URL }}
+          max-seconds: "4200"
+
+      - name: hold the runner for the operator
+        run: |
+          echo "console is up as '${{ inputs.name }}'; holding for ${{ inputs.hold_seconds }}s"
+          sleep ${{ inputs.hold_seconds }}

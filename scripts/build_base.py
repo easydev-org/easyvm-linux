@@ -193,7 +193,25 @@ rm -rf /var/lib/apt/lists/*
                 l.unlink()
             l.symlink_to("/usr/lib/systemd/system/%s.service" % svc)
 
-        # = 3b. THE BOOT ONESHOT (BAKED IN, SO NO DISK SURGERY IS NEEDED) ==============
+        # = 3c. NETWORKING (the cloud image relies on cloud-init to write this; we do not use it) ==
+        # WITHOUT THIS THE GUEST HAS NO IP and cannot reach the daemon share at 172.30.0.1:8080 (MEASURED:
+        # the oneshot's curl gets "Could not connect ... after 0 ms"). systemd-networkd with a DHCP
+        # match on any ethernet brings up the tap lease the daemon's dnsmasq hands out.
+        netd = tree / "etc/systemd/network"
+        netd.mkdir(parents=True, exist_ok=True)
+        (netd / "20-wired.network").write_text(
+            "[Match]\nName=en* eth*\n[Network]\nDHCP=yes\n")
+        for svc in ("systemd-networkd", "systemd-resolved"):
+            w = unitd / "multi-user.target.wants"
+            w.mkdir(parents=True, exist_ok=True)
+            l = w / (svc + ".service")
+            if l.exists() or l.is_symlink():
+                l.unlink()
+            l.symlink_to("/usr/lib/systemd/system/%s.service" % svc)
+        # A resolv.conf that resolved will manage; also a real one for the very first moments.
+        (tree / "etc/resolv.conf").write_text("nameserver 172.30.0.1\nnameserver 1.1.1.1\n")
+
+        # = 3d. THE BOOT ONESHOT (BAKED IN, SO NO DISK SURGERY IS NEEDED) ==============
         # `tools/disk-config.py` edits the disk with guestfish/fsmod AFTER the pull, and on THIS disk
         # (Debian cloud, ESP + root) that edit left the disk UNBOOTABLE (MEASURED on CI:
         # "BdsDxe: ... No bootable option or device was found"). So the oneshot is baked into the base
@@ -204,6 +222,7 @@ rm -rf /var/lib/apt/lists/*
             "#!/bin/sh\n"
             "# easyvm: fetch the leg's bootstrap from the daemon share and run it as root, once.\n"
             "set -u\n"
+            "mount -o remount,rw / 2>/dev/null || true\n"
             "URL=http://172.30.0.1:8080/shared/debian-waydroid-bootstrap.sh\n"
             "LOG=/var/log/easyvm-bootstrap.log\n"
             "MARK=/run/easyvm-seed-done\n"
@@ -274,7 +293,7 @@ rm -rf /var/lib/apt/lists/*
             "--class gnu --class os {\n"
             "    load_video\n    insmod gzio\n    insmod part_gpt\n    insmod ext2\n"
             "    search --no-floppy --fs-uuid --set=root %s\n"
-            "    linux /boot/vmlinuz-%s root=UUID=%s ro console=tty0 "
+            "    linux /boot/vmlinuz-%s root=UUID=%s rw console=tty0 "
             "console=ttyS0,115200 consoleblank=0\n"
             "    initrd /boot/initrd.img-%s\n}\n" % (fsuuid, genver, fsuuid, genver)
         )
