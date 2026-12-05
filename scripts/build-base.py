@@ -193,6 +193,48 @@ rm -rf /var/lib/apt/lists/*
                 l.unlink()
             l.symlink_to("/usr/lib/systemd/system/%s.service" % svc)
 
+        # = 3b. THE BOOT ONESHOT (BAKED IN, SO NO DISK SURGERY IS NEEDED) ==============
+        # `tools/disk-config.py` edits the disk with guestfish/fsmod AFTER the pull, and on THIS disk
+        # (Debian cloud, ESP + root) that edit left the disk UNBOOTABLE (MEASURED on CI:
+        # "BdsDxe: ... No bootable option or device was found"). So the oneshot is baked into the base
+        # image here instead: at boot it fetches the leg's bootstrap from the DAEMON SHARE and runs it as
+        # root, once. The stage publishes the bootstrap + the agent to the share BEFORE boot, so this
+        # fetches them; nothing edits the disk after it is published.
+        oneshot = (
+            "#!/bin/sh\n"
+            "# easyvm: fetch the leg's bootstrap from the daemon share and run it as root, once.\n"
+            "set -u\n"
+            "URL=http://172.30.0.1:8080/shared/debian-waydroid-bootstrap.sh\n"
+            "LOG=/var/log/easyvm-bootstrap.log\n"
+            "MARK=/run/easyvm-seed-done\n"
+            "[ -e $MARK ] && exit 0\n"
+            "# wait for the network (the bridge) up to ~3 minutes, logging everything to the serial console\n"
+            "i=0; while [ $i -lt 90 ]; do curl -fsS -o /tmp/eb.sh \"$URL\" && break; i=$((i+1)); sleep 2; done\n"
+            "if [ ! -s /tmp/eb.sh ]; then echo 'easyvm oneshot: could not fetch bootstrap' >/dev/console; exit 1; fi\n"
+            "mkdir -p /var/log; : > $LOG\n"
+            "sh /tmp/eb.sh 2>&1 | tee -a $LOG > /dev/console\n"
+            "rc=$?\n"
+            "echo \"easyvm oneshot: bootstrap exit $rc\" > /dev/console\n"
+        )
+        (tree / "usr/local/bin").mkdir(parents=True, exist_ok=True)
+        ob = tree / "usr/local/bin/easyvm-bootstrap"
+        ob.write_text(oneshot)
+        ob.chmod(0o755)
+        oneshot_unit = (
+            "[Unit]\nDescription=easyvm bootstrap from the daemon share\nAfter=network.target\n"
+            "ConditionPathExists=!/run/easyvm-seed-done\n[Service]\nType=oneshot\n"
+            "TimeoutStartSec=0\nEnvironment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+            "ExecStart=/usr/local/bin/easyvm-bootstrap\nStandardOutput=journal+console\n"
+            "StandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n"
+        )
+        (unitd / "easyvm-bootstrap.service").write_text(oneshot_unit)
+        bw = unitd / "multi-user.target.wants"
+        bw.mkdir(parents=True, exist_ok=True)
+        lb = bw / "easyvm-bootstrap.service"
+        if lb.exists() or lb.is_symlink():
+            lb.unlink()
+        lb.symlink_to("/etc/systemd/system/easyvm-bootstrap.service")
+
         # = 4. MAKE THE GENERIC KERNEL THE ONE GRUB BOOTS ==============================
         # `update-grub`/`grub-mkconfig` CANNOT run in this chroot: `grub-probe /` needs /proc and
         # /dev mounted, which this container cannot do (MEASURED: "cannot find a device for /

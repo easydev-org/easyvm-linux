@@ -62,6 +62,34 @@ async def _agent(vm, line: str, timeout: float = 120.0):
     return await vm.agent("/exec", body={"sh": line}, timeout=timeout)
 
 
+async def _publish(vm, work: pathlib.Path, step) -> None:
+    """Publish the leg's bootstrap and the static agent to the daemon share, before boot.
+
+    THE BASE IMAGE'S BAKED-IN ONESHOT FETCHES THESE AT BOOT. `put_share` writes the daemon's share; the
+    guest reads it at `http://172.30.0.1:8080/shared/<name>` (the bridge). The agent is the SAME static
+    linux/amd64 binary every Linux leg uses (no libc -> runs anywhere), downloaded here once.
+    """
+    import urllib.request
+    boot = pathlib.Path(__file__).resolve().parents[1] / "bootstrap.sh"
+    if not boot.exists():
+        raise SystemExit("no bootstrap at %s" % boot)
+    url = await vm.put_share("debian-waydroid-bootstrap.sh", boot.read_text())
+    step.note("published the bootstrap -> %s" % url)
+    agent_url = os.environ.get(
+        "agent_url",
+        "https://github.com/easydev-org/easyvm-agent/releases/download/v0.0.9/easyvm-agent-linux-amd64")
+    dst = work / "easyvm-agent"
+    if not (dst.exists() and dst.stat().st_size > 1_000_000):
+        try:
+            with urllib.request.urlopen(agent_url, timeout=120) as r:
+                body = r.read()
+        except Exception as e:  # noqa: BLE001
+            raise SystemExit("could not download the agent from %s: %s" % (agent_url, e))
+        dst.write_bytes(body)
+    await vm.put_share("easyvm-agent", dst.read_bytes())
+    step.note("published the agent (%d bytes)" % dst.stat().st_size)
+
+
 async def _wait_agent(vm, step) -> None:
     while True:
         try:
@@ -88,6 +116,11 @@ async def _run(vm, work: pathlib.Path) -> None:
     fmt = "qcow2" if magic == b"QFI\xfb" else "raw"
     out = work / os.environ.get("out", "debian-waydroid.raw")
     hostname = os.environ.get("hostname", "easyvm-waydroid")
+
+    # PUBLISH the bootstrap + the agent to the DAEMON SHARE before boot: the base image's baked-in
+    # oneshot fetches them at boot. This is the Leg's only use of the share; nothing edits the disk.
+    async with budget(BOOT_BUDGET, "publish the bootstrap and the agent to the share") as step:
+        await _publish(vm, work, step)
 
     async with budget(BOOT_BUDGET, "boot the disk") as step:
         await vm.launch(disk=str(disk),

@@ -51,10 +51,6 @@ jobs:
             "assets": {"disk.raw": "base-debian-waydroid"},
             "out": "debian-waydroid.raw",
             "publish": "debian-waydroid",
-            "bootstrap": "debian-waydroid-bootstrap.sh",
-            "bootstrap_src": "debian-waydroid/bootstrap.sh",
-            "seed_timezone": "UTC",
-            "seed_locale": "en_US.UTF-8",
             "timeout": 90
           }
         ]
