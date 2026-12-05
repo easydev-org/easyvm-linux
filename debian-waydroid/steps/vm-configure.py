@@ -290,15 +290,27 @@ async def _run(vm, work: pathlib.Path) -> None:
             raise SystemExit("the screen stayed BLANK after waiting for the Android UI "
                              "(brightness=%.1f spread=%.1f): the UI is not rendering to the DRM output"
                              % (mb0, sp0))
-        # 5b. download + install the APK INSIDE the guest. The session cage started lives in cage's
-        #     runtime dir (/run/cage); try that env first, then the default (the bootstrap's own session),
-        #     since the two can differ. Confirm the package really appears in `app list`.
+        # 5b. download + install the APK INSIDE the guest. THE SESSION `cage` STARTED LIVES IN ITS OWN
+        #     `dbus-run-session` BUS (cage.err logs 'Android with user 0 is ready'), so `waydroid` run
+        #     from a plain shell reports 'WayDroid session is stopped' even though the UI is on screen -
+        #     MEASURED. So read the session bus + runtime dir OFF THE RUNNING waydroid/cage PROCESS and
+        #     run the CLI with exactly that env; that is the same session the UI is drawing from.
         await sh("curl -fsSL -o /tmp/app.apk "
                  "https://f-droid.org/repo/org.fdroid.fdroid_1021050.apk && "
                  "ls -l /tmp/app.apk", None, timeout=180)
+        # The waydroid session-manager process (the `waydroid show-full-ui` python, whose parent is
+        # dbus-run-session) carries the bus address and XDG_RUNTIME_DIR that address the live session.
+        envprobe = await sh(
+            "for p in $(pgrep -f 'waydroid.*show-full-ui'); do "
+            "  tr '\\0' '\\n' </proc/$p/environ 2>/dev/null | "
+            "  grep -E '^(DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=' | tr '\\n' ' '; echo; done | tail -1",
+            None, timeout=30)
+        say("session env from the running waydroid: %r" % envprobe)
+        # Build a prefix that reproduces that env for the CLI (default to cage's runtime dir if absent).
+        env_prefix = envprobe.strip() + " " if envprobe.strip() else ""
         listed = ""
         installed = False
-        for envp in ("XDG_RUNTIME_DIR=/run/cage ", ""):
+        for envp in (env_prefix, "XDG_RUNTIME_DIR=/run/cage ", ""):
             r = await _agent(vm, envp + "waydroid app install /tmp/app.apk 2>&1", timeout=180)
             say("install (%s) -> %r" % (envp.strip() or "default", (r.output or "").strip()[:200]))
             listed = await sh(envp + "waydroid app list 2>&1 | grep -i org.fdroid.fdroid",
