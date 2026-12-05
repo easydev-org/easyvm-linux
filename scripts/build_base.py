@@ -69,9 +69,14 @@ Environment=XDG_RUNTIME_DIR=/run/cage
 Environment=XDG_SESSION_TYPE=wayland
 Environment=WLR_BACKENDS=drm
 Environment=WLR_LIBINPUT_NO_DEVICES=1
+# SOFTWARE RENDERING: virtio-vga in this VM has no GL/EGL, and wlroots' GL renderer then fails and cage
+# exits 1 (MEASURED: caused a restart loop). pixman is the CPU renderer and needs no GPU. If the guest
+# gains a GL-capable virtio-gpu this can be dropped.
+Environment=WLR_RENDERER=pixman
+Environment=WLR_NO_HARDWARE_CURSORS=1
 ExecStartPre=/bin/mkdir -p /run/cage
 ExecStartPre=/bin/chmod 0700 /run/cage
-ExecStart=/usr/bin/cage -- waydroid show-full-ui
+ExecStart=/bin/sh -c 'exec /usr/bin/cage -- waydroid show-full-ui 2>>/var/log/cage.err'
 Restart=always
 RestartSec=3
 StandardInput=tty
