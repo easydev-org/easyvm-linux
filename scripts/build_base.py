@@ -57,24 +57,27 @@ MODPROBE = "options binder_linux devices=binder,hwbinder,vndbinder\n"
 # the LXC session, and on seat0/tty1 which seatd/logind give it.
 CAGE_UNIT = """[Unit]
 Description=waydroid in cage (the Android UI, full screen)
-After=waydroid-container.service seatd.service
+After=waydroid-container.service seatd.service systemd-user-sessions.service
 Wants=waydroid-container.service
+# Run on tty1 as a kiosk; getty@tty1 is masked so nothing else owns the VT.
+Conflicts=getty@tty1.service
 [Service]
-# WAYLAND_DISPLAY/WLR are set by cage itself; cage needs the DRM node and seat0.
+# CAGE ON DRM, HEADLESS. virtio-vga gives /dev/dri/card0. There is no input DEVICE to libinput to find in
+# a headless VM, and cage CRASHES (status=1/HUP, a restart loop - MEASURED) if libinput fails to init, so
+# WLR_LIBINPUT_NO_DEVICES=1 lets it come up with no seat input. WLR_BACKENDS=drm pins the backend.
 Environment=XDG_RUNTIME_DIR=/run/cage
 Environment=XDG_SESSION_TYPE=wayland
+Environment=WLR_BACKENDS=drm
+Environment=WLR_LIBINPUT_NO_DEVICES=1
 ExecStartPre=/bin/mkdir -p /run/cage
 ExecStartPre=/bin/chmod 0700 /run/cage
 ExecStart=/usr/bin/cage -- waydroid show-full-ui
 Restart=always
 RestartSec=3
-# A KIOSK ON tty1, LIKE A PHONE'S ONLY SCREEN.
 StandardInput=tty
 TTYPath=/dev/tty1
-TTYReset=yes
-TTYVHangup=yes
 [Install]
-WantedBy=graphical.target
+WantedBy=multi-user.target
 """
 
 
@@ -178,12 +181,14 @@ rm -rf /var/lib/apt/lists/*
         unitd = tree / "etc/systemd/system"
         unitd.mkdir(parents=True, exist_ok=True)
         (unitd / "cage-waydroid.service").write_text(CAGE_UNIT)
-        wants = unitd / "graphical.target.wants"
+        wants = unitd / "multi-user.target.wants"
         wants.mkdir(parents=True, exist_ok=True)
         link = wants / "cage-waydroid.service"
         if link.exists() or link.is_symlink():
             link.unlink()
         link.symlink_to("/etc/systemd/system/cage-waydroid.service")
+        # MASK getty@tty1 so the serial getty and cage's VT do not fight over tty1 (cage needs the VT).
+        (unitd / "getty@tty1.service").symlink_to("/dev/null")
         # seatd must run; waydroid-container too
         for svc in ("seatd", "waydroid-container"):
             w = unitd / "multi-user.target.wants"
