@@ -265,17 +265,31 @@ async def _run(vm, work: pathlib.Path) -> None:
         #    The APK is F-Droid's own client, tiny and stable, fetched by the GUEST over its bridge
         #    network (the agent is the only control channel; the guest's own curl does the download).
         say("step 5: install an APK in waydroid and prove the screen renders it")
-        # 5a. a baseline frame BEFORE the app - the launcher/whatever the bootstrap left on screen.
+        # 5a. WAIT FOR THE ANDROID UI TO ACTUALLY DRAW. cage starts the session and Android boots
+        #     (cage.err logs 'Android with user 0 is ready'), but a single early frame can land on the
+        #     boot animation / a blank transition (MEASURED: one frame read brightness=0.5 while the very
+        #     next saved frame - screen-at-failure.png - was the full launcher, 359 KB). So POLL until a
+        #     frame is a real picture (not black, not a flat colour) before treating it as the baseline.
         before = await vm.screenshot()
+        for i in range(18):
+            mb = before.mean_brightness()
+            sp = before.brightness_spread()
+            say("frame %d: %dx%d mean_brightness=%.1f spread=%.1f"
+                % (i, before.width, before.height, mb, sp))
+            if mb >= 5 and sp >= 8:
+                break
+            await step.sleep(5)
+            before = await vm.screenshot()
+        mb0 = before.mean_brightness()
+        sp0 = before.brightness_spread()
         say("baseline frame: %dx%d mean_brightness=%.1f spread=%.1f"
-            % (before.width, before.height, before.mean_brightness(), before.brightness_spread()))
-        # IF THE BASELINE IS ALREADY BLANK, THE UI IS NOT ON SCREEN AT ALL - no APK can change that, so
-        # dump the guest's own reason first (cage.err, waydroid log, sessions, surfaceflinger) and fail.
-        if before.mean_brightness() < 5 or before.brightness_spread() < 8:
+            % (before.width, before.height, mb0, sp0))
+        # STILL BLANK AFTER WAITING: the UI genuinely is not rendering - dump why and fail.
+        if mb0 < 5 or sp0 < 8:
             await _dump_waydroid(vm, say)
-            raise SystemExit("the screen is BLANK before any app (brightness=%.1f spread=%.1f): the "
-                             "Android UI is not rendering to the DRM output"
-                             % (before.mean_brightness(), before.brightness_spread()))
+            raise SystemExit("the screen stayed BLANK after waiting for the Android UI "
+                             "(brightness=%.1f spread=%.1f): the UI is not rendering to the DRM output"
+                             % (mb0, sp0))
         # 5b. download + install the APK INSIDE the guest. The session cage started lives in cage's
         #     runtime dir (/run/cage); try that env first, then the default (the bootstrap's own session),
         #     since the two can differ. Confirm the package really appears in `app list`.
