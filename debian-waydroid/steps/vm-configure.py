@@ -53,7 +53,7 @@ BOOT_ARGS = [
 BOOT_BUDGET = 6 * 60
 # `waydroid init` on first boot downloads ~1 GiB (system+vendor), so the bootstrap can take many
 # minutes; the agent answers once it has started, which is early, so the MARKER is what we wait for.
-CONFIGURE_BUDGET = int(os.environ.get("EASYVM_CONFIGURE_BUDGET", str(45 * 60)))
+CONFIGURE_BUDGET = int(os.environ.get("EASYVM_CONFIGURE_BUDGET", str(12 * 60)))
 PROVE_BUDGET = 3 * 60
 STOP_BUDGET = 2 * 60
 
@@ -95,8 +95,20 @@ async def _run(vm, work: pathlib.Path) -> None:
                         overlay=False, timeout_sec=900)
         step.note("qemu answered")
 
-    async with budget(CONFIGURE_BUDGET, "wait for the agent (the bootstrap runs at boot)") as step:
-        await _wait_agent(vm, step)
+    try:
+        async with budget(CONFIGURE_BUDGET, "wait for the agent (the bootstrap runs at boot)") as step:
+            await _wait_agent(vm, step)
+    except Exception:
+        # THE AGENT NEVER CAME UP: the serial console (console=ttyS0 in the base image's grub.cfg) holds
+        # the boot + the disk-config oneshot's output, including why the bootstrap/agent failed. Print it.
+        try:
+            p = work / "console.log"
+            if p.exists():
+                tail = p.read_text(errors="replace")[-4000:]
+                say("=== console.log tail (the guest's own words) ===\n" + tail)
+        except Exception as e:  # noqa: BLE001
+            say("could not read console.log: %s" % e)
+        raise
 
     # THE MARKER IS WRITTEN LAST BY THE BOOTSTRAP (`waydroid init` finished). Give it a grace; the
     # proof follows regardless and reads the real state, so a slow marker never masks a failure.
