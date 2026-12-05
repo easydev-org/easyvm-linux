@@ -298,13 +298,15 @@ async def _run(vm, work: pathlib.Path) -> None:
         await sh("curl -fsSL -o /tmp/app.apk "
                  "https://f-droid.org/repo/org.fdroid.fdroid_1021050.apk && "
                  "ls -l /tmp/app.apk", None, timeout=180)
-        # The waydroid session-manager process (the `waydroid show-full-ui` python, whose parent is
+        # The waydroid session-manager process (the `waydroid ... show-full-ui` python, whose parent is
         # dbus-run-session) carries the bus address and XDG_RUNTIME_DIR that address the live session.
+        # pgrep -f proved unreliable here, so scan /proc cmdlines directly for 'show-full-ui'.
         envprobe = await sh(
-            "for p in $(pgrep -f 'waydroid.*show-full-ui'); do "
-            "  tr '\\0' '\\n' </proc/$p/environ 2>/dev/null | "
-            "  grep -E '^(DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=' | tr '\\n' ' '; echo; done | tail -1",
-            None, timeout=30)
+            "for d in /proc/[0-9]*; do "
+            "  case \"$(tr '\\0' ' ' <$d/cmdline 2>/dev/null)\" in *show-full-ui*) "
+            "    tr '\\0' '\\n' <$d/environ 2>/dev/null | "
+            "    grep -E '^(DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=' ; "
+            "  esac; done | sort -u | tr '\\n' ' '", None, timeout=30)
         say("session env from the running waydroid: %r" % envprobe)
         # Build a prefix that reproduces that env for the CLI (default to cage's runtime dir if absent).
         env_prefix = envprobe.strip() + " " if envprobe.strip() else ""
