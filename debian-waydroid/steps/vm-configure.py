@@ -196,7 +196,9 @@ async def _run(vm, work: pathlib.Path) -> None:
                 "systemctl status cage-waydroid.service --no-pager -l 2>&1 | tail -20",
                 "journalctl -u cage-waydroid -u waydroid-container --no-pager 2>&1 | tail -30",
                 "tail -30 /var/lib/waydroid/waydroid.log 2>/dev/null",
-                "ls -l /dev/dri 2>&1; echo; WAYLAND_DISPLAY= systemctl show cage-waydroid -p ExecStart 2>&1",
+                "echo '== cage.err =='; tail -40 /var/log/cage.err 2>/dev/null",
+                "echo '== wtest.log =='; tail -50 /var/log/wtest.log 2>/dev/null",
+                "ls -l /dev/dri 2>&1; echo; waydroid status",
             ):
                 try:
                     r = await _agent(vm, cmd, timeout=60)
