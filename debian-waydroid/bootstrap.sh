@@ -125,7 +125,7 @@ if command -v waydroid >/dev/null 2>&1; then
     if [ -f "$CFG" ]; then
         sed -i '/^lxc\.hook\.post-stop/d' "$CFG" 2>/dev/null || true
         sed -i 's/^lxc\.apparmor\.profile.*/lxc.apparmor.profile = unconfined/' "$CFG" 2>/dev/null || true
-        sed -i 's/^lxc\.mount\.auto.*/lxc.mount.auto = proc:mixed sys:mixed cgroup:mixed/' "$CFG" 2>/dev/null || true
+        sed -i 's/^lxc\.mount\.auto.*/lxc.mount.auto = proc:mixed sys:mixed cgroup:rw:force/' "$CFG" 2>/dev/null || true
         say "patched waydroid lxc config (hook/apparmor/cgroup)"
     fi
     systemctl enable --now waydroid-container.service >/dev/null 2>&1 || true
