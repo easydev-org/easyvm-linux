@@ -54,20 +54,34 @@ def _download(dest: pathlib.Path) -> None:
 
 def _need_tools() -> None:
     """The builder needs debugfs/mke2fs/e2fsck (e2fsprogs), sgdisk (gdisk), qemu-img, chroot."""
-    have = {t: bool(subprocess.run(["which", t], capture_output=True).returncode == 0)
-            for t in ("debugfs", "mke2fs", "e2fsck", "sgdisk", "qemu-img", "chroot")}
+    import shutil
+    have = {t: bool(shutil.which(t)) for t in ("debugfs", "mke2fs", "e2fsck", "sgdisk", "qemu-img",
+                                               "chroot")}
     missing = [t for t, ok in have.items() if not ok]
-    if missing:
-        say("installing tools: %s" % " ".join(missing))
-        pkgs = []
-        if any(t in missing for t in ("debugfs", "mke2fs", "e2fsck")):
-            pkgs.append("e2fsprogs")
-        if "sgdisk" in missing:
-            pkgs.append("gdisk")
-        if "qemu-img" in missing:
-            pkgs.append("qemu-utils")
-        subprocess.run(["sudo", "apt-get", "update", "-qq"], check=False)
-        subprocess.run(["sudo", "apt-get", "install", "-y", "-qq"] + pkgs, check=False)
+    if not missing:
+        return
+    pkgs = []
+    if any(t in missing for t in ("debugfs", "mke2fs", "e2fsck")):
+        pkgs.append("e2fsprogs")
+    if "sgdisk" in missing:
+        pkgs.append("gdisk")
+    if "qemu-img" in missing:
+        pkgs.append("qemu-utils")
+    say("installing tools: %s (pkgs: %s)" % (" ".join(missing), " ".join(pkgs)))
+    # IN THE stage-python JOB CONTAINER THIS RUNS AS ROOT with apt; a plain runner needs sudo. Try
+    # without sudo first, then with - and report what is still missing rather than dying silently.
+    apt = ["apt-get", "install", "-y", "-qq"]
+    for pre in ([], ["sudo"]):
+        subprocess.run((pre + ["apt-get", "update", "-qq"]), check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(pre + apt + pkgs, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if all(shutil.which(t) for t in missing):
+            break
+    still = [t for t in missing if not shutil.which(t)]
+    if still:
+        raise SystemExit("[prepare] could not install/ find tools: %s" % " ".join(still))
+    say("tools ready")
 
 
 async def prepare(work: pathlib.Path) -> None:
