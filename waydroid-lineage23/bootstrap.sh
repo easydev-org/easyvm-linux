@@ -179,9 +179,9 @@ if command -v waydroid >/dev/null 2>&1; then
     # [properties] section, applies it last, and survives future `waydroid init`/`upgrade`.
     CFGP=/var/lib/waydroid/waydroid.cfg
     if [ -f "$CFGP" ]; then
-        say "forcing software rendering (gralloc=default egl=swiftshader) for this GPU-less VM"
+        say "forcing software rendering (gralloc=default egl=swiftshader gralloc.gbm.legacy=true)"
         grep -q '^\[properties\]' "$CFGP" || printf '\n[properties]\n' >> "$CFGP"
-        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader"; do
+        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader" "gralloc.gbm.legacy=true"; do
             k="${kv%%=*}"
             if grep -q "^${k}=" "$CFGP"; then
                 sed -i "s#^${k}=.*#${kv}#" "$CFGP"
@@ -191,7 +191,7 @@ if command -v waydroid >/dev/null 2>&1; then
                 sed -i "/^\[properties\]/a ${kv}" "$CFGP"
             fi
         done
-        say "waydroid.cfg gralloc/egl: $(grep -E '^ro\.hardware\.(gralloc|egl)=' "$CFGP" | tr '\n' ' ')"
+        say "waydroid.cfg props: $(grep -E '^(ro\.hardware\.(gralloc|egl)|gralloc\.gbm\.legacy)=' "$CFGP" | tr '\n' ' ')"
     fi
     # APPLY it now: stop the container so the upgrade is clean, run `upgrade -o` (offline), which
     # rewrites waydroid_base.prop + the lxc config from the cfg above. The container starts after the
@@ -199,8 +199,22 @@ if command -v waydroid >/dev/null 2>&1; then
     systemctl stop waydroid-container.service >/dev/null 2>&1 || true
     if command -v waydroid >/dev/null 2>&1; then
         waydroid upgrade -o >/dev/null 2>&1 || say "WARNING: waydroid upgrade -o failed (props may not apply)"
+        # RE-ASSERT THE PROPS DIRECTLY into waydroid_base.prop. On the COMMUNITY (WayDroid-ATV lineage
+        # 21+) images `upgrade -o` did NOT carry the cfg [properties] into base.prop - MEASURED: the
+        # running Android 14 still reported gralloc=minigbm_generic / egl=angle and hwcomposer crash-
+        # looped (black screen), while the official lineage-20 image DID apply them. Writing the three
+        # lines here guarantees they are present for every version (each replace-or-append).
         BP=/var/lib/waydroid/waydroid_base.prop
-        [ -f "$BP" ] && say "waydroid_base.prop gralloc/egl: $(grep -E '^ro\.hardware\.(gralloc|egl)=' "$BP" | tr '\n' ' ')"
+        if [ ! -f "$BP" ]; then : > "$BP"; fi
+        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader" "gralloc.gbm.legacy=true"; do
+            k="${kv%%=*}"
+            if grep -q "^${k}=" "$BP"; then
+                sed -i "s#^${k}=.*#${kv}#" "$BP"
+            else
+                echo "$kv" >> "$BP"
+            fi
+        done
+        say "waydroid_base.prop props: $(grep -E '^(ro\.hardware\.(gralloc|egl)|gralloc\.gbm\.legacy)=' "$BP" | tr '\n' ' ')"
     fi
     # = PATCH THE WAYDROID LXC CONFIG FOR A VM WITH CGROUP v2 / APPARMOR ==============
     # MEASURED on CI: `waydroid init` succeeds but the LXC container fails to start. The generated
