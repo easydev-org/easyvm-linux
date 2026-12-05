@@ -58,7 +58,7 @@ BOOT_BUDGET = 6 * 60
 # `waydroid init` on first boot downloads ~1 GiB (system+vendor), so the bootstrap can take many
 # minutes; the agent answers once it has started, which is early, so the MARKER is what we wait for.
 CONFIGURE_BUDGET = int(os.environ.get("EASYVM_CONFIGURE_BUDGET", str(12 * 60)))
-PROVE_BUDGET = int(os.environ.get("EASYVM_PROVE_BUDGET", str(7 * 60)))
+PROVE_BUDGET = int(os.environ.get("EASYVM_PROVE_BUDGET", str(9 * 60)))
 STOP_BUDGET = 2 * 60
 
 
@@ -366,6 +366,36 @@ async def _run(vm, work: pathlib.Path) -> None:
         after.save(str(work / "page-apk.png"))
         before.save(str(work / "page-before-apk.png"))
         say("saved page-apk.png (%d bytes) and page-before-apk.png" % len(after.png))
+
+        # 5f. ALSO OPEN THE INSTALLED F-DROID ITSELF and photograph ITS UI, so the artifact shows the
+        #     app we installed running - not only the built-in Settings. F-Droid's first launch builds
+        #     its index behind a black splash (MEASURED) and can take a while, so poll up to ~2.5 min for
+        #     a real, non-blank frame that differs from the launcher; this is BEST-EFFORT and does not
+        #     change the pass/fail (the Settings proof above is the hard gate), it only adds a picture.
+        try:
+            say("launching F-Droid to photograph its own UI")
+            await sh(WD + "waydroid app launch org.fdroid.fdroid 2>&1", None, timeout=120)
+            fd = after
+            for i in range(30):
+                await step.sleep(5)
+                fd = await vm.screenshot()
+                fmb = fd.mean_brightness()
+                fsp = fd.brightness_spread()
+                fsim = fd.similarity_to_frame(before)
+                say("waiting for F-Droid: %d brightness=%.1f spread=%.1f sim=%.3f"
+                    % (i, fmb, fsp, fsim))
+                # the F-Droid main screen: a real picture, not the black splash, and different from both
+                # the launcher baseline and the Settings frame.
+                if fmb >= 5 and fsp >= 8 and fd.similarity_to_frame(after) < 0.98:
+                    break
+            if fd.mean_brightness() >= 5 and fd.brightness_spread() >= 8:
+                fd.save(str(work / "page-fdroid.png"))
+                say("saved page-fdroid.png (%d bytes) brightness=%.1f spread=%.1f"
+                    % (len(fd.png), fd.mean_brightness(), fd.brightness_spread()))
+            else:
+                say("F-Droid did not paint a usable frame; not saving page-fdroid.png")
+        except Exception as e:  # noqa: BLE001 - a best-effort extra picture must never fail the leg
+            say("F-Droid screenshot skipped: %s" % e)
 
     async with budget(STOP_BUDGET, "stop the machine") as step:
         await vm.stop()

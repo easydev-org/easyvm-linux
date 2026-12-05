@@ -51,6 +51,6 @@ jobs:
             "prepare": "debian-waydroid/steps/prepare.py",
             "out": "debian-waydroid.raw",
             "publish": "debian-waydroid",
-            "timeout": 165
+            "timeout": 170
           }
         ]
