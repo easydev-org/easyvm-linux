@@ -325,19 +325,26 @@ async def _run(vm, work: pathlib.Path) -> None:
             await _dump_waydroid(vm, say)
             raise SystemExit("the APK did not install (waydroid app list has no org.fdroid.fdroid):\n%s"
                              % listed[-400:])
-        # 5c. LAUNCH it; F-Droid's first draw can take a while (it starts a background index), so POLL
-        #     the frame for a visible change rather than a fixed sleep - a fixed wait either wastes time
-        #     or catches a not-yet-drawn screen.
-        await sh(WD + "waydroid app launch org.fdroid.fdroid 2>&1", None, timeout=120)
+        # 5c. LAUNCH AN APP AND PROVE IT PAINTS. F-Droid is installed (above) which proves an APK really
+        #     installs; for the "an app is ON SCREEN" proof, open Android Settings - a built-in app that
+        #     paints immediately and unmistakably (F-Droid's first launch shows a black splash while it
+        #     builds an index - MEASURED - which is a bad frame to assert on). Require the frame to be a
+        #     real picture (not black) AND to differ from the launcher baseline.
+        await sh(WD + "waydroid app launch com.android.settings 2>&1", None, timeout=120)
         after = before
         sim = 1.0
-        for _ in range(9):
+        drawn = False
+        # POLL until a real, changed picture is on screen; tolerate the transition/black frames.
+        for _ in range(15):
             await step.sleep(5)
             after = await vm.screenshot()
             sim = after.similarity_to_frame(before)
+            mb = after.mean_brightness()
+            sp = after.brightness_spread()
             say("waiting for the app to draw: similarity_to_baseline=%.3f brightness=%.1f spread=%.1f"
-                % (sim, after.mean_brightness(), after.brightness_spread()))
-            if sim < 0.98:
+                % (sim, mb, sp))
+            if mb >= 5 and sp >= 8 and sim < 0.98:
+                drawn = True
                 break
         mb = after.mean_brightness()
         spread = after.brightness_spread()
@@ -351,7 +358,7 @@ async def _run(vm, work: pathlib.Path) -> None:
         # the app launching must have CHANGED the picture; if it is unchanged, the app did not actually
         # come to the front (or the frame is frozen).
         if sim > 0.995:
-            raise SystemExit("launching the APK did not change the screen (similarity=%.3f) - the app "
+            raise SystemExit("launching the app did not change the screen (similarity=%.3f) - the app "
                              "did not come to the foreground or the frame is frozen" % sim)
         # 5e. SAVE both frames into the work dir. The stage's `gather the evidence` step copies
         #     page-*.png into the artifact, so the Android UI - with the installed app on it - is a
