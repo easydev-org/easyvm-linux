@@ -41,7 +41,10 @@ jobs:
         run: |
           set -eu
           ls -l /dev/kvm || { echo "::error::no /dev/kvm on this runner"; exit 1; }
-          python3 -c "import os; os.open('/dev/kvm', os.O_RDWR); print('kvm opens')"
+          # /dev/kvm is root:kvm 0660 on a GitHub-hosted runner; the runner user is not in kvm. The
+          # easyvm daemon opens it as ROOT inside its container, and an operator uses `sudo`. So this
+          # check runs under sudo.
+          sudo python3 -c "import os; os.open('/dev/kvm', os.O_RDWR); print('kvm opens as root')"
           nproc; free -g | head -2; df -h / | tail -1
 
       - name: open the live control console
