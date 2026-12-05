@@ -603,10 +603,20 @@ def main() -> int:
         fs = opts.fs or _disk_fs(disk)
         print("disk-config: editing %s with the easyfsmod runtime image %s (fs=%s, partition auto)"
               % (disk, opts.image, fs))
-        _docker_edit(disk, fs, opts.bootstrap_url, opts.run_now, opts.image)
-        print("OK: %s now runs easyvm-bootstrap.sh at boot from %s (easyfsmod image)"
-              % (disk, opts.bootstrap_url))
-        return 0
+        try:
+            _docker_edit(disk, fs, opts.bootstrap_url, opts.run_now, opts.image)
+        except SystemExit as e:
+            # THE FSMOD RUNTIME CAN FAIL ON A DISK ITS PARTITION PROBE CANNOT MAP (MEASURED on the Debian
+            # cloud image: "partition='auto' 但 /dev/vdb 上没找到 ext4 分区（发现的分区: []）" while
+            # libguestfs's virt-filesystems DID see sda1 ext4). A failed docker edit must not skip the
+            # guestfish backend that works - so on `auto`, fall through to guestfish instead of dying.
+            if opts.backend == "docker":
+                raise
+            print("disk-config: the easyfsmod image failed (%s); falling back to guestfish" % e)
+        else:
+            print("OK: %s now runs easyvm-bootstrap.sh at boot from %s (easyfsmod image)"
+                  % (disk, opts.bootstrap_url))
+            return 0
     if opts.backend == "docker":
         raise SystemExit("--backend docker requested but docker/image %s is unavailable" % opts.image)
 
