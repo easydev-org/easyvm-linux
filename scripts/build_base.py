@@ -163,10 +163,13 @@ apt-get update -o Acquire::Retries=3 || true
 # enable trixie-backports for waydroid (the documented Debian 13 route)
 echo 'deb http://deb.debian.org/debian trixie-backports main' > /etc/apt/sources.list.d/backports.list || true
 apt-get update -o Acquire::Retries=3 || true
-# the generic kernel carries binder; waydroid + cage; seatd for the seat; lxc/nftables for waydroid
+# the generic kernel carries binder; waydroid + cage; seatd for the seat; lxc/nftables for waydroid.
+# `unzip` IS REQUIRED BY THE BOOTSTRAP for the community (WayDroid-ATV) lineage 21/22 single-bundle
+# images: those ship as one .zip holding system.img + vendor.img, which the bootstrap extracts with
+# unzip. (Lineage 20, the official path, downloads via `waydroid init` and needs no unzip.)
 apt-get install -y --no-install-recommends \
     linux-image-amd64 linux-headers-amd64 firmware-linux-free \
-    cage seatd lxc nftables curl ca-certificates dbus dbus-x11 || true
+    cage seatd lxc nftables curl ca-certificates dbus dbus-x11 unzip || true
 # waydroid: try backports first, then the waydro.id repo
 apt-get install -y --no-install-recommends -t trixie-backports waydroid || true
 if ! command -v waydroid >/dev/null 2>&1; then

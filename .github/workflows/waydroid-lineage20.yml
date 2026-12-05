@@ -1,6 +1,6 @@
-name: debian-waydroid
+name: waydroid-lineage20
 
-# DEBIAN 13 + CAGE + WAYDROID - a VM whose screen IS the Android UI.
+# DEBIAN 13 + CAGE + WAYDROID (Android 13 (official LineageOS 20 via waydroid init)) - a VM whose screen IS the Android UI.
 #
 # waydroid runs Android in a CONTAINER on the guest kernel (not a nested VM), and cage is a single-app
 # Wayland kiosk, so the FIRST thing on the guest's screen is the Android UI. To the pipeline this is an
@@ -23,7 +23,7 @@ on:
         default: "easydev-org/easyvm-linux"
 
 concurrency:
-  group: debian-waydroid
+  group: waydroid-lineage20
   cancel-in-progress: true
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
     with:
       daemon_image_tag: 2a781d8
       client_image_tag: v0.0.5-raw
-      group: debian-waydroid
+      group: waydroid-lineage20
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
       password: admin1
@@ -46,11 +46,11 @@ jobs:
       stages: |
         [
           {
-            "name": "debian-waydroid",
-            "script": "debian-waydroid/steps/vm-configure.py",
-            "prepare": "debian-waydroid/steps/prepare.py",
-            "out": "debian-waydroid.raw",
-            "publish": "debian-waydroid",
+            "name": "waydroid-lineage20",
+            "script": "waydroid-lineage20/steps/vm-configure.py",
+            "prepare": "waydroid-lineage20/steps/prepare.py",
+            "out": "waydroid-lineage20.raw",
+            "publish": "waydroid-lineage20",
             "timeout": 170
           }
         ]

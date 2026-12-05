@@ -25,6 +25,17 @@ AGENT_URL="http://172.30.0.1:8080/shared/easyvm-agent"
 AGENT_HOST="172.30.0.1:47590"
 DNS="172.30.0.1"
 
+# = WHICH ANDROID IMAGE THIS LEG USES ==================================================
+# The base image (kernel+binder+cage) is identical for every waydroid leg; only the Android
+# system/vendor image differs. WAYDROID_INIT selects how it is obtained:
+#   * "official"  -> plain `waydroid init` (downloads LineageOS 20 / Android 13 from ota.waydro.id)
+#   * "custom"    -> download WAYDROID_SYSTEM_URL [+ WAYDROID_VENDOR_URL] (.zip), extract system.img and
+#                    vendor.img, drop them in /etc/waydroid-extra/images/, then `waydroid init -f`.
+# For a single-bundle build (Lineage 21/22) both imgs are in WAYDROID_SYSTEM_URL; leave VENDOR empty.
+WAYDROID_INIT="custom"
+WAYDROID_SYSTEM_URL="https://github.com/WayDroid-ATV/waydroid-builds/releases/download/20260717/lineage-23.2-20260717-VANILLA-waydroid_x86_64-system.zip"
+WAYDROID_VENDOR_URL="https://github.com/WayDroid-ATV/waydroid-builds/releases/download/20260717/lineage-23.2-20260717-MAINLINE-waydroid_x86_64-vendor.zip"
+
 say() { echo "easyvm-seed: $*"; }
 
 # = DNS FIRST, BEFORE ANYTHING RESOLVES A NAME ==========================================
@@ -107,10 +118,40 @@ say "binder: $(lsmod 2>/dev/null | grep -c binder_linux) loaded; device: $(ls /d
 
 if command -v waydroid >/dev/null 2>&1; then
     if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then
-        say "waydroid init (downloads ~1 GiB; this is the slow step)"
-        # Waydroid needs a running container service before init; start it, then init.
         systemctl enable --now waydroid-container.service >/dev/null 2>&1 || true
-        waydroid init 2>&1 | sed 's/^/  waydroid| /' || say "WARNING: waydroid init failed (see above)"
+        if [ "$WAYDROID_INIT" = "custom" ] && [ -n "$WAYDROID_SYSTEM_URL" ]; then
+            # = A COMMUNITY (WayDroid-ATV) IMAGE: download the zip(s), extract system.img + vendor.img
+            # into /etc/waydroid-extra/images/, then `waydroid init -f` uses THOSE instead of the OTA.
+            # (21/22 ship ONE zip with both imgs; 23/24 ship separate system + vendor zips.)
+            say "custom image: downloading $WAYDROID_SYSTEM_URL"
+            mkdir -p /etc/waydroid-extra/images /tmp/wdimg
+            ok=1
+            for u in "$WAYDROID_SYSTEM_URL" ${WAYDROID_VENDOR_URL:+"$WAYDROID_VENDOR_URL"}; do
+                f="/tmp/wdimg/$(basename "$u")"
+                say "  fetch $(basename "$u")"
+                curl -fL --retry 3 -o "$f" "$u" 2>>/var/log/easyvm-bootstrap.log || { say "  DOWNLOAD FAILED: $u"; ok=0; }
+            done
+            if [ "$ok" = 1 ]; then
+                say "  extracting system.img/vendor.img"
+                for z in /tmp/wdimg/*.zip; do
+                    unzip -o "$z" -d /tmp/wdimg/x >/dev/null 2>&1 || say "  unzip failed: $z"
+                done
+                # find the two imgs ANYWHERE under the extraction (layout differs per release).
+                si=$(find /tmp/wdimg -name 'system.img' -type f 2>/dev/null | head -1)
+                vi=$(find /tmp/wdimg -name 'vendor.img' -type f 2>/dev/null | head -1)
+                if [ -n "$si" ] && [ -n "$vi" ]; then
+                    cp "$si" /etc/waydroid-extra/images/system.img
+                    cp "$vi" /etc/waydroid-extra/images/vendor.img
+                    say "  images in place: system=$(stat -c%s /etc/waydroid-extra/images/system.img) vendor=$(stat -c%s /etc/waydroid-extra/images/vendor.img)"
+                    waydroid init -f 2>&1 | sed 's/^/  waydroid| /' || say "WARNING: waydroid init -f failed"
+                else
+                    say "  COULD NOT FIND system.img/vendor.img in the extracted zips (system=$si vendor=$vi)"
+                fi
+            fi
+        else
+            say "waydroid init (official LineageOS 20 / Android 13; downloads ~1 GiB)"
+            waydroid init 2>&1 | sed 's/^/  waydroid| /' || say "WARNING: waydroid init failed (see above)"
+        fi
     else
         say "waydroid already initialized"
     fi
