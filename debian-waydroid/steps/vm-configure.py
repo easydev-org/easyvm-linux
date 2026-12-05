@@ -177,13 +177,30 @@ async def _run(vm, work: pathlib.Path) -> None:
         # 2. BINDER IS LOADED AND A DEVICE EXISTS.
         await sh("modprobe binder_linux devices=binder,hwbinder,vndbinder 2>/dev/null; lsmod | grep -c binder_linux", "1")
         await sh("test -e /dev/binder -o -e /dev/binderfs/binder && echo binder-dev-present", "binder-dev-present")
-        # 3. WAYDROID IS RUNNING.
+        # 3. WAYDROID IS RUNNING - the CONTAINER, and the SESSION (which the Android UI lives in). The
+        # session is started by the bootstrap (`waydroid session start &`) and by cage's
+        # `waydroid show-full-ui`; give it up to ~90s to come up before declaring it STOPPED.
         await sh("systemctl is-active waydroid-container.service", "active")
-        wd = await sh("waydroid status 2>&1", None, timeout=120)
+        wd = ""
+        for _ in range(9):
+            wd = await sh("waydroid status 2>&1", None, timeout=120)
+            if "RUNNING" in wd.upper():
+                break
+            step.note("waydroid session not RUNNING yet; waiting")
+            await step.sleep(10)
         if "RUNNING" not in wd.upper():
-            say("waydroid status (full):\n%s" % wd)
-        # 4. THE CAGE SESSION IS UP ON THE SCREEN.
-        await sh("systemctl is-active cage-waydroid.service 2>/dev/null || pgrep -x cage >/dev/null && echo active", "active")
+            say("waydroid status (full) after waiting:\n%s" % wd)
+            raise SystemExit("waydroid session is not RUNNING: %r" % wd[-300:])
+        # 4. THE CAGE SESSION IS UP ON THE SCREEN (it starts the session and draws the Android UI). Once
+        # the session is RUNNING cage should be ACTIVE; allow a few seconds for the unit to settle.
+        cage = ""
+        for _ in range(6):
+            cage = await sh("systemctl is-active cage-waydroid.service 2>/dev/null", None, timeout=30)
+            if cage.strip() == "active":
+                break
+            await step.sleep(5)
+        if cage.strip() != "active":
+            raise SystemExit("cage-waydroid.service is %r, not active" % cage.strip())
 
     async with budget(STOP_BUDGET, "stop the machine") as step:
         await vm.stop()

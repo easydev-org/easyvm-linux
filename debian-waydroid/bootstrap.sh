@@ -115,6 +115,11 @@ if command -v waydroid >/dev/null 2>&1; then
         say "waydroid already initialized"
     fi
     systemctl enable --now waydroid-container.service >/dev/null 2>&1 || true
+    # START THE SESSION. `waydroid init` writes the images; the CONTAINER (waydroid-container.service)
+    # runs the LXC; but the Android UI needs a SESSION, which `cage -- waydroid show-full-ui` starts once
+    # it has a Wayland seat. Start it here too so the session is up even before cage draws, and so a
+    # later `waydroid status` can see RUNNING. `show-full-ui` on an already-started session is a no-op.
+    ( waydroid session start >/dev/null 2>&1 & ) || true
     say "waydroid status: $(waydroid status 2>&1 | tr '\n' ' ' | cut -c1-160)"
 fi
 
