@@ -123,36 +123,26 @@ if command -v waydroid >/dev/null 2>&1; then
             # = A COMMUNITY (WayDroid-ATV) IMAGE: download the zip(s), extract system.img + vendor.img
             # into /etc/waydroid-extra/images/, then `waydroid init -f` uses THOSE instead of the OTA.
             # (21/22 ship ONE zip with both imgs; 23/24 ship separate system + vendor zips.)
-            #
-            # ON THE ROOT FILESYSTEM, NOT /tmp: the unpacked system.img alone is ~4 GiB and vendor ~2 GiB,
-            # and /tmp is a tmpfs of about half the VM's RAM (3 GiB) - it CANNOT hold them (MEASURED: the
-            # first attempt stayed uninitialized because the extraction had nowhere to go). /var/tmp is
-            # on the 16 GiB disk this leg boots. The zips are removed after extraction to free space.
-            WD=/var/tmp/wdimg
-            say "custom image: downloading $WAYDROID_SYSTEM_URL (to $WD on the root fs)"
-            rm -rf "$WD"; mkdir -p /etc/waydroid-extra/images "$WD"
+            say "custom image: downloading $WAYDROID_SYSTEM_URL"
+            mkdir -p /etc/waydroid-extra/images /tmp/wdimg
             ok=1
             for u in "$WAYDROID_SYSTEM_URL" ${WAYDROID_VENDOR_URL:+"$WAYDROID_VENDOR_URL"}; do
-                f="$WD/$(basename "$u")"
+                f="/tmp/wdimg/$(basename "$u")"
                 say "  fetch $(basename "$u")"
-                curl -fL --retry 3 --retry-delay 5 -o "$f" "$u" 2>>/var/log/easyvm-bootstrap.log \
-                    || { say "  DOWNLOAD FAILED: $u"; ok=0; }
+                curl -fL --retry 3 -o "$f" "$u" 2>>/var/log/easyvm-bootstrap.log || { say "  DOWNLOAD FAILED: $u"; ok=0; }
             done
             if [ "$ok" = 1 ]; then
-                say "  extracting (to $WD/x)"
-                mkdir -p "$WD/x"
-                for z in "$WD"/*.zip; do
-                    unzip -o "$z" -d "$WD/x" >/dev/null 2>&1 || say "  unzip failed: $z"
+                say "  extracting system.img/vendor.img"
+                for z in /tmp/wdimg/*.zip; do
+                    unzip -o "$z" -d /tmp/wdimg/x >/dev/null 2>&1 || say "  unzip failed: $z"
                 done
-                rm -f "$WD"/*.zip   # free the zips before copying the (larger) imgs
                 # find the two imgs ANYWHERE under the extraction (layout differs per release).
-                si=$(find "$WD/x" -name 'system.img' -type f 2>/dev/null | head -1)
-                vi=$(find "$WD/x" -name 'vendor.img' -type f 2>/dev/null | head -1)
+                si=$(find /tmp/wdimg -name 'system.img' -type f 2>/dev/null | head -1)
+                vi=$(find /tmp/wdimg -name 'vendor.img' -type f 2>/dev/null | head -1)
                 if [ -n "$si" ] && [ -n "$vi" ]; then
                     cp "$si" /etc/waydroid-extra/images/system.img
                     cp "$vi" /etc/waydroid-extra/images/vendor.img
                     say "  images in place: system=$(stat -c%s /etc/waydroid-extra/images/system.img) vendor=$(stat -c%s /etc/waydroid-extra/images/vendor.img)"
-                    rm -rf "$WD"
                     waydroid init -f 2>&1 | sed 's/^/  waydroid| /' || say "WARNING: waydroid init -f failed"
                 else
                     say "  COULD NOT FIND system.img/vendor.img in the extracted zips (system=$si vendor=$vi)"
@@ -179,9 +169,9 @@ if command -v waydroid >/dev/null 2>&1; then
     # [properties] section, applies it last, and survives future `waydroid init`/`upgrade`.
     CFGP=/var/lib/waydroid/waydroid.cfg
     if [ -f "$CFGP" ]; then
-        say "forcing software rendering (gralloc=default egl=swiftshader gralloc.gbm.legacy=true)"
+        say "forcing software rendering (gralloc=default egl=swiftshader) for this GPU-less VM"
         grep -q '^\[properties\]' "$CFGP" || printf '\n[properties]\n' >> "$CFGP"
-        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader" "ro.hardware.vulkan=default" "gralloc.gbm.legacy=true"; do
+        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader"; do
             k="${kv%%=*}"
             if grep -q "^${k}=" "$CFGP"; then
                 sed -i "s#^${k}=.*#${kv}#" "$CFGP"
@@ -191,7 +181,7 @@ if command -v waydroid >/dev/null 2>&1; then
                 sed -i "/^\[properties\]/a ${kv}" "$CFGP"
             fi
         done
-        say "waydroid.cfg props: $(grep -E '^(ro\.hardware\.(gralloc|egl|vulkan)|gralloc\.gbm\.legacy)=' "$CFGP" | tr '\n' ' ')"
+        say "waydroid.cfg gralloc/egl: $(grep -E '^ro\.hardware\.(gralloc|egl)=' "$CFGP" | tr '\n' ' ')"
     fi
     # APPLY it now: stop the container so the upgrade is clean, run `upgrade -o` (offline), which
     # rewrites waydroid_base.prop + the lxc config from the cfg above. The container starts after the
@@ -199,22 +189,8 @@ if command -v waydroid >/dev/null 2>&1; then
     systemctl stop waydroid-container.service >/dev/null 2>&1 || true
     if command -v waydroid >/dev/null 2>&1; then
         waydroid upgrade -o >/dev/null 2>&1 || say "WARNING: waydroid upgrade -o failed (props may not apply)"
-        # RE-ASSERT THE PROPS DIRECTLY into waydroid_base.prop. On the COMMUNITY (WayDroid-ATV lineage
-        # 21+) images `upgrade -o` did NOT carry the cfg [properties] into base.prop - MEASURED: the
-        # running Android 14 still reported gralloc=minigbm_generic / egl=angle and hwcomposer crash-
-        # looped (black screen), while the official lineage-20 image DID apply them. Writing the three
-        # lines here guarantees they are present for every version (each replace-or-append).
         BP=/var/lib/waydroid/waydroid_base.prop
-        if [ ! -f "$BP" ]; then : > "$BP"; fi
-        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader" "ro.hardware.vulkan=default" "gralloc.gbm.legacy=true"; do
-            k="${kv%%=*}"
-            if grep -q "^${k}=" "$BP"; then
-                sed -i "s#^${k}=.*#${kv}#" "$BP"
-            else
-                echo "$kv" >> "$BP"
-            fi
-        done
-        say "waydroid_base.prop props: $(grep -E '^(ro\.hardware\.(gralloc|egl|vulkan)|gralloc\.gbm\.legacy)=' "$BP" | tr '\n' ' ')"
+        [ -f "$BP" ] && say "waydroid_base.prop gralloc/egl: $(grep -E '^ro\.hardware\.(gralloc|egl)=' "$BP" | tr '\n' ' ')"
     fi
     # = PATCH THE WAYDROID LXC CONFIG FOR A VM WITH CGROUP v2 / APPARMOR ==============
     # MEASURED on CI: `waydroid init` succeeds but the LXC container fails to start. The generated
