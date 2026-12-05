@@ -196,6 +196,8 @@ async def _run(vm, work: pathlib.Path) -> None:
                 "systemctl status cage-waydroid.service --no-pager -l 2>&1 | tail -20",
                 "journalctl -u cage-waydroid -u waydroid-container --no-pager 2>&1 | tail -30",
                 "tail -30 /var/lib/waydroid/waydroid.log 2>/dev/null",
+                "echo '== lxc-start trace =='; timeout 30 lxc-start -n waydroid -P /var/lib/waydroid/lxc -F -l TRACE -o /tmp/lxct.log 2>&1; tail -50 /tmp/lxct.log 2>/dev/null",
+                "echo '== mounts/deps =='; mount | grep -E 'cgroup|binder'; ls -l /dev/binder* /sys/fs/cgroup 2>&1 | head",
                 "echo '== cage.err =='; tail -40 /var/log/cage.err 2>/dev/null",
                 "echo '== wtest.log =='; tail -50 /var/log/wtest.log 2>/dev/null",
                 "ls -l /dev/dri 2>&1; echo; waydroid status",
