@@ -49,9 +49,8 @@ jobs:
             "name": "debian-waydroid",
             "script": "debian-waydroid/steps/vm-configure.py",
             "prepare": "debian-waydroid/steps/prepare.py",
-            "assets": {"disk.raw": "base-debian-waydroid"},
             "out": "debian-waydroid.raw",
             "publish": "debian-waydroid",
-            "timeout": 120
+            "timeout": 150
           }
         ]

@@ -91,32 +91,19 @@ async def prepare(work: pathlib.Path) -> None:
     _download(cloud)
     out = work / "base-debian-waydroid.qcow2"
     say("building the base image (chroot apt: generic kernel + waydroid + cage)")
-    # build() is synchronous (subprocess + chroot); run it off the loop.
     await asyncio.to_thread(build_base.build, cloud, out)
     say("built %s (%d MiB)" % (out.name, out.stat().st_size >> 20))
 
-    # PUBLISH as `disk.raw` (the asset key the leg pulls) under the tag.
-    publish = work / "disk.raw"
-    if publish.exists() or publish.is_symlink():
-        publish.unlink()
-    os.link(out, publish) if os.stat(out).st_dev == os.stat(work).st_dev else \
-        subprocess.run(["cp", str(out), str(publish)], check=True)
-    repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "easydev-org/easyvm-linux")
-    reg = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""))
-    say("publishing %s -> %s" % (publish.name, TAG))
-    digests = None
-    last = None
-    for attempt in range(1, 4):
-        try:
-            digests = await push_many(reg, [(TAG, publish)])
-            break
-        except Exception as e:  # noqa: BLE001
-            last = e
-            say("publish failed (attempt %d): %s" % (attempt, e))
-            await asyncio.sleep(10)
-    if digests is None:
-        raise SystemExit("publishing %s failed: %s" % (TAG, last))
-    say("published %s" % TAG)
+    # = NO GHCR ROUND-TRIP: HAND THE DISK STRAIGHT TO THE STAGE ==========================
+    # The stage boots `$WORK/disk.raw` (or disk.qcow2). So the built qcow2 is renamed to that, in the
+    # SAME work dir the stage sees - no push, no token, no pull. `assets` is left empty in the workflow
+    # so stage-python's pull step is skipped. This also means the build and the boot are one job, and a
+    # failed build is a failed job, not a stale tag.
+    dst = work / "disk.raw"
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    out.replace(dst)
+    say("base disk ready for the stage: %s (%d MiB)" % (dst.name, dst.stat().st_size >> 20))
 
 
 def main() -> int:
