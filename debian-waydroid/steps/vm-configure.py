@@ -196,7 +196,7 @@ async def _run(vm, work: pathlib.Path) -> None:
                 "systemctl status cage-waydroid.service --no-pager -l 2>&1 | tail -20",
                 "journalctl -u cage-waydroid -u waydroid-container --no-pager 2>&1 | tail -30",
                 "tail -30 /var/lib/waydroid/waydroid.log 2>/dev/null",
-                "echo '== lxc-start trace: the FIRST errors =='; timeout 40 lxc-start -n waydroid -P /var/lib/waydroid/lxc -F -l TRACE -o /tmp/lxct.log 2>&1; grep -nE 'ERROR|CRIT|mount|binder|AppArmor|denied|No such|Failed|start.c:(lxc_spawn|__lxc_start|do_start)' /tmp/lxct.log 2>/dev/null | head -40",
+                "echo '== lxc-start: last 30 lines (the spawn/init failure) =='; timeout 40 lxc-start -n waydroid -P /var/lib/waydroid/lxc -F -l TRACE -o /tmp/lxct.log 2>&1; sed -n '/lxc-start waydroid/!d;p' /dev/null; grep -a 'lxc-start waydroid' /tmp/lxct.log 2>/dev/null | grep -aviE 'automount|Mounted|Remounting|Flags for|mount_entry|cgfsng.c' | tail -25",
                 "echo '== waydroid lxc config =='; sed -n '1,80p' /var/lib/waydroid/lxc/waydroid/config 2>/dev/null",
                 "echo '== mounts/deps =='; mount | grep -E 'cgroup|binder'; ls -l /dev/binder* /sys/fs/cgroup 2>&1 | head",
                 "echo '== cage.err =='; tail -40 /var/log/cage.err 2>/dev/null",

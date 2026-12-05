@@ -114,6 +114,20 @@ if command -v waydroid >/dev/null 2>&1; then
     else
         say "waydroid already initialized"
     fi
+    # = PATCH THE WAYDROID LXC CONFIG FOR A VM WITH CGROUP v2 / APPARMOR ==============
+    # MEASURED on CI: `waydroid init` succeeds but the LXC container fails to start. The generated
+    # /var/lib/waydroid/lxc/waydroid/config has three things that break on Debian 13 / a VM:
+    #   * lxc.hook.post-stop = /dev/null   -> lxc tries to EXEC /dev/null: "Permission denied" 126
+    #   * lxc.apparmor.profile = lxc-waydroid -> the profile denies mounts in this kernel
+    #   * lxc.mount.auto = cgroup:ro ...   -> cgroup v2 mounted ro breaks lxc-start on cgroup v2
+    # Fix them in place (idempotent) so the container can start:
+    CFG=/var/lib/waydroid/lxc/waydroid/config
+    if [ -f "$CFG" ]; then
+        sed -i '/^lxc\.hook\.post-stop/d' "$CFG" 2>/dev/null || true
+        sed -i 's/^lxc\.apparmor\.profile.*/lxc.apparmor.profile = unconfined/' "$CFG" 2>/dev/null || true
+        sed -i 's/^lxc\.mount\.auto.*/lxc.mount.auto = proc:mixed sys:mixed cgroup:mixed/' "$CFG" 2>/dev/null || true
+        say "patched waydroid lxc config (hook/apparmor/cgroup)"
+    fi
     systemctl enable --now waydroid-container.service >/dev/null 2>&1 || true
     # START THE SESSION. `waydroid init` writes the images; the CONTAINER (waydroid-container.service)
     # runs the LXC; but the Android UI needs a SESSION, which `cage -- waydroid show-full-ui` starts once
