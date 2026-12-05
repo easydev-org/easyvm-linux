@@ -196,7 +196,7 @@ async def _run(vm, work: pathlib.Path) -> None:
                 "systemctl status cage-waydroid.service --no-pager -l 2>&1 | tail -20",
                 "journalctl -u cage-waydroid -u waydroid-container --no-pager 2>&1 | tail -30",
                 "tail -30 /var/lib/waydroid/waydroid.log 2>/dev/null",
-                "echo '== lxc-start: FIRST 2.5KB (where spawn fails) =='; timeout 40 lxc-start -n waydroid -P /var/lib/waydroid/lxc -F -l TRACE -o /tmp/lxct.log 2>&1; head -c 2600 /tmp/lxct.log 2>/dev/null; echo '=== TAIL ==='; tail -c 900 /tmp/lxct.log 2>/dev/null",
+                "echo '== lxc-start: the ROOT-CAUSE lines only =='; timeout 40 lxc-start -n waydroid -P /var/lib/waydroid/lxc -F -l TRACE -o /tmp/lxct.log 2>&1; grep -aE 'ERROR|Failed|denied|Read-only|No such|Invalid|pivot' /tmp/lxct.log 2>/dev/null | grep -aviE 'post-stop|/dev/null' | head -30",
                 "echo '== waydroid lxc config =='; sed -n '1,80p' /var/lib/waydroid/lxc/waydroid/config 2>/dev/null",
                 "echo '== mounts/deps =='; mount | grep -E 'cgroup|binder'; ls -l /dev/binder* /sys/fs/cgroup 2>&1 | head",
                 "echo '== cage.err =='; tail -40 /var/log/cage.err 2>/dev/null",
