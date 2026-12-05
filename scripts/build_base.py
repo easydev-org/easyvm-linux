@@ -87,7 +87,10 @@ ExecStartPre=/bin/sh -c 'mkdir -p /run/cage/pulse && touch /run/cage/pulse/nativ
 # which FAILS with "org.freedesktop.DBus.Error.Spawn.ExecFailed: /usr/bin/dbus-launch terminated
 # abnormally" when there is no user session bus (MEASURED - a kiosk has no login session). dbus-run-session
 # gives the whole cage tree its own session bus, so waydroid's session start succeeds.
-ExecStart=/bin/sh -c 'exec dbus-run-session -- /usr/bin/cage -- waydroid show-full-ui 2>>/var/log/cage.err'
+# CAGE IS THE ONE OWNER OF THE SESSION (the bootstrap no longer starts one): cage provides wayland-0 and
+# `waydroid show-full-ui` is its ONLY client, which starts the Android session INTO cage's Wayland output.
+# `--details-to-stdout` puts waydroid's own words in cage.err so a failure names itself.
+ExecStart=/bin/sh -c 'exec dbus-run-session -- /usr/bin/cage -- /usr/bin/waydroid --details-to-stdout show-full-ui 2>>/var/log/cage.err'
 Restart=always
 RestartSec=3
 StandardInput=tty

@@ -147,11 +147,14 @@ if command -v waydroid >/dev/null 2>&1; then
     # exist and point the session's runtime dir at the same one cage uses.
     mkdir -p /run/cage/pulse 2>/dev/null && touch /run/cage/pulse/native 2>/dev/null && \
         chmod 0666 /run/cage/pulse/native 2>/dev/null || true
-    # START THE SESSION. `waydroid init` writes the images; the CONTAINER (waydroid-container.service)
-    # runs the LXC; but the Android UI needs a SESSION, which `cage -- waydroid show-full-ui` starts once
-    # it has a Wayland seat. Start it here too so the session is up even before cage draws, and so a
-    # later `waydroid status` can see RUNNING. `show-full-ui` on an already-started session is a no-op.
-    ( XDG_RUNTIME_DIR=/run/cage waydroid session start >/dev/null 2>&1 & ) || true
+    # DO NOT START THE SESSION HERE. cage-waydroid.service is the ONE owner of the Android session:
+    # it runs `dbus-run-session -- cage -- waydroid show-full-ui`, and cage provides the Wayland seat
+    # (wayland-0). A session started HERE (outside cage) has NO valid Wayland output, so its
+    # SurfaceFlinger SIGABRTs in a restart loop, and cage's later show-full-ui finds a session already
+    # running and exits - the two fight (MEASURED: cage restart counter climbing, SurfaceFlinger
+    # 'restarting', the DRM frame pure black while `waydroid status` still said RUNNING). So leave the
+    # session entirely to cage; just make sure the container is up for it to attach to.
+    say "leaving the waydroid session to cage (single owner; no session started here)"
     say "waydroid status: $(waydroid status 2>&1 | tr '\n' ' ' | cut -c1-160)"
 fi
 
