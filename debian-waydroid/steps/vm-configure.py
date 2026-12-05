@@ -200,7 +200,6 @@ async def _run(vm, work: pathlib.Path) -> None:
                 "echo '== waydroid lxc config =='; sed -n '1,80p' /var/lib/waydroid/lxc/waydroid/config 2>/dev/null",
                 "echo '== mounts/deps =='; mount | grep -E 'cgroup|binder'; ls -l /dev/binder* /sys/fs/cgroup 2>&1 | head",
                 "echo '== cage.err =='; tail -40 /var/log/cage.err 2>/dev/null",
-                "echo '== wtest.log =='; tail -50 /var/log/wtest.log 2>/dev/null",
                 "ls -l /dev/dri 2>&1; echo; waydroid status",
             ):
                 try:
