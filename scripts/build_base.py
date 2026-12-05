@@ -76,7 +76,11 @@ Environment=WLR_RENDERER=pixman
 Environment=WLR_NO_HARDWARE_CURSORS=1
 ExecStartPre=/bin/mkdir -p /run/cage
 ExecStartPre=/bin/chmod 0700 /run/cage
-ExecStart=/bin/sh -c 'exec /usr/bin/cage -- waydroid show-full-ui 2>>/var/log/cage.err'
+# A SESSION D-BUS IS REQUIRED. `waydroid show-full-ui` starts the Android session via `dbus-launch`,
+# which FAILS with "org.freedesktop.DBus.Error.Spawn.ExecFailed: /usr/bin/dbus-launch terminated
+# abnormally" when there is no user session bus (MEASURED - a kiosk has no login session). dbus-run-session
+# gives the whole cage tree its own session bus, so waydroid's session start succeeds.
+ExecStart=/bin/sh -c 'exec dbus-run-session -- /usr/bin/cage -- waydroid show-full-ui 2>>/var/log/cage.err'
 Restart=always
 RestartSec=3
 StandardInput=tty
@@ -152,7 +156,7 @@ apt-get update -o Acquire::Retries=3 || true
 # the generic kernel carries binder; waydroid + cage; seatd for the seat; lxc/nftables for waydroid
 apt-get install -y --no-install-recommends \
     linux-image-amd64 linux-headers-amd64 firmware-linux-free \
-    cage seatd lxc nftables curl ca-certificates dbus || true
+    cage seatd lxc nftables curl ca-certificates dbus dbus-x11 || true
 # waydroid: try backports first, then the waydro.id repo
 apt-get install -y --no-install-recommends -t trixie-backports waydroid || true
 if ! command -v waydroid >/dev/null 2>&1; then
@@ -247,7 +251,7 @@ rm -rf /var/lib/apt/lists/*
             "echo ===CAGE===\n"
             "mkdir -p /run/cage; chmod 700 /run/cage\n"
             "XDG_RUNTIME_DIR=/run/cage WLR_BACKENDS=drm WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman "
-            "timeout 25 cage -- waydroid show-full-ui 2>&1 | head -60\n"
+            "timeout 25 dbus-run-session -- cage -- waydroid show-full-ui 2>&1 | head -60\n"
             "echo ===STATUS2===\nwaydroid status 2>&1\n"
             "echo ===DONE===\n"
         )
