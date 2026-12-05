@@ -190,6 +190,19 @@ async def _run(vm, work: pathlib.Path) -> None:
             await step.sleep(10)
         if "RUNNING" not in wd.upper():
             say("waydroid status (full) after waiting:\n%s" % wd)
+            # WHY THE SESSION DID NOT START: cage is what starts it, so its journal and waydroid's own
+            # log say whether cage could get a Wayland/DRM seat and what waydroid said.
+            for cmd in (
+                "systemctl status cage-waydroid.service --no-pager -l 2>&1 | tail -20",
+                "journalctl -u cage-waydroid -u waydroid-container --no-pager 2>&1 | tail -30",
+                "tail -30 /var/lib/waydroid/waydroid.log 2>/dev/null",
+                "ls -l /dev/dri 2>&1; echo; WAYLAND_DISPLAY= systemctl show cage-waydroid -p ExecStart 2>&1",
+            ):
+                try:
+                    r = await _agent(vm, cmd, timeout=60)
+                    say("DIAG %s:\n%s" % (cmd[:50], (r.output or "")[-1800:]))
+                except Exception as e:  # noqa: BLE001
+                    say("DIAG %s failed: %s" % (cmd[:50], e))
             raise SystemExit("waydroid session is not RUNNING: %r" % wd[-300:])
         # 4. THE CAGE SESSION IS UP ON THE SCREEN (it starts the session and draws the Android UI). Once
         # the session is RUNNING cage should be ACTIVE; allow a few seconds for the unit to settle.
