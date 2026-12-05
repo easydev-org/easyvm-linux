@@ -44,7 +44,7 @@ BOOT_ARGS = [
     "-device", "qemu-xhci,id=xhci",
     "-device", "usb-tablet,bus=xhci.0",
     "-device", "usb-kbd,bus=xhci.0",
-    "-drive", "file={disk},if=none,format=raw,discard=unmap,id=target",
+    "-drive", "file={disk},if=none,format={fmt},discard=unmap,id=target",
     "-device", "virtio-blk-pci,drive=target,bootindex=0",
     "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
     "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
