@@ -76,6 +76,13 @@ Environment=WLR_RENDERER=pixman
 Environment=WLR_NO_HARDWARE_CURSORS=1
 ExecStartPre=/bin/mkdir -p /run/cage
 ExecStartPre=/bin/chmod 0700 /run/cage
+# = THE PULSE SOCKET THE CONTAINER BINDS MUST EXIST ======================================
+# waydroid writes config_session with `lxc.mount.entry = /run/cage/pulse/native run/xdg/pulse/native
+# none bind,create=file`, and lxc-start dies if the SOURCE is missing
+# (MEASURED: "Failed to mount /run/cage/pulse/native ... No such file or directory; Failed to setup
+# mount entries"). The bootstrap strips pulse binds, but config_session is REGENERATED when the session
+# starts, so also make the source path exist right here (a bound regular file is fine).
+ExecStartPre=/bin/sh -c 'mkdir -p /run/cage/pulse && touch /run/cage/pulse/native && chmod 0666 /run/cage/pulse/native'
 # A SESSION D-BUS IS REQUIRED. `waydroid show-full-ui` starts the Android session via `dbus-launch`,
 # which FAILS with "org.freedesktop.DBus.Error.Spawn.ExecFailed: /usr/bin/dbus-launch terminated
 # abnormally" when there is no user session bus (MEASURED - a kiosk has no login session). dbus-run-session
