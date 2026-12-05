@@ -126,7 +126,20 @@ if command -v waydroid >/dev/null 2>&1; then
         sed -i '/^lxc\.hook\.post-stop/d' "$CFG" 2>/dev/null || true
         sed -i 's/^lxc\.apparmor\.profile.*/lxc.apparmor.profile = unconfined/' "$CFG" 2>/dev/null || true
         sed -i 's/^lxc\.mount\.auto.*/lxc.mount.auto = proc:mixed sys:mixed cgroup:rw:force/' "$CFG" 2>/dev/null || true
-        say "patched waydroid lxc config (hook/apparmor/cgroup)"
+        # = THE PULSE SOCKET BIND BREAKS THE CONTAINER (MEASURED) ====================
+        # config_session binds /run/cage/pulse/native (PulseAudio) into the rootfs, but this guest has no
+        # PulseAudio, so the source does not exist and lxc-start dies with:
+        #   Failed to mount "/run/cage/pulse/native" ... No such file or directory
+        #   Failed to setup mount entries / Failed to setup container "waydroid"
+        # Drop every pulse/xdg bind (there is no audio session to share) in config_session AND
+        # config_nodes.
+        for sub in "$CFG" /var/lib/waydroid/lxc/waydroid/config_session \
+                   /var/lib/waydroid/lxc/waydroid/config_nodes; do
+            [ -f "$sub" ] || continue
+            sed -i '/pulse/d' "$sub" 2>/dev/null || true
+            sed -i '/run\/xdg/d' "$sub" 2>/dev/null || true
+        done
+        say "patched waydroid lxc config (hook/apparmor/cgroup/pulse)"
     fi
     systemctl enable --now waydroid-container.service >/dev/null 2>&1 || true
     # START THE SESSION. `waydroid init` writes the images; the CONTAINER (waydroid-container.service)
