@@ -146,7 +146,7 @@ async def _run(vm, work: pathlib.Path) -> None:
     # THE MARKER IS WRITTEN LAST BY THE BOOTSTRAP (`waydroid init` finished). Give it a grace; the
     # proof follows regardless and reads the real state, so a slow marker never masks a failure.
     try:
-        async with budget(min(CONFIGURE_BUDGET, 30 * 60),
+        async with budget(int(os.environ.get("EASYVM_MARKER_BUDGET", str(35 * 60))),
                           "wait for the bootstrap marker (waydroid init downloads ~1 GiB)") as step:
             while True:
                 r = await _agent(vm, "cat /run/easyvm-seed-done 2>/dev/null")

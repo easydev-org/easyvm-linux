@@ -225,48 +225,6 @@ rm -rf /var/lib/apt/lists/*
         # A resolv.conf that resolved will manage; also a real one for the very first moments.
         (tree / "etc/resolv.conf").write_text("nameserver 172.30.0.1\nnameserver 1.1.1.1\n")
 
-        # = 3c3. A BOOT SELF-TEST (TEMPORARY DIAGNOSTIC) ===============================
-        # On a bare boot (no daemon share) the leg's oneshot cannot run waydroid init, so cage cannot
-        # start the session - which makes cage's failure invisible offline. This unit runs `waydroid init`
-        # (the guest has internet via the qemu user net) and then cage with FULL stderr, writing
-        # /var/log/wtest.log, so a plain boot reveals exactly why cage exits. It is gated on
-        # /etc/easyvm-wtest existing, which the solve path removes once cage is right.
-        wtest_unit = (
-            "[Unit]\nDescription=easyvm waydroid/cage self-test (diagnostic)\nAfter=network-online.target\n"
-            "Wants=network-online.target\nConditionPathExists=/etc/easyvm-wtest\n[Service]\nType=oneshot\n"
-            "TimeoutStartSec=0\nExecStart=/usr/local/bin/easyvm-wtest\n[Install]\nWantedBy=multi-user.target\n"
-        )
-        wtest = (
-            "#!/bin/sh\n"
-            "exec >/var/log/wtest.log 2>&1\n"
-            "set -x\n"
-            "date; uname -r\n"
-            "dmesg | tail -5\n"
-            "modprobe binder_linux devices=binder,hwbinder,vndbinder || true\n"
-            "ls -l /dev/binder* /dev/dri 2>&1\n"
-            "systemctl restart waydroid-container || true; sleep 3\n"
-            "echo ===INIT===\n"
-            "if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then waydroid init 2>&1 | tail -30; fi\n"
-            "echo ===STATUS1===\nwaydroid status 2>&1\n"
-            "echo ===CAGE===\n"
-            "mkdir -p /run/cage; chmod 700 /run/cage\n"
-            "XDG_RUNTIME_DIR=/run/cage WLR_BACKENDS=drm WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman "
-            "timeout 25 dbus-run-session -- cage -- waydroid show-full-ui 2>&1 | head -60\n"
-            "echo ===STATUS2===\nwaydroid status 2>&1\n"
-            "echo ===DONE===\n"
-        )
-        (tree / "usr/local/bin").mkdir(parents=True, exist_ok=True)
-        _wt = tree / "usr/local/bin/easyvm-wtest"
-        _wt.write_text(wtest)
-        _wt.chmod(0o755)
-        (tree / "etc/systemd/system/easyvm-wtest.service").write_text(wtest_unit)
-        _wg = tree / "etc/systemd/system/multi-user.target.wants"
-        _wg.mkdir(parents=True, exist_ok=True)
-        _wl = _wg / "easyvm-wtest.service"
-        if _wl.exists() or _wl.is_symlink():
-            _wl.unlink()
-        _wl.symlink_to("/etc/systemd/system/easyvm-wtest.service")
-        (tree / "etc/easyvm-wtest").write_text("diagnostic on\n")
 
         # = 3d. THE BOOT ONESHOT (BAKED IN, SO NO DISK SURGERY IS NEEDED) ==============
         # `tools/disk-config.py` edits the disk with guestfish/fsmod AFTER the pull, and on THIS disk
