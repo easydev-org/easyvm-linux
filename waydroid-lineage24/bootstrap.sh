@@ -181,7 +181,7 @@ if command -v waydroid >/dev/null 2>&1; then
     if [ -f "$CFGP" ]; then
         say "forcing software rendering (gralloc=default egl=swiftshader gralloc.gbm.legacy=true)"
         grep -q '^\[properties\]' "$CFGP" || printf '\n[properties]\n' >> "$CFGP"
-        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader" "gralloc.gbm.legacy=true"; do
+        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader" "ro.hardware.vulkan=default" "gralloc.gbm.legacy=true"; do
             k="${kv%%=*}"
             if grep -q "^${k}=" "$CFGP"; then
                 sed -i "s#^${k}=.*#${kv}#" "$CFGP"
@@ -191,7 +191,7 @@ if command -v waydroid >/dev/null 2>&1; then
                 sed -i "/^\[properties\]/a ${kv}" "$CFGP"
             fi
         done
-        say "waydroid.cfg props: $(grep -E '^(ro\.hardware\.(gralloc|egl)|gralloc\.gbm\.legacy)=' "$CFGP" | tr '\n' ' ')"
+        say "waydroid.cfg props: $(grep -E '^(ro\.hardware\.(gralloc|egl|vulkan)|gralloc\.gbm\.legacy)=' "$CFGP" | tr '\n' ' ')"
     fi
     # APPLY it now: stop the container so the upgrade is clean, run `upgrade -o` (offline), which
     # rewrites waydroid_base.prop + the lxc config from the cfg above. The container starts after the
@@ -206,7 +206,7 @@ if command -v waydroid >/dev/null 2>&1; then
         # lines here guarantees they are present for every version (each replace-or-append).
         BP=/var/lib/waydroid/waydroid_base.prop
         if [ ! -f "$BP" ]; then : > "$BP"; fi
-        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader" "gralloc.gbm.legacy=true"; do
+        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader" "ro.hardware.vulkan=default" "gralloc.gbm.legacy=true"; do
             k="${kv%%=*}"
             if grep -q "^${k}=" "$BP"; then
                 sed -i "s#^${k}=.*#${kv}#" "$BP"
@@ -214,7 +214,7 @@ if command -v waydroid >/dev/null 2>&1; then
                 echo "$kv" >> "$BP"
             fi
         done
-        say "waydroid_base.prop props: $(grep -E '^(ro\.hardware\.(gralloc|egl)|gralloc\.gbm\.legacy)=' "$BP" | tr '\n' ' ')"
+        say "waydroid_base.prop props: $(grep -E '^(ro\.hardware\.(gralloc|egl|vulkan)|gralloc\.gbm\.legacy)=' "$BP" | tr '\n' ' ')"
     fi
     # = PATCH THE WAYDROID LXC CONFIG FOR A VM WITH CGROUP v2 / APPARMOR ==============
     # MEASURED on CI: `waydroid init` succeeds but the LXC container fails to start. The generated
