@@ -114,6 +114,43 @@ if command -v waydroid >/dev/null 2>&1; then
     else
         say "waydroid already initialized"
     fi
+    # = FORCE SOFTWARE RENDERING: THE ONLY PATH THAT WORKS IN THIS GPU-LESS VM ============
+    # THIS IS THE BLACK-SCREEN FIX (MEASURED + the waydroid docs' "Get Waydroid to work through a VM"
+    # and ArchWiki "Software rendering"). In a VM with no real GPU, waydroid defaults to
+    # ro.hardware.gralloc=minigbm_gbm_mesa + ro.hardware.egl=mesa. Its HWComposer then tries to hand a
+    # gbm/dmabuf buffer to the compositor through Mesa EGL, and with no usable GPU that path aborts
+    # (MEASURED: surfaceflinger SIGABRT in a restart loop, `restarting` forever, DRM frame pure black
+    # while `waydroid status` said RUNNING). Setting gralloc=default + egl=swiftshader makes Android
+    # composite on the CPU (SwiftShader) into shm buffers the pixman cage CAN display.
+    #
+    # ORDER MATTERS: `waydroid upgrade -o` REGENERATES waydroid_base.prop AND the lxc config from
+    # waydroid.cfg, so it runs BEFORE the lxc patch below (otherwise it would undo it). It reads the
+    # [properties] section, applies it last, and survives future `waydroid init`/`upgrade`.
+    CFGP=/var/lib/waydroid/waydroid.cfg
+    if [ -f "$CFGP" ]; then
+        say "forcing software rendering (gralloc=default egl=swiftshader) for this GPU-less VM"
+        grep -q '^\[properties\]' "$CFGP" || printf '\n[properties]\n' >> "$CFGP"
+        for kv in "ro.hardware.gralloc=default" "ro.hardware.egl=swiftshader"; do
+            k="${kv%%=*}"
+            if grep -q "^${k}=" "$CFGP"; then
+                sed -i "s#^${k}=.*#${kv}#" "$CFGP"
+            else
+                # no active line: strip a commented one if present, then add under [properties]
+                sed -i "/^#\s*${k}=/d" "$CFGP" 2>/dev/null || true
+                sed -i "/^\[properties\]/a ${kv}" "$CFGP"
+            fi
+        done
+        say "waydroid.cfg gralloc/egl: $(grep -E '^ro\.hardware\.(gralloc|egl)=' "$CFGP" | tr '\n' ' ')"
+    fi
+    # APPLY it now: stop the container so the upgrade is clean, run `upgrade -o` (offline), which
+    # rewrites waydroid_base.prop + the lxc config from the cfg above. The container starts after the
+    # lxc patch below.
+    systemctl stop waydroid-container.service >/dev/null 2>&1 || true
+    if command -v waydroid >/dev/null 2>&1; then
+        waydroid upgrade -o >/dev/null 2>&1 || say "WARNING: waydroid upgrade -o failed (props may not apply)"
+        BP=/var/lib/waydroid/waydroid_base.prop
+        [ -f "$BP" ] && say "waydroid_base.prop gralloc/egl: $(grep -E '^ro\.hardware\.(gralloc|egl)=' "$BP" | tr '\n' ' ')"
+    fi
     # = PATCH THE WAYDROID LXC CONFIG FOR A VM WITH CGROUP v2 / APPARMOR ==============
     # MEASURED on CI: `waydroid init` succeeds but the LXC container fails to start. The generated
     # /var/lib/waydroid/lxc/waydroid/config has three things that break on Debian 13 / a VM:
