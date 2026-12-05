@@ -42,7 +42,7 @@ jobs:
       disks_repository: ${{ inputs.disks_repository }}
       user: vmuser
       password: admin1
-      disk_gb: "12"
+      disk_gb: "16"
       stages: |
         [
           {

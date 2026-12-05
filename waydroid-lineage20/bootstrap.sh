@@ -123,26 +123,36 @@ if command -v waydroid >/dev/null 2>&1; then
             # = A COMMUNITY (WayDroid-ATV) IMAGE: download the zip(s), extract system.img + vendor.img
             # into /etc/waydroid-extra/images/, then `waydroid init -f` uses THOSE instead of the OTA.
             # (21/22 ship ONE zip with both imgs; 23/24 ship separate system + vendor zips.)
-            say "custom image: downloading $WAYDROID_SYSTEM_URL"
-            mkdir -p /etc/waydroid-extra/images /tmp/wdimg
+            #
+            # ON THE ROOT FILESYSTEM, NOT /tmp: the unpacked system.img alone is ~4 GiB and vendor ~2 GiB,
+            # and /tmp is a tmpfs of about half the VM's RAM (3 GiB) - it CANNOT hold them (MEASURED: the
+            # first attempt stayed uninitialized because the extraction had nowhere to go). /var/tmp is
+            # on the 16 GiB disk this leg boots. The zips are removed after extraction to free space.
+            WD=/var/tmp/wdimg
+            say "custom image: downloading $WAYDROID_SYSTEM_URL (to $WD on the root fs)"
+            rm -rf "$WD"; mkdir -p /etc/waydroid-extra/images "$WD"
             ok=1
             for u in "$WAYDROID_SYSTEM_URL" ${WAYDROID_VENDOR_URL:+"$WAYDROID_VENDOR_URL"}; do
-                f="/tmp/wdimg/$(basename "$u")"
+                f="$WD/$(basename "$u")"
                 say "  fetch $(basename "$u")"
-                curl -fL --retry 3 -o "$f" "$u" 2>>/var/log/easyvm-bootstrap.log || { say "  DOWNLOAD FAILED: $u"; ok=0; }
+                curl -fL --retry 3 --retry-delay 5 -o "$f" "$u" 2>>/var/log/easyvm-bootstrap.log \
+                    || { say "  DOWNLOAD FAILED: $u"; ok=0; }
             done
             if [ "$ok" = 1 ]; then
-                say "  extracting system.img/vendor.img"
-                for z in /tmp/wdimg/*.zip; do
-                    unzip -o "$z" -d /tmp/wdimg/x >/dev/null 2>&1 || say "  unzip failed: $z"
+                say "  extracting (to $WD/x)"
+                mkdir -p "$WD/x"
+                for z in "$WD"/*.zip; do
+                    unzip -o "$z" -d "$WD/x" >/dev/null 2>&1 || say "  unzip failed: $z"
                 done
+                rm -f "$WD"/*.zip   # free the zips before copying the (larger) imgs
                 # find the two imgs ANYWHERE under the extraction (layout differs per release).
-                si=$(find /tmp/wdimg -name 'system.img' -type f 2>/dev/null | head -1)
-                vi=$(find /tmp/wdimg -name 'vendor.img' -type f 2>/dev/null | head -1)
+                si=$(find "$WD/x" -name 'system.img' -type f 2>/dev/null | head -1)
+                vi=$(find "$WD/x" -name 'vendor.img' -type f 2>/dev/null | head -1)
                 if [ -n "$si" ] && [ -n "$vi" ]; then
                     cp "$si" /etc/waydroid-extra/images/system.img
                     cp "$vi" /etc/waydroid-extra/images/vendor.img
                     say "  images in place: system=$(stat -c%s /etc/waydroid-extra/images/system.img) vendor=$(stat -c%s /etc/waydroid-extra/images/vendor.img)"
+                    rm -rf "$WD"
                     waydroid init -f 2>&1 | sed 's/^/  waydroid| /' || say "WARNING: waydroid init -f failed"
                 else
                     say "  COULD NOT FIND system.img/vendor.img in the extracted zips (system=$si vendor=$vi)"
