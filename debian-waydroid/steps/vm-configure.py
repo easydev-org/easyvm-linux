@@ -106,6 +106,39 @@ async def _wait_agent(vm, step) -> None:
         await step.sleep(10)
 
 
+async def _dump_waydroid(vm, say) -> None:
+    """Print the guest-side reason the Android UI is not on screen - cage, waydroid, and the compositor.
+
+    THE BLACK FRAME IS THE ONE FAILURE A STATUS LINE HIDES: `waydroid status` can say RUNNING and
+    `cage-waydroid.service` active while the DRM output is pure black (MEASURED: mean_brightness=0.0).
+    So on a blank/apk failure we ask the guest itself: what did cage write, what does waydroid's own log
+    say, is there a session in cage's runtime dir, can `show-full-ui` reach cage's wayland socket, and
+    what does the compositor see on the DRM node.
+    """
+    for cmd in (
+        "echo '== cage.err =='; tail -60 /var/log/cage.err 2>/dev/null",
+        "echo '== journalctl cage-waydroid =='; journalctl -u cage-waydroid --no-pager 2>&1 | tail -40",
+        "echo '== waydroid status (default env) =='; waydroid status 2>&1",
+        "echo '== waydroid status (cage env) =='; XDG_RUNTIME_DIR=/run/cage waydroid status 2>&1",
+        "echo '== cage runtime dir =='; ls -l /run/cage 2>&1; ls -l /run/cage/wayland-0 2>&1",
+        "echo '== waydroid wayland sockets =='; ls -l /run/waydroid* /run/user/*/wayland-* 2>&1 | head",
+        "echo '== show-full-ui stderr (5s) =='; XDG_RUNTIME_DIR=/run/cage WAYLAND_DISPLAY=wayland-0 "
+        "timeout 6 waydroid show-full-ui 2>&1 | head -30",
+        "echo '== waydroid.log tail =='; tail -40 /var/lib/waydroid/waydroid.log 2>/dev/null",
+        "echo '== dri + cage proc =='; ls -l /dev/dri 2>&1; ps aux | grep -E 'cage|waydroid|surfaceflinger' | grep -v grep | head",
+        "echo '== surfaceflinger service state =='; XDG_RUNTIME_DIR=/run/cage waydroid shell getprop init.svc.surfaceflinger 2>&1; XDG_RUNTIME_DIR=/run/cage waydroid shell getprop init.svc.zygote 2>&1",
+        "echo '== LOGCAT: surfaceflinger/gralloc/EGL/vulkan (the crash reason) =='; XDG_RUNTIME_DIR=/run/cage waydroid shell logcat -d -b all 2>&1 | grep -aiE 'surfaceflinger|gralloc|egl|vulkan|gbm|minigbm|RenderEngine|Fatal|SIGABRT|abort|hwbinder|allocator' | tail -60",
+        "echo '== LOGCAT: crash buffer =='; XDG_RUNTIME_DIR=/run/cage waydroid shell logcat -d -b crash 2>&1 | tail -60",
+        "echo '== run surfaceflinger directly (stderr) =='; XDG_RUNTIME_DIR=/run/cage waydroid shell 'setprop ctl.stop surfaceflinger; /system/bin/surfaceflinger 2>&1 | head -20' 2>&1 | head -30",
+        "echo '== gralloc props =='; XDG_RUNTIME_DIR=/run/cage waydroid shell getprop 2>&1 | grep -iE 'gralloc|egl|gles|opengl|hwcomposer|debug.hwui' | head",
+    ):
+        try:
+            r = await _agent(vm, cmd, timeout=60)
+            say("DIAG %s\n%s" % (cmd[:46], (r.output or "")[-1800:]))
+        except Exception as e:  # noqa: BLE001
+            say("DIAG %s failed: %s" % (cmd[:46], e))
+
+
 async def _run(vm, work: pathlib.Path) -> None:
     disk = work / "disk.raw"
     if not disk.exists():
@@ -236,22 +269,38 @@ async def _run(vm, work: pathlib.Path) -> None:
         before = await vm.screenshot()
         say("baseline frame: %dx%d mean_brightness=%.1f spread=%.1f"
             % (before.width, before.height, before.mean_brightness(), before.brightness_spread()))
-        # 5b. download + install the APK INSIDE the guest, then confirm the package is listed. The
-        #     waydroid commands talk to the SESSION cage started, whose runtime dir is /run/cage; set it
-        #     so install/launch target that session, not a different one.
-        WD="XDG_RUNTIME_DIR=/run/cage waydroid"
+        # IF THE BASELINE IS ALREADY BLANK, THE UI IS NOT ON SCREEN AT ALL - no APK can change that, so
+        # dump the guest's own reason first (cage.err, waydroid log, sessions, surfaceflinger) and fail.
+        if before.mean_brightness() < 5 or before.brightness_spread() < 8:
+            await _dump_waydroid(vm, say)
+            raise SystemExit("the screen is BLANK before any app (brightness=%.1f spread=%.1f): the "
+                             "Android UI is not rendering to the DRM output"
+                             % (before.mean_brightness(), before.brightness_spread()))
+        # 5b. download + install the APK INSIDE the guest. The session cage started lives in cage's
+        #     runtime dir (/run/cage); try that env first, then the default (the bootstrap's own session),
+        #     since the two can differ. Confirm the package really appears in `app list`.
         await sh("curl -fsSL -o /tmp/app.apk "
                  "https://f-droid.org/repo/org.fdroid.fdroid_1021050.apk && "
                  "ls -l /tmp/app.apk", None, timeout=180)
-        await sh(WD + " app install /tmp/app.apk 2>&1", None, timeout=180)
-        listed = await sh(WD + " app list 2>&1 | grep -i org.fdroid.fdroid", None, timeout=60)
-        if "org.fdroid.fdroid" not in listed:
+        listed = ""
+        installed = False
+        for envp in ("XDG_RUNTIME_DIR=/run/cage ", ""):
+            r = await _agent(vm, envp + "waydroid app install /tmp/app.apk 2>&1", timeout=180)
+            say("install (%s) -> %r" % (envp.strip() or "default", (r.output or "").strip()[:200]))
+            listed = await sh(envp + "waydroid app list 2>&1 | grep -i org.fdroid.fdroid",
+                              None, timeout=60)
+            if "org.fdroid.fdroid" in listed:
+                installed = True
+                WD = envp
+                break
+        if not installed:
+            await _dump_waydroid(vm, say)
             raise SystemExit("the APK did not install (waydroid app list has no org.fdroid.fdroid):\n%s"
                              % listed[-400:])
         # 5c. LAUNCH it; F-Droid's first draw can take a while (it starts a background index), so POLL
         #     the frame for a visible change rather than a fixed sleep - a fixed wait either wastes time
         #     or catches a not-yet-drawn screen.
-        await sh(WD + " app launch org.fdroid.fdroid 2>&1", None, timeout=120)
+        await sh(WD + "waydroid app launch org.fdroid.fdroid 2>&1", None, timeout=120)
         after = before
         sim = 1.0
         for _ in range(9):
@@ -268,6 +317,7 @@ async def _run(vm, work: pathlib.Path) -> None:
             % (after.width, after.height, mb, spread, sim))
         # a blank/black screen: ~0 brightness and ~0 spread. a solid colour: high mean, ~0 spread.
         if spread < 8 or mb < 5:
+            await _dump_waydroid(vm, say)
             raise SystemExit("the Android UI did not render (blank frame: brightness=%.1f spread=%.1f)"
                              % (mb, spread))
         # the app launching must have CHANGED the picture; if it is unchanged, the app did not actually
