@@ -18,7 +18,11 @@ kernels needs a reboot, so it is baked into the base image - the leg boots strai
   * `binder_linux` is loaded and a binder device exists (`/dev/binder` or `/dev/binderfs/binder`);
   * `waydroid status` reports the session and container RUNNING;
   * the cage session is active and a `cage` process is on the DRM output;
-  * the guest kernel is the GENERIC one (its name has no `-cloud`).
+  * the guest kernel is the GENERIC one (its name has no `-cloud`);
+  * **an APK really INSTALLS and LAUNCHES** (`waydroid app install` then `waydroid app list` shows the
+    package), and **the DRM output really RENDERS it**: a frame taken through the daemon is non-blank
+    (brightness/spread) AND changes once the app is up - saved as `page-apk.png` in the evidence, so the
+    Android UI with the installed app on it is a picture, not a status line.
 
 The recording is the Android UI on the screen. Nothing is typed; the agent is the only channel.
 """
@@ -54,7 +58,7 @@ BOOT_BUDGET = 6 * 60
 # `waydroid init` on first boot downloads ~1 GiB (system+vendor), so the bootstrap can take many
 # minutes; the agent answers once it has started, which is early, so the MARKER is what we wait for.
 CONFIGURE_BUDGET = int(os.environ.get("EASYVM_CONFIGURE_BUDGET", str(12 * 60)))
-PROVE_BUDGET = 3 * 60
+PROVE_BUDGET = int(os.environ.get("EASYVM_PROVE_BUDGET", str(7 * 60)))
 STOP_BUDGET = 2 * 60
 
 
@@ -218,6 +222,65 @@ async def _run(vm, work: pathlib.Path) -> None:
             await step.sleep(5)
         if cage.strip() != "active":
             raise SystemExit("cage-waydroid.service is %r, not active" % cage.strip())
+
+        # 5. THE SCREEN REALLY SHOWS ANDROID - not just "the session is RUNNING". Two things a status
+        #    line cannot tell you: (a) an APK actually INSTALLS and LAUNCHES inside waydroid, and (b)
+        #    the DRM output really RENDERS it (a cage that started but drew nothing would still pass
+        #    every check above). So: install a real APK, launch it, take a frame through cage's DRM
+        #    output, and require the picture to be non-blank AND to CHANGE once the app is up.
+        #
+        #    The APK is F-Droid's own client, tiny and stable, fetched by the GUEST over its bridge
+        #    network (the agent is the only control channel; the guest's own curl does the download).
+        say("step 5: install an APK in waydroid and prove the screen renders it")
+        # 5a. a baseline frame BEFORE the app - the launcher/whatever the bootstrap left on screen.
+        before = await vm.screenshot()
+        say("baseline frame: %dx%d mean_brightness=%.1f spread=%.1f"
+            % (before.width, before.height, before.mean_brightness(), before.brightness_spread()))
+        # 5b. download + install the APK INSIDE the guest, then confirm the package is listed. The
+        #     waydroid commands talk to the SESSION cage started, whose runtime dir is /run/cage; set it
+        #     so install/launch target that session, not a different one.
+        WD="XDG_RUNTIME_DIR=/run/cage waydroid"
+        await sh("curl -fsSL -o /tmp/app.apk "
+                 "https://f-droid.org/repo/org.fdroid.fdroid_1021050.apk && "
+                 "ls -l /tmp/app.apk", None, timeout=180)
+        await sh(WD + " app install /tmp/app.apk 2>&1", None, timeout=180)
+        listed = await sh(WD + " app list 2>&1 | grep -i org.fdroid.fdroid", None, timeout=60)
+        if "org.fdroid.fdroid" not in listed:
+            raise SystemExit("the APK did not install (waydroid app list has no org.fdroid.fdroid):\n%s"
+                             % listed[-400:])
+        # 5c. LAUNCH it; F-Droid's first draw can take a while (it starts a background index), so POLL
+        #     the frame for a visible change rather than a fixed sleep - a fixed wait either wastes time
+        #     or catches a not-yet-drawn screen.
+        await sh(WD + " app launch org.fdroid.fdroid 2>&1", None, timeout=120)
+        after = before
+        sim = 1.0
+        for _ in range(9):
+            await step.sleep(5)
+            after = await vm.screenshot()
+            sim = after.similarity_to_frame(before)
+            say("waiting for the app to draw: similarity_to_baseline=%.3f brightness=%.1f spread=%.1f"
+                % (sim, after.mean_brightness(), after.brightness_spread()))
+            if sim < 0.98:
+                break
+        mb = after.mean_brightness()
+        spread = after.brightness_spread()
+        say("apk frame: %dx%d mean_brightness=%.1f spread=%.1f similarity_to_baseline=%.3f"
+            % (after.width, after.height, mb, spread, sim))
+        # a blank/black screen: ~0 brightness and ~0 spread. a solid colour: high mean, ~0 spread.
+        if spread < 8 or mb < 5:
+            raise SystemExit("the Android UI did not render (blank frame: brightness=%.1f spread=%.1f)"
+                             % (mb, spread))
+        # the app launching must have CHANGED the picture; if it is unchanged, the app did not actually
+        # come to the front (or the frame is frozen).
+        if sim > 0.995:
+            raise SystemExit("launching the APK did not change the screen (similarity=%.3f) - the app "
+                             "did not come to the foreground or the frame is frozen" % sim)
+        # 5e. SAVE both frames into the work dir. The stage's `gather the evidence` step copies
+        #     page-*.png into the artifact, so the Android UI - with the installed app on it - is a
+        #     picture a person can open, not a log line.
+        after.save(str(work / "page-apk.png"))
+        before.save(str(work / "page-before-apk.png"))
+        say("saved page-apk.png (%d bytes) and page-before-apk.png" % len(after.png))
 
     async with budget(STOP_BUDGET, "stop the machine") as step:
         await vm.stop()
